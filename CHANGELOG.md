@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (2026-11-28)
+## 0.7.0 (2026-12-03)
 
 The running-app MCP tools are new in this version. Falcon 0.6.0 does not have them. They have been run end to end on macOS desktop and the iOS simulator only ([docs/loop-evidence](docs/loop-evidence/README.md)); Android, physical iOS devices, Windows, Linux and Flutter web are untested, and `screenshot` does not support Flutter web.
 
