@@ -52,7 +52,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             package_os: macos
             package_arch: arm64
             archive_ext: tar.gz
