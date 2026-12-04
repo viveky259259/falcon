@@ -1061,6 +1061,11 @@ fn handle_live(
     Ok(())
 }
 
+/// Name the report path when an HTML report cannot be written.
+fn html_report_error(err: anyhow::Error, path: &std::path::Path) -> anyhow::Error {
+    err.context(format!("could not write HTML report to {}", path.display()))
+}
+
 fn handle_asset_audit(
     path: PathBuf,
     output: PathBuf,
@@ -1075,7 +1080,8 @@ fn handle_asset_audit(
     let report = falcon::asset_audit::audit_assets_with_threshold(&path, size_threshold_kb)?;
     falcon::asset_audit::print_asset_report(&report);
     if !no_html {
-        falcon::asset_audit::write_asset_html_report(&report, &output)?;
+        falcon::asset_audit::write_asset_html_report(&report, &output)
+            .map_err(|e| html_report_error(e, &output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),
@@ -1097,7 +1103,8 @@ fn handle_theme_audit(path: PathBuf, output: PathBuf, no_html: bool) -> Result<(
     let report = falcon::theme_audit::audit_theme(&path)?;
     falcon::theme_audit::print_theme_report(&report);
     if !no_html {
-        falcon::theme_audit::write_theme_html_report(&report, &output)?;
+        falcon::theme_audit::write_theme_html_report(&report, &output)
+            .map_err(|e| html_report_error(e, &output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),
@@ -1119,7 +1126,8 @@ fn handle_l10n_coverage(path: PathBuf, output: PathBuf, no_html: bool) -> Result
     let report = falcon::l10n_coverage::analyze_l10n_coverage(&path)?;
     falcon::l10n_coverage::print_l10n_report(&report);
     if !no_html {
-        falcon::l10n_coverage::write_l10n_html_report(&report, &output)?;
+        falcon::l10n_coverage::write_l10n_html_report(&report, &output)
+            .map_err(|e| html_report_error(e, &output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),
@@ -1141,7 +1149,8 @@ fn handle_deeplink_validate(path: PathBuf, output: PathBuf, no_html: bool) -> Re
     let report = falcon::deeplink::validate_deeplinks(&path)?;
     falcon::deeplink::print_deeplink_report(&report);
     if !no_html {
-        falcon::deeplink::write_deeplink_html_report(&report, &output)?;
+        falcon::deeplink::write_deeplink_html_report(&report, &output)
+            .map_err(|e| html_report_error(e, &output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),
@@ -1163,7 +1172,8 @@ fn handle_animation_audit(path: PathBuf, output: PathBuf, no_html: bool) -> Resu
     let report = falcon::animation_audit::audit_animations(&path)?;
     falcon::animation_audit::print_animation_report(&report);
     if !no_html {
-        falcon::animation_audit::write_animation_html_report(&report, &output)?;
+        falcon::animation_audit::write_animation_html_report(&report, &output)
+            .map_err(|e| html_report_error(e, &output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),
@@ -1206,7 +1216,8 @@ fn handle_golden_gen(
     let report = falcon::golden_gen::generate_golden_tests(&path, &output_dir, dry_run)?;
     falcon::golden_gen::print_golden_report(&report);
     if !no_html {
-        falcon::golden_gen::write_golden_html_report(&report, &html_output)?;
+        falcon::golden_gen::write_golden_html_report(&report, &html_output)
+            .map_err(|e| html_report_error(e, &html_output))?;
         eprintln!(
             "  {} HTML report → {}",
             "✓".green().bold(),

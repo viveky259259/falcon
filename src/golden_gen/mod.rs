@@ -1,5 +1,6 @@
 use anyhow::Result;
 use colored::Colorize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -19,6 +20,8 @@ pub struct WidgetParam {
     pub type_name: String,
     pub is_required: bool,
     pub default_value: String,
+    /// Named (inside `{...}`) rather than positional.
+    pub is_named: bool,
 }
 
 /// Represents a discovered widget class
@@ -57,23 +60,19 @@ pub struct GoldenGenReport {
 pub fn discover_widgets(path: &Path) -> Result<Vec<DiscoveredWidget>> {
     let mut widgets = Vec::new();
 
-    for entry in WalkDir::new(path)
+    let mut entries: Vec<_> = WalkDir::new(path)
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
         .filter(|e| {
             let rel_path = e.path().strip_prefix(path).unwrap_or_else(|_| e.path());
-            let path_str = crate::paths::slash(rel_path);
-
-            // Skip excluded directories
-            !path_str.contains("build/")
-                && !path_str.contains(".dart_tool/")
-                && !path_str.contains("test/")
-                && !path_str.contains("generated/")
-                && !path_str.contains(".g.dart")
+            !is_excluded_source(rel_path)
         })
-    {
+        .collect();
+    entries.sort_by(|a, b| a.path().cmp(b.path()));
+
+    for entry in entries {
         let file_path = entry.path();
         match fs::read_to_string(file_path) {
             Ok(content) => {
@@ -96,7 +95,9 @@ pub fn generate_golden_tests(
     output_dir: &Path,
     dry_run: bool,
 ) -> Result<GoldenGenReport> {
+    crate::paths::require_dir(path)?;
     let widgets = discover_widgets(path)?;
+    let mut planned: HashSet<PathBuf> = HashSet::new();
     let mut report = GoldenGenReport {
         widgets_found: widgets.len(),
         widgets_already_tested: 0,
@@ -107,6 +108,16 @@ pub fn generate_golden_tests(
 
     for widget in widgets {
         let test_file_path = get_test_file_path(&widget, output_dir);
+        // Two widgets whose names map to the same test file (Home and
+        // HomeWidget): the later one must not pass as "already tested".
+        if !planned.insert(test_file_path.clone()) {
+            report.skipped.push(format!(
+                "{} clashes with another widget's test file {}",
+                widget.name,
+                test_file_path.display()
+            ));
+            continue;
+        }
 
         // Check if test already exists
         if test_file_path.exists() {
@@ -412,12 +423,26 @@ fn parse_params(param_str: &str) -> Vec<WidgetParam> {
     // Split by comma, but respect nested braces
     let mut current_param = String::new();
     let mut brace_depth = 0;
+    // `None` before any `{...}` / `[...]` group: positional parameters.
+    let mut group: Option<char> = None;
+    let push = |text: &str, group: Option<char>, params: &mut Vec<WidgetParam>| {
+        if let Some(mut param) = parse_single_param(text) {
+            param.is_named = group == Some('{');
+            // Positional parameters outside `[...]` must always be passed.
+            if group.is_none() {
+                param.is_required = true;
+            }
+            params.push(param);
+        }
+    };
 
     for ch in param_str.chars() {
         match ch {
             // The `{...}` / `[...]` around named or optional parameters is a
             // group, not nesting: split on the commas inside it.
-            '{' | '[' if brace_depth == 0 && current_param.trim().is_empty() => {}
+            '{' | '[' if brace_depth == 0 && current_param.trim().is_empty() => {
+                group = Some(ch);
+            }
             '}' | ']' if brace_depth == 0 => {}
             '{' | '<' => {
                 brace_depth += 1;
@@ -429,9 +454,7 @@ fn parse_params(param_str: &str) -> Vec<WidgetParam> {
             }
             ',' if brace_depth == 0 => {
                 if !current_param.trim().is_empty() {
-                    if let Some(param) = parse_single_param(current_param.trim()) {
-                        params.push(param);
-                    }
+                    push(current_param.trim(), group, &mut params);
                 }
                 current_param.clear();
             }
@@ -440,9 +463,7 @@ fn parse_params(param_str: &str) -> Vec<WidgetParam> {
     }
 
     if !current_param.trim().is_empty() {
-        if let Some(param) = parse_single_param(current_param.trim()) {
-            params.push(param);
-        }
+        push(current_param.trim(), group, &mut params);
     }
 
     params
@@ -489,6 +510,7 @@ fn parse_single_param(param_str: &str) -> Option<WidgetParam> {
     };
 
     Some(WidgetParam {
+        is_named: true,
         name,
         type_name,
         is_required,
@@ -602,6 +624,31 @@ fn import_uri(project_path: &Path, source: &Path, test_file: &Path) -> String {
     format!("{}{}", "../".repeat(test_dir), rel_str)
 }
 
+/// Directories and generated files golden tests are never made for. Matches
+/// whole directory names, so `lib/latest/` is not mistaken for `test/`.
+fn is_excluded_source(rel_path: &Path) -> bool {
+    const SKIP_DIRS: [&str; 7] = [
+        "build",
+        ".dart_tool",
+        ".git",
+        "test",
+        "integration_test",
+        "test_driver",
+        "generated",
+    ];
+    let name = rel_path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    rel_path
+        .parent()
+        .into_iter()
+        .flat_map(|p| p.components())
+        .any(|c| SKIP_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
+        || name.ends_with(".g.dart")
+        || name.ends_with(".freezed.dart")
+}
+
 fn get_test_file_path(widget: &DiscoveredWidget, output_dir: &Path) -> PathBuf {
     let test_file_name = format!(
         "{}_test.dart",
@@ -620,7 +667,15 @@ fn generate_test_content(
         .params
         .iter()
         .filter(|p| p.is_required)
-        .filter_map(|p| required_value(p).map(|v| format!("{}: {}", p.name, v)))
+        .filter_map(|p| {
+            required_value(p).map(|v| {
+                if p.is_named {
+                    format!("{}: {}", p.name, v)
+                } else {
+                    v
+                }
+            })
+        })
         .collect::<Vec<_>>();
     let ctor_args = if args.is_empty() {
         String::new()
@@ -746,6 +801,57 @@ mod tests {
         assert_eq!(result[0].name, "name");
         assert_eq!(result[1].name, "age");
         assert_eq!(result[2].name, "active");
+    }
+
+    #[test]
+    fn positional_params_are_required_and_passed_by_position() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("pubspec.yaml"), "name: pkg\n").unwrap();
+        fs::create_dir_all(dir.path().join("lib")).unwrap();
+        fs::write(
+            dir.path().join("lib/counter.dart"),
+            "class Counter extends StatefulWidget {\n  const Counter(this.start, {super.key, this.step = 1});\n  final int start;\n  final int step;\n}\n",
+        )
+        .unwrap();
+        let report = generate_golden_tests(dir.path(), &dir.path().join("out"), true).unwrap();
+        let content = &report.generated[0].test_content;
+        assert!(
+            content.contains("Counter(\n          0,\n        )"),
+            "{content}"
+        );
+        assert!(!content.contains("step"), "{content}");
+    }
+
+    #[test]
+    fn widgets_mapping_to_one_test_file_are_reported_as_a_clash() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("lib")).unwrap();
+        fs::write(
+            dir.path().join("lib/a.dart"),
+            "class HomeWidget extends StatelessWidget {\n  const HomeWidget({super.key});\n}\nclass Home extends StatelessWidget {\n  const Home({super.key});\n}\n",
+        )
+        .unwrap();
+        let report = generate_golden_tests(dir.path(), &dir.path().join("out"), true).unwrap();
+        assert_eq!(report.files_generated, 1);
+        assert_eq!(report.widgets_already_tested, 0);
+        assert!(report.skipped.iter().any(|s| s.contains("clashes")));
+    }
+
+    #[test]
+    fn exclusions_match_whole_directory_names() {
+        assert!(!is_excluded_source(Path::new("lib/latest/news.dart")));
+        assert!(!is_excluded_source(Path::new("lib/contest/entry.dart")));
+        assert!(is_excluded_source(Path::new("test/widget_test.dart")));
+        assert!(is_excluded_source(Path::new("lib/models/user.g.dart")));
+        assert!(is_excluded_source(Path::new("integration_test/app.dart")));
+    }
+
+    #[test]
+    fn generate_rejects_missing_project() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing");
+        let err = generate_golden_tests(&missing, &missing.join("out"), true).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
     }
 
     #[test]
