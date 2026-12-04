@@ -254,7 +254,10 @@ mod tests {
         ]});
         assert_eq!(
             screenshots("journey", &journey),
-            vec!["/j/s1.png".to_string()]
+            vec![std::path::Path::new("/j")
+                .join("s1.png")
+                .to_string_lossy()
+                .into_owned()]
         );
     }
 

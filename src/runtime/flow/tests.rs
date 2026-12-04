@@ -87,13 +87,13 @@ async fn a_passing_flow_runs_every_step_in_order() {
             r#"tap {"find":{"text":"Sign in"}}"#,
             r#"type {"find":{"key":"password"},"submit":false,"text":"hunter2"}"#,
             r#"assert_text {"equals":"demo@example.com","find":{"text":"hunter2"}}"#,
-            "screenshot shots/04-home.png",
+            format!("screenshot {}", shot("04-home.png")).as_str(),
             "back {}",
         ]
     );
     assert_eq!(
         result.steps[3].screenshot.as_deref(),
-        Some("shots/04-home.png")
+        Some(shot("04-home.png").as_str())
     );
     assert_eq!(result.target, "ws://app");
 }
@@ -123,7 +123,10 @@ async fn stops_at_the_first_failure_and_skips_the_rest() {
     let failed = result.first_failure().unwrap();
     assert_eq!(failed.index, 2);
     assert!(failed.error.as_deref().unwrap().contains("No widget"));
-    assert_eq!(failed.screenshot.as_deref(), Some("shots/02-failure.png"));
+    assert_eq!(
+        failed.screenshot.as_deref(),
+        Some(shot("02-failure.png").as_str())
+    );
     // No step after the failure reached the app.
     assert!(!fake.calls.iter().any(|c| c.starts_with("back")));
 }
@@ -226,7 +229,7 @@ async fn a_named_step_keeps_its_name_and_secret_screenshot_names_are_masked() {
     assert_eq!(result.steps[0].name, "log in as ***");
     assert_eq!(
         result.steps[1].screenshot.as_deref(),
-        Some("shots/02-after.png")
+        Some(shot("02-after.png").as_str())
     );
     assert!(!serde_json::to_string(&result)
         .unwrap()
@@ -251,4 +254,12 @@ fn slugs_are_file_name_safe() {
     assert_eq!(runner::slug("after ***"), "after");
     assert_eq!(runner::slug("Home screen/1"), "Home-screen-1");
     assert_eq!(runner::slug("***"), "step");
+}
+
+/// `shots/<name>` the way `Path::join` writes it on this OS.
+fn shot(name: &str) -> String {
+    std::path::Path::new("shots")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
 }
