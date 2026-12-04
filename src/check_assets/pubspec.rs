@@ -31,10 +31,15 @@ pub fn parse_assets(yaml: &str) -> Result<Vec<AssetDecl>> {
         return Ok(Vec::new());
     };
 
-    // Collect declared paths in order.
+    // Collect declared paths in order. Entries are either plain strings or,
+    // since Flutter 3.19, maps such as `{path: x, flavors: [...]}`.
     let paths: Vec<String> = seq
         .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .filter_map(|v| {
+            v.as_str()
+                .or_else(|| v.get("path").and_then(|p| p.as_str()))
+                .map(|s| s.to_string())
+        })
         .collect();
 
     // Second pass: scan the raw text for the line-number annotation. We look for
@@ -59,7 +64,10 @@ pub fn parse_assets(yaml: &str) -> Result<Vec<AssetDecl>> {
                 break;
             }
             if let Some(item) = trimmed.strip_prefix("- ") {
-                let item = item.trim().trim_matches(|c| c == '"' || c == '\'');
+                let item = item.trim();
+                let item = item.strip_prefix("path:").unwrap_or(item);
+                let item = strip_inline_comment(item.trim()).trim();
+                let item = item.trim_matches(|c| c == '"' || c == '\'');
                 if idx < paths.len() && paths[idx] == item {
                     lines.push(lineno + 1);
                     idx += 1;
@@ -80,9 +88,40 @@ pub fn parse_assets(yaml: &str) -> Result<Vec<AssetDecl>> {
         .collect())
 }
 
+/// Drop a trailing YAML comment (` # ...`) from an unquoted scalar. A `#`
+/// only starts a comment when preceded by whitespace, so `a#b.png` is kept.
+fn strip_inline_comment(item: &str) -> &str {
+    if item.starts_with('"') || item.starts_with('\'') {
+        return item;
+    }
+    match item.find(" #").or_else(|| item.find("\t#")) {
+        Some(idx) => &item[..idx],
+        None => item,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_assets_trailing_comment_keeps_line_numbers() {
+        let yaml = "flutter:\n  assets:\n    - a.png # logo\n    - b.png\n";
+        let result = parse_assets(yaml).unwrap();
+        assert_eq!(result[0].line, 3);
+        assert_eq!(result[1].line, 4);
+    }
+
+    #[test]
+    fn parse_assets_accepts_map_entries_with_path() {
+        let yaml = "flutter:\n  assets:\n    - a.png\n    - path: assets/prod.png\n      flavors:\n        - prod\n    - c.png\n";
+        let result = parse_assets(yaml).unwrap();
+        let paths: Vec<_> = result.iter().map(|d| (d.path.as_str(), d.line)).collect();
+        assert_eq!(
+            paths,
+            vec![("a.png", 3), ("assets/prod.png", 4), ("c.png", 7)]
+        );
+    }
 
     #[test]
     fn parse_assets_empty_when_no_flutter_section() {

@@ -282,7 +282,8 @@ pub enum Commands {
         #[arg(long, value_enum, default_value = "text")]
         format: falcon::preflight::OutputFormat,
 
-        /// Refresh cached plugin metadata
+        /// Accepted for symmetry with check-platform-deps; check-pods keeps no
+        /// cache and always reads podspecs from the pub cache
         #[arg(long)]
         refresh: bool,
     },

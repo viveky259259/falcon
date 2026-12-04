@@ -157,6 +157,36 @@ fn test_over_promoted_dependency() {
     );
 }
 
+#[test]
+fn test_dependency_reexported_from_lib_is_not_over_promoted() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("pubspec.yaml"),
+        "name: test_app\ndependencies:\n  collection: ^1.18.0\n",
+    )
+    .unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("api.dart"),
+        "export 'package:collection/collection.dart';\n",
+    )
+    .unwrap();
+    let test_dir = dir.path().join("test");
+    std::fs::create_dir_all(&test_dir).unwrap();
+    std::fs::write(
+        test_dir.join("api_test.dart"),
+        "import 'package:collection/collection.dart';\nvoid main() {}\n",
+    )
+    .unwrap();
+
+    let issues = cyclic::detect_promoted_deps(dir.path());
+    assert!(
+        issues.iter().all(|i| i.rule != "over-promoted-dependency"),
+        "lib/ re-exports collection, so it must stay in dependencies: {issues:?}"
+    );
+}
+
 // --- Unused L10n Tests ---
 
 #[test]
