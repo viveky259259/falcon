@@ -341,7 +341,7 @@ async fn evaluate(
 /// `adb reverse tcp:port tcp:port`, so `127.0.0.1:port` on the Android
 /// device reaches the mock server on this machine.
 pub fn adb_reverse(serial: Option<&str>, port: u16, remove: bool) -> Result<()> {
-    let mut cmd = std::process::Command::new(crate::program::resolve("adb"));
+    let mut cmd = std::process::Command::new(crate::runtime::native::Tools::detect().adb);
     if let Some(s) = serial {
         cmd.arg("-s").arg(s);
     }
