@@ -167,7 +167,9 @@ fn dep_graph_file_lookup_works_with_a_relative_project_path() {
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("Depended on by (1)"), "{text}");
-    assert!(text.contains("lib/main.dart"), "{text}");
+    // Dependents are printed with the platform's separator (lib\main.dart on Windows).
+    let dependent = std::path::Path::new("lib").join("main.dart");
+    assert!(text.contains(&*dependent.to_string_lossy()), "{text}");
 
     let out = falcon(&["x", "dep-graph", arg(&dir), "--file", "lib/missing.dart"]);
     assert_eq!(out.status.code(), Some(1));
