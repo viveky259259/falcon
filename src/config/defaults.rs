@@ -1,4 +1,4 @@
-use super::RuleConfig;
+use super::{RuleConfig, Severity};
 
 pub fn cyclomatic_complexity() -> u32 {
     20
@@ -35,7 +35,9 @@ pub fn default_rules() -> Vec<RuleConfig> {
         RuleConfig::Simple("avoid-long-parameter-list".to_string()),
         RuleConfig::Simple("avoid-nested-conditionals".to_string()),
         RuleConfig::Simple("avoid-dynamic".to_string()),
-        RuleConfig::Simple("prefer-trailing-comma".to_string()),
+        // Formatting nit: Info, matching the rule's own default, `explain`,
+        // and every preset except `strict`.
+        RuleConfig::simple("prefer-trailing-comma".to_string(), Severity::Info),
         RuleConfig::Simple("avoid-global-state".to_string()),
         RuleConfig::Simple("avoid-late-keyword".to_string()),
         RuleConfig::Simple("no-magic-numbers".to_string()),

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- JSON output from `falcon check --format json`, `falcon review --format json` and `falcon score --json` now starts with `schema_version` (currently `1`), `kind` and `falcon_version`. JSON Schemas for all three formats are published in `docs/schemas/`, and a test checks real output against them.
+- `falcon.yaml` is checked for unknown keys and unknown rule names on every load, with a "did you mean" suggestion. They are warnings by default and errors when `FALCON_STRICT_CONFIG=1` is set. Previously a typo such as `metric:` or `avoid-dynamics` silently disabled the setting or rule.
+
+### Fixed
+
+- `falcon x validate` no longer reports the valid `preflight` and `analyze` sections as unknown keys, and now reports unknown nested keys and unknown rule names as errors. It uses the same check as every config load, derived from the config types instead of a hand-written key list.
+
+### Security
+
+- Release archives and `SHA256SUMS` now carry signed SLSA build provenance. Verify a download with `gh attestation verify <file> --repo viveky259259/falcon`.
+- `cargo deny` checks every pull request and runs weekly against RustSec advisories, a license allow-list and the allowed registries (`deny.toml`).
+- Updated dependencies with security advisories: `rustls` 0.23.48, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `url` 2.5.9, `crossbeam-epoch` 0.9.21, `tokio` 1.54.1, `rustix` 1.1.6, `memmap2` 0.9.12 and `anyhow` 1.0.105, and replaced the yanked `pin-project-lite` 0.2.17 with 0.2.19.
+- Every GitHub Action in CI, the release workflow and the composite Action is pinned to a commit SHA. Dependabot proposes weekly updates for Cargo, npm and those actions.
+
+- Git revisions from `--since`, `review --diff`/`--base-ref`, `compare-branches`, the GitHub Action and the MCP `lint_diff` tool are validated (no leading `-`, whitespace or control characters) and passed after `--end-of-options`, so a value like `--output=/path` can no longer be read by git as an option.
+- Webhooks are signed when `FALCON_WEBHOOK_SECRET` is set (`X-Falcon-Signature-256: sha256=<HMAC-SHA256 of the body>`). The body goes to curl on stdin instead of its command line, only `http`/`https` URLs are accepted, and HTTP error responses now count as failures instead of success. `falcon run --webhook` and the dashboard export share the same sender.
+- `falcon compare-branches` analyzes each branch in a temporary `git worktree` instead of stashing your changes and checking out branches in your working tree, so an interrupted run can no longer leave you on the wrong branch with a dangling stash.
+- The `falcon x dashboard serve` page encodes commit hashes, rule names and timestamps from snapshot files before embedding them in HTML and JavaScript, and builds treemap tiles with `textContent` instead of `innerHTML`.
+- The GitHub Action passes `version` and `path` to its shell steps through environment variables instead of `${{ }}` interpolation, and its tests fail if an input is interpolated into a `run:` script again.
+- `falcon x api` only analyzes directories inside `--root` (default: the directory it starts in). Paths outside it, including through `..` or symlinks, get `403`.
+
 ### Changed
 
 - Product claims now match the code. The README and docs no longer advertise paid Team ($9/seat) or Enterprise ($29/seat) tiers with SSO, SLAs or a hosted team cloud, none of which exist; everything is free and MIT-licensed, and hosted team features are described as not built yet.

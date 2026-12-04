@@ -578,32 +578,7 @@ fn send_webhook(report: &FlutterRunReport, url: &str, project_path: &Path) -> Re
     };
 
     let json = serde_json::to_string(&payload)?;
-
-    let status = Command::new("curl")
-        .args([
-            "-s",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json,
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .status()
-        .context("Failed to invoke curl for webhook")?;
-
-    if !status.success() {
-        anyhow::bail!("curl exited with non-zero status");
-    }
-
-    Ok(())
+    crate::ci::webhook_post::post_json(url, &json)
 }
 // LCOV_EXCL_STOP
 

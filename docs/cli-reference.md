@@ -210,7 +210,7 @@ selected for other AI surfaces.
 | `falcon review [path] --format gh` | Print PR-ready markdown for changed Dart files |
 | `falcon review [path] --format json` | Print JSON findings for changed Dart files |
 | `falcon review [path] --format sarif` | Print SARIF findings for changed Dart files |
-| `falcon x webhook --url <url>` | Send webhook notification |
+| `falcon x webhook --url <url>` | Send webhook notification (see [Webhook signatures](#webhook-signatures)) |
 | `falcon fix [path]` | Auto-fix lint issues |
 | `falcon x benchmark` | Run performance benchmark |
 | `falcon x compare` | Compare Falcon vs dart analyze |
@@ -367,6 +367,51 @@ for the full behavior.
 | `falcon x dep-graph` | Show file dependency graph |
 | `falcon x workspace` | Analyze all packages in a monorepo |
 
+## JSON output contract
+
+`falcon check --format json`, `falcon review --format json` and
+`falcon score --json` print documents that start with three fields:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Format version, currently `1`. It changes only when a field is removed or changes meaning; new fields keep the version. |
+| `kind` | `analysis`, `review` or `score`. |
+| `falcon_version` | Version of the `falcon` binary that wrote the document. |
+
+JSON Schemas for each format are in [`docs/schemas/`](schemas/):
+`analysis.v1.schema.json`, `review.v1.schema.json` and
+`score.v1.schema.json`. Integrations should check `schema_version` and ignore
+fields they do not know.
+
+## Config validation
+
+Every command that reads `falcon.yaml` checks it for unknown keys and unknown
+rule names, which would otherwise be ignored silently, and prints a warning
+with the closest valid name:
+
+```text
+warning: falcon.yaml has 2 problem(s):
+  unknown key `metric` (did you mean `metrics`?)
+  unknown rule `avoid-dynamics` will not run (did you mean `avoid-dynamic`?)
+```
+
+Set `FALCON_STRICT_CONFIG=1` (for example in CI) to make these errors, so a
+typo fails the run instead of quietly disabling a rule. `falcon x validate`
+always reports them as errors and exits 1.
+
+## Webhook signatures
+
+Webhooks (`falcon x webhook` and `falcon run --webhook`) accept only `http`
+and `https` URLs and treat HTTP error responses as failures. Set
+`FALCON_WEBHOOK_SECRET` to sign every request: Falcon sends
+`X-Falcon-Signature-256: sha256=<hex>`, the HMAC-SHA256 of the raw request
+body under that secret. Receivers should recompute it and compare in constant
+time before trusting the payload.
+
+```bash
+FALCON_WEBHOOK_SECRET=change-me falcon x webhook . --url https://hooks.example.com/falcon
+```
+
 ## HTTP bridge limits
 
 `falcon x api` requires `Authorization: Bearer <token>` on every endpoint
@@ -377,6 +422,11 @@ headers, so browsers cannot call the API cross-origin. The server binds
 `127.0.0.1` by default and refuses any non-loopback `--host` unless you also
 pass `--allow-remote`. Traffic is plain HTTP, so put a TLS proxy in front of a
 remote bind.
+
+`path` values in `/analyze` and `/score` must name a directory inside the
+server root: `--root DIR`, which defaults to the directory the server starts
+in. Relative paths resolve against the root, and `..` or symlinks that lead
+outside it are refused with `403`, the same answer as for a missing path.
 
 ```bash
 FALCON_API_TOKEN=$(openssl rand -hex 32) falcon x api --port 8090

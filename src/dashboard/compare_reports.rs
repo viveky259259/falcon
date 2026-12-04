@@ -2,7 +2,7 @@ use super::snapshot::AnalysisSnapshot;
 use crate::config::FalconConfig;
 use crate::Falcon;
 use colored::Colorize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct ComparisonResult {
     pub run1: AnalysisSnapshot,
@@ -707,56 +707,88 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn current_branch(root: &Path) -> anyhow::Result<String> {
+fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = std::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .args(args)
         .current_dir(root)
         .output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or_default(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn has_uncommitted(root: &Path) -> bool {
-    std::process::Command::new("git")
-        .args(["diff", "--quiet", "HEAD"])
-        .current_dir(root)
-        .status()
-        .map(|s| !s.success())
-        .unwrap_or(false)
+/// Resolve a user-supplied branch or revision to a commit id.
+fn resolve_commit(root: &Path, rev: &str) -> anyhow::Result<String> {
+    let rev = crate::git_ref::validate(rev)?;
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| anyhow::anyhow!("Unknown branch or revision '{}'", rev))
 }
 
-fn checkout(root: &Path, branch: &str) -> anyhow::Result<()> {
-    let status = std::process::Command::new("git")
-        .args(["checkout", branch])
-        .current_dir(root)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if !status.success() {
-        anyhow::bail!("Failed to checkout branch '{}'", branch);
+/// A detached `git worktree` in a temporary directory, removed on drop, so
+/// comparing branches never touches the user's checkout or stash.
+struct TempWorktree {
+    repo: PathBuf,
+    dir: PathBuf,
+}
+
+impl TempWorktree {
+    fn create(repo: &Path, commit: &str) -> anyhow::Result<Self> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir =
+            std::env::temp_dir().join(format!("falcon-compare-{}-{}", std::process::id(), unique));
+        let dir_text = dir.to_string_lossy().to_string();
+        git(
+            repo,
+            &["worktree", "add", "--detach", "--quiet", &dir_text, commit],
+        )?;
+        Ok(Self {
+            repo: repo.to_path_buf(),
+            dir,
+        })
     }
-    Ok(())
 }
 
-fn stash_save(root: &Path) -> anyhow::Result<bool> {
-    if !has_uncommitted(root) {
-        return Ok(false);
+impl Drop for TempWorktree {
+    fn drop(&mut self) {
+        let dir_text = self.dir.to_string_lossy().to_string();
+        if git(&self.repo, &["worktree", "remove", "--force", &dir_text]).is_err() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = git(&self.repo, &["worktree", "prune"]);
+        }
     }
-    let status = std::process::Command::new("git")
-        .args(["stash", "push", "-m", "falcon-compare-branches"])
-        .current_dir(root)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    Ok(status.success())
 }
 
-fn stash_pop(root: &Path) {
-    let _ = std::process::Command::new("git")
-        .args(["stash", "pop"])
-        .current_dir(root)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+/// Analyze `rev` in a temporary worktree and label the snapshot with `rev`.
+fn analyze_revision(
+    root: &Path,
+    rev: &str,
+    config: &FalconConfig,
+) -> anyhow::Result<AnalysisSnapshot> {
+    let commit = resolve_commit(root, rev)?;
+    // Analyze the same sub-directory of the repository that `root` names.
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let worktree = TempWorktree::create(root, &commit)?;
+    let target = worktree.dir.join(&prefix);
+    let mut snapshot = analyze_current(&target, config)?;
+    snapshot.branch = Some(rev.to_string());
+    Ok(snapshot)
 }
 
 fn analyze_current(root: &Path, config: &FalconConfig) -> anyhow::Result<AnalysisSnapshot> {
@@ -772,25 +804,10 @@ pub fn compare_branches(
     config: &FalconConfig,
     html_out: &Path,
 ) -> anyhow::Result<()> {
-    let original_branch = current_branch(root)?;
-    let had_stash = stash_save(root)?;
-
-    let restore = |root: &Path, orig: &str, stashed: bool| {
-        let _ = checkout(root, orig);
-        if stashed {
-            stash_pop(root);
-        }
-    };
-
-    // Analyze base branch
-    println!("  🌿 Checking out base branch: {}", base.bright_cyan());
-    checkout(root, base).inspect_err(|_e| {
-        restore(root, &original_branch, had_stash);
-    })?;
+    // Each side is analyzed in its own temporary worktree; the user's
+    // checkout, index and stash are never touched.
     println!("  🔬 Analyzing {}...", base.bright_cyan());
-    let snap_base = analyze_current(root, config).inspect_err(|_e| {
-        restore(root, &original_branch, had_stash);
-    })?;
+    let snap_base = analyze_revision(root, base, config)?;
     println!(
         "    ✅ {} 📁 {} files  ⚡ {} issues  💚 {:.0} health",
         base.bright_cyan(),
@@ -798,21 +815,12 @@ pub fn compare_branches(
         snap_base.issues.total,
         snap_base.health_score
     );
-
-    // Save base branch snapshot to history
     if let Err(e) = super::snapshot::save_snapshot(root, &snap_base) {
         log::debug!("Could not save base snapshot: {}", e);
     }
 
-    // Analyze target branch
-    println!("  🌿 Checking out branch: {}", branch.bright_cyan());
-    checkout(root, branch).inspect_err(|_e| {
-        restore(root, &original_branch, had_stash);
-    })?;
     println!("  🔬 Analyzing {}...", branch.bright_cyan());
-    let snap_branch = analyze_current(root, config).inspect_err(|_e| {
-        restore(root, &original_branch, had_stash);
-    })?;
+    let snap_branch = analyze_revision(root, branch, config)?;
     println!(
         "    ✅ {} 📁 {} files  ⚡ {} issues  💚 {:.0} health",
         branch.bright_cyan(),
@@ -820,15 +828,9 @@ pub fn compare_branches(
         snap_branch.issues.total,
         snap_branch.health_score
     );
-
-    // Save target branch snapshot to history
     if let Err(e) = super::snapshot::save_snapshot(root, &snap_branch) {
         log::debug!("Could not save branch snapshot: {}", e);
     }
-
-    // Restore original branch
-    restore(root, &original_branch, had_stash);
-    println!("  🔄 Restored to branch: {}", original_branch.bright_cyan());
     println!();
 
     // Compare

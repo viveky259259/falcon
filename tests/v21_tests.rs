@@ -309,7 +309,12 @@ fn test_api_health_endpoint() {
 
     let port = 18091u16;
     let handle = thread::spawn(move || {
-        let _ = falcon::api::server::start_api_server("127.0.0.1", port, false);
+        let _ = falcon::api::server::start_api_server(
+            "127.0.0.1",
+            port,
+            false,
+            std::path::Path::new("."),
+        );
     });
 
     thread::sleep(std::time::Duration::from_millis(200));

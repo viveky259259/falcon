@@ -115,11 +115,14 @@ pub fn review_diff(
 
 /// Return existing Dart files changed relative to `base_ref...HEAD`.
 pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
+    ensure_git_work_tree(root)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-only",
             "--diff-filter=ACMR",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)
@@ -140,17 +143,42 @@ pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<Pat
         .collect())
 }
 
+/// Fail with a short, actionable error when `root` is not inside a git work
+/// tree. Outside one, `git diff` falls back to `--no-index` mode and prints its
+/// whole usage text, which is useless as an error message.
+pub fn ensure_git_work_tree(root: &Path) -> anyhow::Result<()> {
+    if !root.is_dir() {
+        anyhow::bail!("{} is not a directory", root.display());
+    }
+    let inside = std::process::Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(root)
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false);
+    if !inside {
+        anyhow::bail!(
+            "{} is not inside a git repository, so there is no diff to lint. \
+             Run `git init` and commit a baseline, or use lint_file / review to lint the folder.",
+            root.display()
+        );
+    }
+    Ok(())
+}
+
 /// Return Dart file renames relative to `base_ref...HEAD` as current path -> old path.
 pub fn renamed_dart_files(
     root: &Path,
     base_ref: &str,
 ) -> anyhow::Result<HashMap<PathBuf, PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-status",
             "--diff-filter=R",
             "-M",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)
@@ -429,6 +457,17 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tempfile::TempDir;
+
+    #[test]
+    fn changed_files_outside_git_gives_short_error() {
+        let dir = TempDir::new().unwrap();
+        let err = changed_dart_files(dir.path(), "main")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not inside a git repository"), "{err}");
+        assert!(!err.contains("usage:"), "{err}");
+        assert!(err.len() < 300, "{err}");
+    }
 
     fn empty_patterns() -> ProjectPatterns {
         ProjectPatterns::default()

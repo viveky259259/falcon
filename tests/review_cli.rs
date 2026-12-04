@@ -402,6 +402,14 @@ fn review_semantic_times_out_slow_analyzer() {
         start.elapsed() < Duration::from_secs(2),
         "review did not respect analyzer timeout"
     );
+    // The fake dart is a shell script, so it only runs (and times out) on Unix.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !cfg!(unix)
+            || stderr.contains("ran without the Dart analyzer")
+                && stderr.contains("FALCON_ANALYZER_TIMEOUT_MS"),
+        "a skipped analyzer should be reported on stderr: {stderr}"
+    );
     assert_success_or_findings_failure(&output);
     let json = review_json(&output);
     assert_has_rule(&json, "avoid-print-in-production");

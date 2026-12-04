@@ -35,18 +35,29 @@ struct ApiResponse {
 ///
 /// Refuses a non-loopback `host` unless `allow_remote` is set, and requires a
 /// bearer token on every endpoint except `GET /health`.
-pub fn start_api_server(host: &str, port: u16, allow_remote: bool) -> anyhow::Result<()> {
+/// Requests may only analyze directories inside `root`.
+pub fn start_api_server(
+    host: &str,
+    port: u16,
+    allow_remote: bool,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
     if !super::auth::is_loopback_host(host) && !allow_remote {
         anyhow::bail!(
             "refusing to bind the API to non-loopback host `{host}`; \
              pass --allow-remote if other machines must reach it"
         );
     }
+    let root = std::sync::Arc::new(super::paths::canonical_root(root)?);
     let (token, source) = super::auth::resolve_token()?;
     let listener = TcpListener::bind(format!("{}:{}", host, port))?;
     // Report the port actually bound, so `--port 0` announces the one the OS chose.
     let addr = format!("{}:{}", host, listener.local_addr()?.port());
 
+    eprintln!(
+        "  Root: {} (requests may only analyze paths inside it)",
+        root.display()
+    );
     print_banner(
         &addr,
         &token,
@@ -60,6 +71,7 @@ pub fn start_api_server(host: &str, port: u16, allow_remote: bool) -> anyhow::Re
     for _ in 0..8 {
         let receiver = receiver.clone();
         let token = token.clone();
+        let root = root.clone();
         std::thread::spawn(move || loop {
             let stream = match receiver.lock() {
                 Ok(queue) => queue.recv(),
@@ -75,7 +87,7 @@ pub fn start_api_server(host: &str, port: u16, allow_remote: bool) -> anyhow::Re
                 log::warn!("Could not set client timeout: {}", error);
                 continue;
             }
-            if let Err(error) = handle_connection(&mut stream, &token) {
+            if let Err(error) = handle_connection(&mut stream, &token, &root) {
                 log::warn!("Request handling error: {}", error);
             }
         });
@@ -122,7 +134,11 @@ fn print_banner(addr: &str, token: &str, source: &super::auth::TokenSource, remo
     }
 }
 
-fn handle_connection(stream: &mut std::net::TcpStream, token: &str) -> anyhow::Result<()> {
+fn handle_connection(
+    stream: &mut std::net::TcpStream,
+    token: &str,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
     let request = match super::http::read_request(stream) {
         Ok(request) => request,
         Err((status, error)) => {
@@ -177,9 +193,9 @@ fn handle_connection(stream: &mut std::net::TcpStream, token: &str) -> anyhow::R
             ("200 OK", serde_json::to_string_pretty(&resp)?)
         }
 
-        ("POST", "/analyze") => handle_analyze(&body)?,
+        ("POST", "/analyze") => handle_analyze(&body, root)?,
 
-        ("POST", "/score") => handle_score(&body)?,
+        ("POST", "/score") => handle_score(&body, root)?,
 
         ("POST", "/check-file") => handle_check_file(&body)?,
 
@@ -196,6 +212,15 @@ fn handle_connection(stream: &mut std::net::TcpStream, token: &str) -> anyhow::R
     super::http::write_response(stream, status, &response_body)?;
 
     Ok(())
+}
+
+fn forbidden_path() -> anyhow::Result<(&'static str, String)> {
+    let resp = ApiResponse {
+        success: false,
+        data: None,
+        error: Some(super::paths::OUTSIDE_ROOT.to_string()),
+    };
+    Ok(("403 Forbidden", serde_json::to_string_pretty(&resp)?))
 }
 
 fn parse_http_request(raw: &str) -> (String, String, String) {
@@ -215,7 +240,7 @@ fn parse_http_request(raw: &str) -> (String, String, String) {
     (method, path, body)
 }
 
-fn handle_analyze(body: &str) -> anyhow::Result<(&'static str, String)> {
+fn handle_analyze(body: &str, root: &std::path::Path) -> anyhow::Result<(&'static str, String)> {
     let req: AnalyzeRequest = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(e) => {
@@ -256,14 +281,17 @@ fn handle_analyze(body: &str) -> anyhow::Result<(&'static str, String)> {
                 ))
             }
         }
-    } else if let Some(ref path) = req.path {
+    } else if let Some(ref requested) = req.path {
+        let Some(path) = super::paths::confine(root, requested) else {
+            return forbidden_path();
+        };
         let sdk = crate::sdk::FalconSdk::new();
         let opts = crate::sdk::AnalysisOptions {
             preset: req.preset,
             include_score: req.include_score.unwrap_or(false),
             ..Default::default()
         };
-        match sdk.analyze_project(path, Some(opts)) {
+        match sdk.analyze_project(&path, Some(opts)) {
             Ok(result) => {
                 let resp = ApiResponse {
                     success: true,
@@ -294,7 +322,7 @@ fn handle_analyze(body: &str) -> anyhow::Result<(&'static str, String)> {
     }
 }
 
-fn handle_score(body: &str) -> anyhow::Result<(&'static str, String)> {
+fn handle_score(body: &str, root: &std::path::Path) -> anyhow::Result<(&'static str, String)> {
     #[derive(Deserialize)]
     struct ScoreRequest {
         path: String,
@@ -312,8 +340,11 @@ fn handle_score(body: &str) -> anyhow::Result<(&'static str, String)> {
         }
     };
 
+    let Some(path) = super::paths::confine(root, &req.path) else {
+        return forbidden_path();
+    };
     let sdk = crate::sdk::FalconSdk::new();
-    match sdk.score_project(&req.path) {
+    match sdk.score_project(&path) {
         Ok(score) => {
             let resp = ApiResponse {
                 success: true,
@@ -391,6 +422,11 @@ fn handle_check_file(body: &str) -> anyhow::Result<(&'static str, String)> {
 mod tests {
     use super::*;
 
+    /// A canonical root for handler tests that send no path.
+    fn any_root() -> std::path::PathBuf {
+        std::env::temp_dir().canonicalize().unwrap()
+    }
+
     // ── parse_http_request ────────────────────────────────────────────────────
 
     #[test]
@@ -447,7 +483,7 @@ mod tests {
 
     #[test]
     fn test_handle_analyze_invalid_json() {
-        let (status, body) = handle_analyze("not valid json").unwrap();
+        let (status, body) = handle_analyze("not valid json", &any_root()).unwrap();
         assert_eq!(status, "400 Bad Request");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], false);
@@ -456,7 +492,7 @@ mod tests {
 
     #[test]
     fn test_handle_analyze_missing_path_and_source() {
-        let (status, body) = handle_analyze("{}").unwrap();
+        let (status, body) = handle_analyze("{}", &any_root()).unwrap();
         assert_eq!(status, "400 Bad Request");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], false);
@@ -472,7 +508,7 @@ mod tests {
             "file_name": "main.dart"
         })
         .to_string();
-        let (status, resp_body) = handle_analyze(&body).unwrap();
+        let (status, resp_body) = handle_analyze(&body, &any_root()).unwrap();
         assert_eq!(status, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["success"], true);
@@ -486,7 +522,7 @@ mod tests {
             "source": "class A {}\n"
         })
         .to_string();
-        let (status, resp_body) = handle_analyze(&body).unwrap();
+        let (status, resp_body) = handle_analyze(&body, &any_root()).unwrap();
         assert_eq!(status, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["data"]["file"], "input.dart");
@@ -510,7 +546,8 @@ mod tests {
             "path": tmp.path().to_string_lossy()
         })
         .to_string();
-        let (status, resp_body) = handle_analyze(&body).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (status, resp_body) = handle_analyze(&body, &root).unwrap();
         assert_eq!(status, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["success"], true);
@@ -520,21 +557,18 @@ mod tests {
     #[test]
     fn test_handle_analyze_path_nonexistent() {
         let body = serde_json::json!({ "path": "/nonexistent/path/to/project" }).to_string();
-        let (status, resp_body) = handle_analyze(&body).unwrap();
+        let (status, resp_body) = handle_analyze(&body, &any_root()).unwrap();
         let response: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
-        assert_eq!(status, "500 Internal Server Error");
+        assert_eq!(status, "403 Forbidden");
         assert_eq!(response["success"], false);
-        assert!(response["error"]
-            .as_str()
-            .unwrap()
-            .contains("analysis root"));
+        assert_eq!(response["error"], crate::api::paths::OUTSIDE_ROOT);
     }
 
     // ── handle_score ──────────────────────────────────────────────────────────
 
     #[test]
     fn test_handle_score_invalid_json() {
-        let (status, body) = handle_score("{bad json}").unwrap();
+        let (status, body) = handle_score("{bad json}", &any_root()).unwrap();
         assert_eq!(status, "400 Bad Request");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], false);
@@ -544,7 +578,7 @@ mod tests {
     #[test]
     fn test_handle_score_missing_path_field() {
         // path field required; missing key causes JSON parse error for the inner struct
-        let (status, body) = handle_score("{}").unwrap();
+        let (status, body) = handle_score("{}", &any_root()).unwrap();
         assert_eq!(status, "400 Bad Request");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["success"], false);
@@ -570,7 +604,8 @@ mod tests {
             "path": tmp.path().to_string_lossy()
         })
         .to_string();
-        let (status, resp_body) = handle_score(&body).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (status, resp_body) = handle_score(&body, &root).unwrap();
         assert_eq!(status, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["success"], true);
@@ -585,8 +620,8 @@ mod tests {
             "path": "/no/such/dir"
         })
         .to_string();
-        let (status, resp_body) = handle_score(&body).unwrap();
-        assert_ne!(status, "200 OK");
+        let (status, resp_body) = handle_score(&body, &any_root()).unwrap();
+        assert_eq!(status, "403 Forbidden");
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["success"], false);
     }
@@ -653,5 +688,32 @@ mod tests {
         assert_eq!(v["success"], true);
         // issue_count might be > 0 depending on enabled rules; just verify structure.
         assert!(v["data"]["issue_count"].as_u64().is_some());
+    }
+
+    #[test]
+    fn existing_directories_outside_the_root_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_dir = tmp.path().join("root");
+        let outside = tmp.path().join("outside/lib");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("main.dart"), "void main() {}\n").unwrap();
+        let root = root_dir.canonicalize().unwrap();
+        for target in [
+            tmp.path().join("outside").to_string_lossy().into_owned(),
+            "../outside".to_string(),
+        ] {
+            let body = serde_json::json!({ "path": target }).to_string();
+            assert_eq!(
+                handle_analyze(&body, &root).unwrap().0,
+                "403 Forbidden",
+                "{target}"
+            );
+            assert_eq!(
+                handle_score(&body, &root).unwrap().0,
+                "403 Forbidden",
+                "{target}"
+            );
+        }
     }
 }

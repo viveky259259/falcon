@@ -47,23 +47,24 @@ pub fn validate_config(path: &Path) -> Vec<ConfigError> {
         }
     };
 
-    let valid_top_level = ["metrics", "rules", "unused", "exclude", "ai"];
-    if let Some(map) = yaml.as_mapping() {
-        for key in map.keys() {
-            if let Some(key_str) = key.as_str() {
-                if !valid_top_level.contains(&key_str) {
-                    errors.push(ConfigError {
-                        field: key_str.to_string(),
-                        message: format!(
-                            "Unknown top-level key '{}'. Valid keys: {}",
-                            key_str,
-                            valid_top_level.join(", ")
-                        ),
-                        severity: ConfigErrorSeverity::Warning,
-                    });
-                }
+    // Unknown keys and rule names come from the same check that every config
+    // load runs, so `falcon x validate` and analysis never disagree. In
+    // validate they are errors: the command exists to catch them.
+    match serde_yaml::from_str::<super::FalconConfig>(&contents) {
+        Ok(config) => {
+            for warning in super::lint::lint(&yaml, &config) {
+                errors.push(ConfigError {
+                    field: warning.path,
+                    message: warning.message,
+                    severity: ConfigErrorSeverity::Error,
+                });
             }
         }
+        Err(e) => errors.push(ConfigError {
+            field: "falcon.yaml".to_string(),
+            message: format!("Config does not match the expected structure: {}", e),
+            severity: ConfigErrorSeverity::Error,
+        }),
     }
 
     if let Some(metrics) = yaml.get("metrics") {
@@ -77,21 +78,6 @@ pub fn validate_config(path: &Path) -> Vec<ConfigError> {
             "source_lines_of_code",
         ];
         if let Some(map) = metrics.as_mapping() {
-            for key in map.keys() {
-                if let Some(key_str) = key.as_str() {
-                    if !valid_metrics.contains(&key_str) {
-                        errors.push(ConfigError {
-                            field: format!("metrics.{}", key_str),
-                            message: format!(
-                                "Unknown metric '{}'. Valid metrics: {}",
-                                key_str,
-                                valid_metrics.join(", ")
-                            ),
-                            severity: ConfigErrorSeverity::Warning,
-                        });
-                    }
-                }
-            }
             for key in map.keys() {
                 if let Some(key_str) = key.as_str() {
                     if valid_metrics.contains(&key_str) {

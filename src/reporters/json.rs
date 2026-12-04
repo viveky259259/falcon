@@ -5,25 +5,44 @@ use std::path::PathBuf;
 
 pub struct JsonReporter;
 
+/// Version of Falcon's JSON output formats (`check`, `review`, `score`).
+/// Adding fields keeps the version; removing or changing a field bumps it.
+/// The JSON Schemas live in `docs/schemas/`.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Stamp a JSON document with `schema_version`, `kind` and `falcon_version`
+/// so consumers can detect format changes instead of breaking silently.
+pub fn versioned(kind: &str, mut doc: Value) -> Value {
+    if let Value::Object(map) = &mut doc {
+        map.insert("schema_version".into(), json!(SCHEMA_VERSION));
+        map.insert("kind".into(), json!(kind));
+        map.insert("falcon_version".into(), json!(env!("CARGO_PKG_VERSION")));
+    }
+    doc
+}
+
 fn analysis_to_json(report: &AnalysisReport) -> Value {
-    json!({
-        "summary": {
-            "files_analyzed": report.file_count,
-            "errors": report.error_count(),
-            "warnings": report.warning_count(),
-            "info": report.info_count(),
-        },
-        "issues": issues_to_json(&report.issues),
-        "metrics": metrics_to_json(&report.metrics),
-    })
+    versioned(
+        "analysis",
+        json!({
+            "summary": {
+                "files_analyzed": report.file_count,
+                "errors": report.error_count(),
+                "warnings": report.warning_count(),
+                "info": report.info_count(),
+            },
+            "issues": issues_to_json(&report.issues),
+            "metrics": metrics_to_json(&report.metrics),
+        }),
+    )
 }
 
 fn metrics_doc(metrics: &[(PathBuf, MetricsResults)]) -> Value {
-    json!({ "metrics": metrics_to_json(metrics) })
+    versioned("metrics", json!({ "metrics": metrics_to_json(metrics) }))
 }
 
 fn issues_doc(issues: &[Issue]) -> Value {
-    json!({ "issues": issues_to_json(issues) })
+    versioned("issues", json!({ "issues": issues_to_json(issues) }))
 }
 
 impl Reporter for JsonReporter {
@@ -270,8 +289,14 @@ mod tests {
     fn metrics_doc_wraps_metrics_under_key() {
         let v = metrics_doc(&[]);
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 1);
-        assert!(obj.contains_key("metrics"));
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["falcon_version", "kind", "metrics", "schema_version"]
+        );
+        assert_eq!(v["kind"], "metrics");
+        assert_eq!(v["schema_version"], SCHEMA_VERSION);
         assert_eq!(v["metrics"].as_array().unwrap().len(), 0);
     }
 
@@ -279,8 +304,11 @@ mod tests {
     fn issues_doc_wraps_issues_under_key() {
         let v = issues_doc(&[]);
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 1);
-        assert!(obj.contains_key("issues"));
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["falcon_version", "issues", "kind", "schema_version"]);
+        assert_eq!(v["kind"], "issues");
+        assert_eq!(v["schema_version"], SCHEMA_VERSION);
         assert_eq!(v["issues"].as_array().unwrap().len(), 0);
     }
 }
