@@ -4,8 +4,9 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 21 tools**: nine that analyze code and twelve that
-run, watch and drive the app. Older names (`falcon_*`) are still accepted for
+The surface is **locked at 22 tools**: nine that analyze code, twelve that
+run, watch and drive the app, and `generate_report`, which writes an evidence
+report of the session. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
@@ -41,6 +42,12 @@ one release as aliases. They go to the same handler but do **not** appear in
 | `app_metrics` | `memory`, `network`, `performance`, `profiler`, `rebuilds`, `trace` or `routes`.                   | `kind`             |
 | `journey`     | Screenshot every few seconds and report each distinct screen; returns new-screen images.           | none               |
 | `verify`      | Run one `integration_test` file on an exact device and keep the evidence.                          | `target`, `device` |
+
+### Session report
+
+| Name              | What it does                                                                                     | Required args |
+|-------------------|--------------------------------------------------------------------------------------------------|---------------|
+| `generate_report` | One self-contained HTML report of this session's tool calls, screenshots, reloads, verify results, metrics and log errors, for a PR. | none |
 
 All schemas are JSON-Schema draft-07 and surfaced via the standard MCP
 `inputSchema` field on `tools/list`. The canonical argument structs and schema
@@ -333,6 +340,31 @@ file on the exact `device` given and writes its evidence to a new directory.
 Every call has a deadline. Over the HTTP bridge (`falcon x api`) the
 running-app tools are not listed, and calls to them are refused.
 `generate_tests` previews there but can't write.
+
+### `generate_report` and the session log
+
+The stdio server records every tool call: tool, start time, duration, ok or
+error, a short argument summary, a result summary, screenshot paths and a few
+facts per tool (reload compiled or not, verify status and tests, metric values,
+error lines). Text typed into a field whose finder looks like a password, PIN,
+token or other secret is replaced by `[redacted]`, as are values under
+secret-looking keys, `--dart-define=API_TOKEN=…` values and token-like strings;
+the withheld value is also scrubbed from the result summary. The last 500
+calls are kept in memory. Once `run_app` has started an app, the log is also
+appended to `<project>/.falcon-data/sessions/<session-id>.jsonl` (that
+directory gets a `.gitignore`); set `FALCON_SESSION_LOG=off` to keep it in
+memory only.
+
+`generate_report` writes one HTML file, by default
+`<project>/.falcon-data/reports/session-<id>.html` (or `out`, which must end
+in `.html`), and returns a JSON summary: steps passed and failed, tools used,
+reloads compiled and failed, verify results, screenshots embedded, error lines
+and the AI Code Quality Score (`include_score`, default on). Screenshots are
+embedded as `data:` PNGs (4 MB each, 24 MB per report; others are listed by
+path) so the file can be attached to a pull request on its own. The page has a
+Content-Security-Policy that blocks scripts and network loads, and all app,
+log and agent text is HTML-escaped. `falcon report session [path]` renders the
+same report from the newest persisted log (or `--log <file>`).
 
 ## Prompts and resources
 

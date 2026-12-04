@@ -31,6 +31,7 @@ const CANONICAL: &[&str] = &[
     "app_metrics",
     "journey",
     "verify",
+    "generate_report",
 ];
 
 const DEPRECATED: &[&str] = &[

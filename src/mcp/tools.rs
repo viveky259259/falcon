@@ -58,6 +58,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "app_metrics",
     "journey",
     "verify",
+    "generate_report",
 ];
 
 /// The advertised surface: static analysis tools, then tools that run and
@@ -80,6 +81,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     tools.extend(tree);
     tools.push(super::interact_tool::definition());
     tools.extend(rest);
+    tools.push(super::report_tool::definition());
     tools
 }
 
@@ -167,8 +169,14 @@ pub fn list_tools_for(trust: Trust) -> Vec<ToolDefinition> {
 /// bridge. It gates `doctor`'s `execute: true` path — see `execute_doctor`.
 pub fn execute_tool(name: &str, args: &Value, trust: Trust) -> Result<Value, String> {
     let started = Instant::now();
+    let started_at = std::time::SystemTime::now();
     let canonical_name = canonical_tool_name(name);
     let result = execute_tool_inner(name, args, trust);
+    // The session log feeds `generate_report`; the report is not a step of
+    // its own, and remote (HTTP bridge) calls are not part of the session.
+    if trust == Trust::Local && name != super::report_tool::NAME {
+        super::session_log::record_call(name, args, &result, started_at, started.elapsed());
+    }
     super::telemetry::record_mcp_tool_invocation(
         name,
         canonical_name,
@@ -178,10 +186,10 @@ pub fn execute_tool(name: &str, args: &Value, trust: Trust) -> Result<Value, Str
     result
 }
 
-/// Tools that act on a running app or the local toolchain; refused and
-/// hidden over `Trust::Remote`. `preflight` changes nothing but runs
-/// `flutter`, lists local devices and reads the debug port, so it is here
-/// with the read-only `widget_tree`, `logs` and `app_metrics`.
+/// Tools that act on a running app, the local toolchain or write a session
+/// artefact; refused and hidden over `Trust::Remote`. `preflight` changes
+/// nothing but runs `flutter`, lists local devices and reads the debug port,
+/// so it is here with the read-only `widget_tree`, `logs` and `app_metrics`.
 pub fn is_runtime_tool(name: &str) -> bool {
     matches!(
         name,
@@ -197,6 +205,7 @@ pub fn is_runtime_tool(name: &str) -> bool {
             | "app_metrics"
             | "journey"
             | "verify"
+            | "generate_report"
     )
 }
 
@@ -243,6 +252,7 @@ fn execute_tool_inner(name: &str, args: &Value, trust: Trust) -> Result<Value, S
         "screenshot" => super::runtime_tools::execute_screenshot(args, trust),
         "interact" => super::interact_tool::execute(args, trust),
         "preflight" => super::preflight_tool::execute(args, trust),
+        "generate_report" => super::report_tool::execute(args, trust),
 
         // Backward-compat aliases (still dispatchable, not in list_tools()).
         "falcon_check_file" => execute_check_file(args),

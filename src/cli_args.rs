@@ -1196,6 +1196,13 @@ pub enum Commands {
     #[command(name = "mcp", display_order = 9)]
     Mcp,
 
+    /// Evidence report of an agent's app session, from the MCP session log
+    #[command(name = "report", display_order = 9)]
+    Report {
+        #[command(subcommand)]
+        action: ReportAction,
+    },
+
     /// Post analysis results as a GitHub PR comment
     #[command(name = "pr-comment", display_order = 5)]
     PrComment {
@@ -1815,6 +1822,32 @@ pub enum SuppressAction {
     List {
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ReportAction {
+    /// Write one self-contained HTML report of an MCP app session (tool calls,
+    /// screenshots, reloads, verify results, metrics, log errors)
+    Session {
+        /// Flutter project whose .falcon-data/sessions/ holds the log
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Session log (.jsonl) to render; defaults to the newest one
+        #[arg(long)]
+        log: Option<PathBuf>,
+        /// Output HTML file; defaults to .falcon-data/reports/session-<id>.html
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Heading for the report
+        #[arg(long)]
+        title: Option<String>,
+        /// Leave out the AI Code Quality Score
+        #[arg(long)]
+        no_score: bool,
+        /// Print the JSON summary instead of a one-line message
+        #[arg(long)]
+        json: bool,
     },
 }
 
