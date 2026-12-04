@@ -1196,6 +1196,13 @@ fn handle_golden_gen(
             path.display()
         );
     }
+    // A relative --output-dir is relative to the project, not the cwd
+    // (matches the MCP `generate_tests` tool).
+    let output_dir = if output_dir.is_absolute() {
+        output_dir
+    } else {
+        path.join(output_dir)
+    };
     let report = falcon::golden_gen::generate_golden_tests(&path, &output_dir, dry_run)?;
     falcon::golden_gen::print_golden_report(&report);
     if !no_html {

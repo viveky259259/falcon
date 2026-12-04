@@ -629,7 +629,7 @@ pub enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Directory to write generated test files into
+        /// Directory to write generated test files into (relative paths resolve against <PATH>)
         #[arg(short, long, default_value = "test/golden_generated")]
         output_dir: PathBuf,
 
@@ -1673,7 +1673,7 @@ pub enum XAction {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Directory to write generated test files into
+        /// Directory to write generated test files into (relative paths resolve against <PATH>)
         #[arg(short, long, default_value = "test/golden_generated")]
         output_dir: PathBuf,
 
