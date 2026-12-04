@@ -84,7 +84,13 @@ pub fn measure_rule_impact(history: &[AnalysisSnapshot]) -> Vec<RuleImpact> {
         })
         .collect();
 
-    impacts.sort_by_key(|e| std::cmp::Reverse(e.total_triggers));
+    // Rules come out of a HashMap: break ties by name so equal totals print
+    // in the same order on every run.
+    impacts.sort_by(|a, b| {
+        b.total_triggers
+            .cmp(&a.total_triggers)
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
     impacts
 }
 
@@ -235,6 +241,25 @@ mod tests {
                 "len {len} reported a trend for constant counts"
             );
         }
+    }
+
+    #[test]
+    fn impacts_with_equal_totals_are_ordered_by_rule_name() {
+        let snap: AnalysisSnapshot = serde_json::from_value(serde_json::json!({
+            "timestamp": "t", "commit_hash": null, "commit_message": null,
+            "branch": null, "file_count": 1, "total_lines": 1, "health_score": 90.0,
+            "issues": {"errors": 0, "warnings": 0, "info": 0, "total": 0},
+            "metrics_summary": {"avg_cyclomatic": 1.0, "max_cyclomatic": 1,
+                "avg_maintainability": 90.0, "avg_lines_per_file": 1.0, "god_file_count": 0},
+            "rule_counts": {"zeta": 3, "alpha": 3, "mid": 3, "beta": 3, "top": 9},
+            "per_package": []
+        }))
+        .unwrap();
+        let rules: Vec<String> = measure_rule_impact(&[snap.clone(), snap])
+            .into_iter()
+            .map(|i| i.rule)
+            .collect();
+        assert_eq!(rules, ["top", "alpha", "beta", "mid", "zeta"]);
     }
 
     #[test]

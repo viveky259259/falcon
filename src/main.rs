@@ -2219,6 +2219,10 @@ fn handle_benchmark_db(path: PathBuf, tool: Option<String>, summary: bool) -> Re
         let mut stats = falcon::ai_score::benchmark_db::compute_tool_stats(&db);
         if let Some(tool_name) = &tool {
             stats.retain(|s| s.tool.eq_ignore_ascii_case(tool_name));
+            if stats.is_empty() && !db.entries.is_empty() {
+                println!("  No benchmarks recorded for tool '{tool_name}'.");
+                return Ok(());
+            }
         }
         falcon::ai_score::benchmark_db::print_benchmark_summary(&stats);
     } else if let Some(tool_name) = tool {
@@ -2313,6 +2317,10 @@ fn handle_fix_track(
         let mut eff = falcon::ai_score::fix_tracking::compute_effectiveness(&history);
         if let Some(rule) = &rule {
             eff.retain(|e| &e.rule == rule);
+            if eff.is_empty() && !history.records.is_empty() {
+                println!("  No fixes recorded for rule '{rule}'.");
+                return Ok(());
+            }
         }
         falcon::ai_score::fix_tracking::print_fix_effectiveness(&eff);
     } else if let (Some(rule), Some(outcome_str), Some(file)) = (rule, outcome, file) {

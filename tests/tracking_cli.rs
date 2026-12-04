@@ -184,6 +184,13 @@ fn fix_track_report_honours_rule_filter() {
         "{}",
         text(&output)
     );
+
+    // A filter that matches nothing must not claim the history is empty.
+    let output = falcon(&["x", "fix-track", root, "--report", "--rule", "nope"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("for rule 'nope'"), "{}", text(&output));
+    assert!(!stdout.contains("No fix history yet"), "{}", text(&output));
 }
 
 #[test]
@@ -216,4 +223,22 @@ fn benchmark_db_summary_honours_tool_filter() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("claude"), "{}", text(&output));
     assert!(!stdout.contains("cursor"), "{}", text(&output));
+
+    // A filter that matches nothing must not claim the database is empty.
+    let output = falcon(&[
+        "x",
+        "benchmark-db",
+        dir.path().to_str().unwrap(),
+        "--summary",
+        "--tool",
+        "gemini",
+    ]);
+    assert!(output.status.success(), "{}", text(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("for tool 'gemini'"), "{}", text(&output));
+    assert!(
+        !stdout.contains("No benchmarks recorded yet"),
+        "{}",
+        text(&output)
+    );
 }
