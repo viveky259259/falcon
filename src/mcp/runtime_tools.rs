@@ -166,7 +166,7 @@ pub fn screenshot_input_schema() -> Value {
     )
 }
 
-pub const SCREENSHOT_DESCRIPTION: &str = "Capture a PNG of the running Flutter app and return it as an image, so you can see the screen you just changed. Uses the app started by run_app, or `attach`. Flutter web is not supported.";
+pub const SCREENSHOT_DESCRIPTION: &str = "Capture a PNG of the running Flutter app and return it as an image, so you can see the screen you just changed. Uses the app started by run_app, or `attach`. Each image costs many tokens: to check what is on screen, call widget_tree first and screenshot only to judge visuals. Use this instead of adb, `xcrun simctl io screenshot` or `flutter screenshot`. Flutter web is not supported.";
 
 /// The `screenshot` MCP tool.
 pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {

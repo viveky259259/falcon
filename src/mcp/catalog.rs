@@ -51,11 +51,11 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
             format!(
                 "Goal: {goal}\n\n\
                  Work in this loop with the falcon tools, and don't call the change done until you have seen it work.\n\
-                 1. run_app {{\"path\": \"{path}\"{device}}} once. It keeps the app running for the other tools.\n\
+                 1. run_app {{\"path\": \"{path}\"{device}}} once, not `flutter run` in a shell. It keeps the app running for the other tools.\n\
                  2. Edit the code. After each edit run lint_file on the files you changed and fix what it reports.\n\
                  3. reload. If it fails or reports errors, fix them and reload again.\n\
                  4. logs {{\"errors_only\": true, \"since\": <next_cursor from the last call>}} to catch runtime exceptions and overflows.\n\
-                 5. widget_tree to read the screen, and screenshot to see it.\n\
+                 5. widget_tree to read the screen. Use screenshot only to judge visuals; images cost many tokens.\n\
                  6. interact to tap, type and scroll through the flow the goal describes. If a find matches several widgets, pick one with index.\n\
                  7. Repeat until the screen and logs show the goal is met, then stop_app and summarise what you verified, with the final screenshot."
             )
@@ -191,6 +191,10 @@ mod tests {
             assert!(text.contains(tool), "prompt should mention {tool}");
         }
         assert!(text.contains("\"device\": \"macos\""));
+        assert!(
+            text.contains("not `flutter run` in a shell"),
+            "prompt should steer away from a raw flutter run"
+        );
     }
 
     #[test]
