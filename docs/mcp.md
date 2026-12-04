@@ -238,7 +238,8 @@ They are in Falcon 0.7.0 and later. Falcon 0.6.0 has none of them; run
 |---|---|
 | macOS desktop, debug build | Run end to end, see [loop-evidence](loop-evidence/README.md) |
 | iOS simulator, debug build | Run end to end, see [loop-evidence](loop-evidence/README.md) |
-| Android emulator or device | Not tested |
+| Android emulator, debug build | `run_app`, `widget_tree`, `interact`, `reload`, `logs`, `app_metrics`, `tree_diff` and `stop_app` run on an API 36 emulator. `screenshot` used to crash the app there (the engine capture under Impeller); it now uses the inspector capture or `adb screencap` on Android |
+| Physical Android phone | Not tested |
 | Physical iPhone or iPad | Not tested |
 | Windows and Linux desktop | Not tested |
 | Flutter web | `screenshot` is not supported; the other tools are not tested |
@@ -307,8 +308,9 @@ another route or a dialog are left out and counted in `covered_count`.
 
 A `find` that matches more than one widget is refused with the candidates
 listed; pass `index` to pick one. `tap` and `long_press` also take `index`
-without `find`: that is the element `widget_tree` lists at that index. Nothing is tapped on a guess, and widgets
-covered by another screen are never tapped. After each action the result says
+without `find`: that is the element `widget_tree` lists at that index. Nothing is tapped on a guess, and a `find`
+whose matches are all covered by another screen or dialog is refused. An
+explicit `index` or an `x`/`y` tap is not checked for cover. After each action the result says
 what it hit, which labels `appeared` and `disappeared` once the screen settled,
 and what is on screen now:
 

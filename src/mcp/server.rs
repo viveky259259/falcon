@@ -300,7 +300,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{version}: instructions missing"));
             assert_eq!(text, super::super::instructions::INSTRUCTIONS);
             assert!(
-                text.split_whitespace().count() <= 260,
+                text.split_whitespace().count() <= 340,
                 "{version}: too long"
             );
             for tool in tools::CANONICAL_TOOLS

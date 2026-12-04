@@ -2,12 +2,12 @@
 
 #[test]
 fn test_mcp_tool_list() {
-    // Locked surface: exactly 21 canonical tools (see docs/mcp.md).
+    // Locked surface: exactly 24 canonical tools (see docs/mcp.md).
     let tools = falcon::mcp::tools::list_tools();
     assert_eq!(
         tools.len(),
-        21,
-        "MCP surface must be exactly 21 tools, got {}",
+        24,
+        "MCP surface must be exactly 24 tools, got {}",
         tools.len()
     );
 
