@@ -222,6 +222,7 @@ fn print_x_help() {
         "fvm",
         "runtime-check",
         "verify",
+        "report",
         "qr-check",
         "live",
         "devtools",

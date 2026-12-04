@@ -96,6 +96,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Devtools { .. }
         | Commands::Screenshot { .. }
         | Commands::Journey { .. }
+        | Commands::Report { .. }
         | Commands::Trace { .. }
         | Commands::Workspace { .. }
         | Commands::Manage { .. }

@@ -57,7 +57,7 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
                  4. logs {{\"errors_only\": true, \"since\": <next_cursor from the last call>}} to catch runtime exceptions and overflows.\n\
                  5. widget_tree to read the screen, and screenshot to see it.\n\
                  6. interact to tap, type and scroll through the flow the goal describes. If a find matches several widgets, pick one with index.\n\
-                 7. Repeat until the screen and logs show the goal is met, then stop_app and summarise what you verified, with the final screenshot."
+                 7. Repeat until the screen and logs show the goal is met, then generate_report (attach the HTML it writes to the pull request), stop_app, and summarise what you verified, with the final screenshot."
             )
         }
         REVIEW => {
