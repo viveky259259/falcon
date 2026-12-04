@@ -209,8 +209,18 @@ jobs:
             if ($check.status.state -ne 'ok') { throw "doctor reports $id as $($check.status.state)" }
           }
 
+      # What falcon's analyzer bridge reads, for diagnosing the next step.
+      - name: dart analyze output
+        shell: pwsh
+        working-directory: ${{ env.CIAPP }}
+        run: |
+          dart analyze --format=json
+          Write-Host "exit code: $LASTEXITCODE"
+
       - name: falcon check --semantic (runs dart analyze and defers to it)
         shell: pwsh
+        env:
+          RUST_LOG: falcon::analyzer_bridge=debug
         run: |
           function Get-Rules([string[]]$Extra) {
             $json = & $env:FALCON check $env:CIAPP --semantic --format json --no-graph @Extra | Out-String
