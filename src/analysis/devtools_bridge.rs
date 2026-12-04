@@ -163,8 +163,13 @@ fn check_render_issues(file: &Path, source: &str, issues: &mut Vec<Issue>) {
             }
         }
 
-        if trimmed.contains("Opacity(") {
-            let block: String = source.lines().skip(i).take(3).collect::<Vec<_>>().join(" ");
+        if let Some(col) = line.find("Opacity(") {
+            // Start at this widget so an earlier `opacity:` on the line, or a
+            // sibling's on the next lines, is not read as this one's value.
+            let block: String = std::iter::once(&line[col..])
+                .chain(source.lines().skip(i + 1).take(2))
+                .collect::<Vec<_>>()
+                .join(" ");
             if has_zero_opacity(&block) {
                 issues.push(Issue {
                     rule: "perf-opacity-zero".to_string(),
@@ -179,11 +184,13 @@ fn check_render_issues(file: &Path, source: &str, issues: &mut Vec<Issue>) {
     }
 }
 
-/// True when an `opacity:` argument in `block` is a literal zero (`0`, `0.0`).
-/// A plain substring test would also match `opacity: 0.5`.
+/// True when the first `opacity:` argument in `block` is a literal zero (`0`,
+/// `0.0`). A plain substring test would also match `opacity: 0.5`, and later
+/// matches belong to other widgets in the window.
 fn has_zero_opacity(block: &str) -> bool {
-    block.match_indices("opacity:").any(|(i, m)| {
-        let value: String = block[i + m.len()..]
+    const KEY: &str = "opacity:";
+    block.find(KEY).is_some_and(|i| {
+        let value: String = block[i + KEY.len()..]
             .trim_start()
             .chars()
             .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -530,6 +537,23 @@ mod tests {
             &mut issues,
         );
         assert!(issues.iter().any(|i| i.rule == "perf-opacity-zero"));
+    }
+
+    #[test]
+    fn render_opacity_ignores_the_next_widgets_value() {
+        // Regression: the 3-line window for `opacity: 0.5` also covered the
+        // next line's `opacity: 0`, so the 0.5 widget was flagged too.
+        let source = "Opacity(opacity: 0.5, child: A()),\n\
+                      Opacity(opacity: 0, child: B()),\n\
+                      Opacity(opacity: 1, child: C()),\n";
+        let mut issues = Vec::new();
+        check_render_issues(&dummy_path(), source, &mut issues);
+        let lines: Vec<usize> = issues
+            .iter()
+            .filter(|i| i.rule == "perf-opacity-zero")
+            .map(|i| i.line)
+            .collect();
+        assert_eq!(lines, vec![2], "{issues:?}");
     }
 
     // ── check_network_issues ────────────────────────────────────────────────

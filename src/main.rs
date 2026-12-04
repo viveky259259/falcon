@@ -2439,7 +2439,14 @@ fn handle_check_codegen(path: PathBuf) -> Result<()> {
 
 fn handle_check_perf(path: PathBuf) -> Result<()> {
     require_existing_path(&path)?;
-    let config = FalconConfig::load(&path)?;
+    // For a single file, read falcon.yaml from its directory: `load` would
+    // otherwise parse the .dart file itself as the config.
+    let config_dir = if path.is_dir() {
+        path.as_path()
+    } else {
+        path.parent().unwrap_or_else(|| Path::new("."))
+    };
+    let config = FalconConfig::load(config_dir)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
         .iter()

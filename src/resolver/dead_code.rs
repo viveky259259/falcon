@@ -116,8 +116,9 @@ fn terminal_expression(stmt: tree_sitter::Node, source: &str) -> Option<&'static
     if first.kind() == "throw_expression" {
         return Some("throw_statement");
     }
-    let text = source.get(stmt.byte_range())?.trim();
-    (text == "rethrow;").then_some("rethrow_statement")
+    // The grammar has no rethrow rule; `rethrow` parses as an identifier.
+    let text = source.get(first.byte_range())?;
+    (first.kind() == "identifier" && text == "rethrow").then_some("rethrow_statement")
 }
 
 fn detect_trivial_conditions(

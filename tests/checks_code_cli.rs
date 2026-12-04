@@ -114,6 +114,29 @@ fn clean_project_says_no_issues_found() {
 }
 
 #[test]
+fn check_perf_accepts_a_single_file() {
+    // Loading config from the path parsed the .dart file itself as YAML.
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "lib/a.dart",
+        "Opacity(opacity: 0, child: X())\n",
+    );
+    let file = dir.path().join("lib/a.dart");
+
+    let out = falcon(&["x", "check-perf", file.to_str().unwrap()]);
+    let text = stdout(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("Files analyzed:    1"), "{text}");
+    assert!(text.contains("a.dart:1"), "{text}");
+}
+
+#[test]
 fn check_perf_skips_build_and_dart_tool() {
     let dir = tempfile::tempdir().unwrap();
     let widget = "Opacity(opacity: 0, child: X())\n";
