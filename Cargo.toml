@@ -16,6 +16,9 @@ include = [
     "/src/**/*.rs",
     "/src/**/*.swift",
     "/tests/**",
+    # Falcon's own output from analysing fixtures; `include` ignores .gitignore,
+    # so without this it ships in the crate and makes `cargo publish` refuse.
+    "!**/.falcon-data/**",
     "/benches/**/*.rs",
     "/docs/**",
 ]
