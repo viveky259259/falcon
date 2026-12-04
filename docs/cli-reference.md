@@ -404,7 +404,14 @@ warning: falcon.yaml has 2 problem(s):
 
 Set `FALCON_STRICT_CONFIG=1` (for example in CI) to make these errors, so a
 typo fails the run instead of quietly disabling a rule. `falcon x validate`
-always reports them as errors and exits 1.
+always reports them as errors and exits 1. It takes a project directory or
+the config file itself; a path that does not exist exits 1, and a directory
+without `falcon.yaml` prints a warning (defaults apply) and exits 0.
+
+`falcon x suppress add` records a suppression in
+`.falcon-data/suppressions.json` for `falcon x self-tune` and
+`falcon x suppress stats`. It does not hide the finding from `falcon check`;
+use a `// ignore: <rule>` comment or a baseline for that.
 
 ## Webhook signatures
 

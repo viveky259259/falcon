@@ -11,15 +11,26 @@ pub fn generate_rule_docs(output_dir: &Path) -> anyhow::Result<()> {
     let mut registry = RuleRegistry::new();
     registry.register_defaults(&config);
 
-    std::fs::create_dir_all(output_dir)?;
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        anyhow::anyhow!(
+            "Cannot create docs output directory {}: {}",
+            output_dir.display(),
+            e
+        )
+    })?;
 
     let rules = registry.rules();
     let mut index = String::new();
     index.push_str("# Falcon Lint Rules\n\n");
+    let category_count = rules
+        .iter()
+        .map(|r| rule_docs::categorize_rule(r.name()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
     index.push_str(&format!(
         "**{} rules** available across {} categories.\n\n",
         rules.len(),
-        5
+        category_count
     ));
     index.push_str("| Rule | Category | Severity | Description |\n");
     index.push_str("|------|----------|----------|-------------|\n");
@@ -29,7 +40,7 @@ pub fn generate_rule_docs(output_dir: &Path) -> anyhow::Result<()> {
 
     for rule in &rules {
         let name = rule.name().to_string();
-        let category = categorize(&name);
+        let category = rule_docs::categorize_rule(&name);
         let severity = rule.default_severity().to_string();
         let description = rule.description().to_string();
 
@@ -97,28 +108,4 @@ pub fn generate_rule_docs(output_dir: &Path) -> anyhow::Result<()> {
     );
 
     Ok(())
-}
-
-fn categorize(name: &str) -> String {
-    if name.contains("ref-")
-        || name.contains("watch")
-        || name.contains("notifier")
-        || name.contains("async-value")
-    {
-        "Provider/Riverpod".to_string()
-    } else if name.contains("bloc") || name.contains("emit") || name.contains("multi-bloc") {
-        "BLoC".to_string()
-    } else if name.contains("equatable") || (name.contains("equals") && name.contains("hashcode")) {
-        "Equatable".to_string()
-    } else if name.contains("widget")
-        || name.contains("setstate")
-        || name.contains("expanded")
-        || name.contains("const-constructor")
-        || name.contains("extracting-callback")
-        || name.contains("returning-widget")
-    {
-        "Flutter".to_string()
-    } else {
-        "Dart".to_string()
-    }
 }
