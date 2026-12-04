@@ -16,6 +16,21 @@
 - The GitHub Action passes `version` and `path` to its shell steps through environment variables instead of `${{ }}` interpolation, and its tests fail if an input is interpolated into a `run:` script again.
 - `falcon x api` only analyzes directories inside `--root` (default: the directory it starts in). Paths outside it, including through `..` or symlinks, get `403`.
 
+### Added
+
+- `preflight` (MCP) and `falcon preflight`: say in about a second, without a screenshot, whether the SDK, a device and the app are ready, the current route, the last reload's result and errors since, with concrete next steps.
+- `run_flow` (MCP) and `falcon flow run <file> --attach <uri>`: run a whole flow (tap, long_press, type, scroll, back, wait_for, assert_visible, assert_not_visible, assert_text, screenshot, reload) in one call from YAML or JSON, with `${VAR}` variables, secrets shown as `***`, near matches and a screenshot on failure, JSON or JUnit output, and exit codes 0/1/2.
+- `mock_api` (MCP) and `falcon mock serve`: fake backend responses in a running debug app with no code change, by hooking `dart:io` `HttpClient` over the VM Service and answering from a local server; unmatched requests pass through. Run on macOS desktop, the iOS simulator and an Android emulator. Only `dart:io` traffic is hooked, and it relies on Dart SDK internals.
+- `generate_report` (MCP) and `falcon report session`: a self-contained HTML record of the agent's session (timeline, screenshots, reloads, `verify`, errors, AI Code Quality Score), built from a redacted log of every tool call kept under `.falcon-data/sessions/` (`FALCON_SESSION_LOG=off` turns saving off).
+- `screenshot` `source`: `flutter` (default), `native` (`adb screencap`, `simctl io screenshot`, macOS window) or `auto`, which takes both and returns the native image when a system dialog covers the app.
+- `run_app` `permissions`: pre-grant camera, photos, location, microphone, notifications or contacts on an Android device or iOS simulator, reported per permission.
+- `widget_tree` `native=true` on Android lists what the OS draws (permission dialogs, sheets) from uiautomator.
+- `falcon-mcp` sends `instructions` on `initialize`, telling agents which Falcon tool replaces which raw command; tool descriptions and the `dev_loop` prompt say the same. The MCP surface is now 24 tools.
+
+### Fixed
+
+- `screenshot` on Android no longer crashes the app. The engine capture (`_flutter.screenshot`) made the raster thread crash under Impeller on an API 36 emulator; Falcon now uses the inspector capture, then `adb screencap`, on Android.
+
 ### Changed
 
 - Product claims now match the code. The README and docs no longer advertise paid Team ($9/seat) or Enterprise ($29/seat) tiers with SSO, SLAs or a hosted team cloud, none of which exist; everything is free and MIT-licensed, and hosted team features are described as not built yet.
