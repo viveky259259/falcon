@@ -51,16 +51,20 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # Inputs reach shell scripts only through env vars, never `${{ }}` inside
+    # `run:`, so a crafted input cannot become shell code.
     - name: Install Falcon
       shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
-        if [ "${{ inputs.version }}" = "latest" ]; then
+        if [ "${INPUT_VERSION}" = "latest" ]; then
           cargo install falcon-flutter --locked || {
             echo "::warning::cargo install failed, trying from source"
             cargo install --path . --locked
           }
         else
-          cargo install falcon-flutter@${{ inputs.version }} --locked
+          cargo install "falcon-flutter@${INPUT_VERSION}" --locked
         fi
 
     - name: Run Falcon Analysis
@@ -77,8 +81,10 @@ runs:
     - name: Generate SARIF (if requested)
       if: inputs.sarif-upload == 'true'
       shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
       run: |
-        falcon analyze ${{ inputs.path }} \
+        falcon check "${INPUT_PATH:-.}" \
           --format sarif \
           --output falcon-results.sarif \
           --fail-on error || true

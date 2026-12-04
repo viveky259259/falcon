@@ -271,8 +271,9 @@ fn check_state_management_drift(
 }
 
 fn get_changed_files(root: &Path, git_ref: &str) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    let git_ref = crate::git_ref::validate(git_ref)?;
     let output = std::process::Command::new("git")
-        .args(["diff", "--name-only", git_ref])
+        .args(["diff", "--name-only", "--end-of-options", git_ref])
         .current_dir(root)
         .output()?;
 

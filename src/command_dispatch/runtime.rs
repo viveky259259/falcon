@@ -121,7 +121,8 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             host,
             port,
             allow_remote,
-        } => handle_api(host, port, allow_remote)?,
+            root,
+        } => handle_api(host, port, allow_remote, root)?,
         _ => unreachable!("runtime command routed to the wrong handler"),
     }
 

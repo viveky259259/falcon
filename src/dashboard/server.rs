@@ -50,6 +50,25 @@ pub fn start_dashboard(root: &Path, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Encode `s` as a JavaScript string literal that is safe inside `<script>`:
+/// JSON quoting, plus `<`, `>` and `&` escaped so a value cannot close the
+/// script element. Snapshot files are editable, so nothing in them is trusted.
+fn js_string(s: &str) -> String {
+    serde_json::to_string(s)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn generate_dashboard_html(history: &[AnalysisSnapshot]) -> String {
     let latest = history.last();
 
@@ -78,7 +97,7 @@ fn generate_dashboard_html(history: &[AnalysisSnapshot]) -> String {
                 .commit_hash
                 .as_deref()
                 .unwrap_or(&s.timestamp[..10.min(s.timestamp.len())]);
-            format!("\"{}\"", label)
+            js_string(label)
         })
         .collect();
 
@@ -103,7 +122,7 @@ fn generate_dashboard_html(history: &[AnalysisSnapshot]) -> String {
                 .rule_counts
                 .iter()
                 .filter(|(_, c)| **c > 0)
-                .map(|(rule, count)| format!("{{name:\"{}\",value:{}}}", rule, count))
+                .map(|(rule, count)| format!("{{name:{},value:{}}}", js_string(rule), count))
                 .collect();
             items.sort();
             items.join(",")
@@ -182,14 +201,16 @@ const treemapData=[{treemap_data}];
 const colors=['#f85149','#d29922','#58a6ff','#3fb950','#d2a8ff','#f0883e','#79c0ff','#56d364','#ff7b72','#e3b341'];
 const tEl=document.getElementById('treemap');
 treemapData.sort((a,b)=>b.value-a.value);
-treemapData.forEach((d,i)=>{{const el=document.createElement('div');el.className='treemap-item';el.style.background=colors[i%colors.length];el.style.flexGrow=Math.max(d.value,1);el.innerHTML=d.name+'<br><b>'+d.value+'</b>';tEl.appendChild(el)}});
+treemapData.forEach((d,i)=>{{const el=document.createElement('div');el.className='treemap-item';el.style.background=colors[i%colors.length];el.style.flexGrow=Math.max(d.value,1);const b=document.createElement('b');b.textContent=d.value;el.append(d.name,document.createElement('br'),b);tEl.appendChild(el)}});
 </script>
 </body></html>"#,
         snapshots = history.len(),
-        timestamp = history
-            .last()
-            .map(|s| s.timestamp.as_str())
-            .unwrap_or("never"),
+        timestamp = html_escape(
+            history
+                .last()
+                .map(|s| s.timestamp.as_str())
+                .unwrap_or("never")
+        ),
         health = current_health,
         issues = current_issues,
         files = current_files,
@@ -747,5 +768,31 @@ mod tests {
             html.contains("</body></html>"),
             "HTML should be properly closed"
         );
+    }
+
+    #[test]
+    fn hostile_snapshot_values_cannot_break_out_of_script_or_html() {
+        let mut snap = default_snapshot();
+        snap.commit_hash = Some(r#"x"];alert(1);//</script><script>alert(2)"#.to_string());
+        snap.timestamp = "<img src=x onerror=alert(3)>".to_string();
+        snap.rule_counts.insert(
+            r#"rule"</script><img src=x onerror=alert(4)>"#.to_string(),
+            2,
+        );
+        let html = generate_dashboard_html(&[snap]);
+        assert!(!html.contains("</script><script>"), "script breakout");
+        assert!(!html.contains("<img src=x"), "raw tag injected");
+        // The quote must only appear escaped, so the string cannot close early.
+        assert!(!html.contains(r#""x"];"#), "string breakout");
+        assert!(html.contains(r#""x\"];alert(1)"#), "quote must be escaped");
+        assert!(!html.contains("innerHTML"), "treemap must use textContent");
+        assert!(html.contains("&lt;img src=x onerror=alert(3)&gt;"));
+    }
+
+    #[test]
+    fn js_string_quotes_and_neutralises_markup() {
+        assert_eq!(js_string("abc123"), "\"abc123\"");
+        assert_eq!(js_string(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(js_string("</script>"), "\"\\u003c/script\\u003e\"");
     }
 }
