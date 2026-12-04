@@ -37,7 +37,7 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
     vec![
         def(
             "run_app",
-            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output). Calling it again for the same project returns the running app.",
+            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output). Calling it again for the same project returns the running app. Use this instead of `flutter run` in a shell, and don't start a second app.",
             json!({
                 "$schema": JSON_SCHEMA_DRAFT_07,
                 "type": "object",
@@ -54,12 +54,12 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "stop_app",
-            "Stop the app started by run_app.",
+            "Stop the app started by run_app, instead of killing `flutter run` yourself.",
             json!({ "$schema": JSON_SCHEMA_DRAFT_07, "type": "object", "additionalProperties": false, "properties": {} }),
         ),
         def(
             "reload",
-            "Hot reload the running app after editing Dart code (or hot restart with full_restart). Through run_app this recompiles your changes and reports compile errors.",
+            "Hot reload the running app after editing Dart code (or hot restart with full_restart). Through run_app this recompiles your changes and reports compile errors. Use this instead of pressing r or R in a terminal.",
             runtime_schema(json!({ "full_restart": { "type": "boolean", "default": false, "description": "Hot restart instead of hot reload (resets app state)" } }), &[]),
         ),
     ]
@@ -70,7 +70,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
     vec![
         def(
             "widget_tree",
-            "Read the running app's screen as text. mode=visible (default) lists on-screen text, buttons, fields and controls with their positions, ready to use with interact. mode=inspector returns the Flutter inspector's widget tree summary.",
+            "Read the running app's screen as text. mode=visible (default) lists on-screen text, buttons, fields and controls with their positions, ready to use with interact. mode=inspector returns the Flutter inspector's widget tree summary. Far cheaper than a screenshot, so use it first to check what the app shows.",
             runtime_schema(
                 json!({
                     "mode": { "type": "string", "enum": ["visible", "inspector"], "default": "visible", "description": "visible: on-screen elements with positions; inspector: widget tree summary" },
@@ -81,7 +81,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "logs",
-            "Read what the app printed, including Flutter framework errors and exceptions. With run_app, returns buffered output since `since` (pass back next_cursor to get only new lines). Otherwise listens on the VM Service for listen_secs.",
+            "Read what the app printed, including Flutter framework errors and exceptions. With run_app, returns buffered output since `since` (pass back next_cursor to get only new lines). Otherwise listens on the VM Service for listen_secs. Use this instead of tailing `flutter run` output.",
             runtime_schema(
                 json!({
                     "since": { "type": "integer", "default": 0, "description": "Cursor from a previous call's next_cursor" },
