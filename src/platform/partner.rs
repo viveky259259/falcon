@@ -1,4 +1,6 @@
-//! Falcon Partner Program — registry for AI tools, IDEs, and CI/CD platforms.
+//! Integrations that ship with Falcon: MCP setups for AI coding tools, the
+//! VS Code extension, and CI templates. Every entry links to files in this
+//! repository. Falcon has no partner or certification program.
 
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
@@ -58,7 +60,8 @@ impl std::fmt::Display for IntegrationType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum PartnerStatus {
-    Certified,
+    /// Ships in this repository and works today.
+    Available,
     InProgress,
     Planned,
 }
@@ -66,80 +69,45 @@ pub enum PartnerStatus {
 impl std::fmt::Display for PartnerStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Certified => write!(f, "Certified"),
+            Self::Available => write!(f, "Available"),
             Self::InProgress => write!(f, "In Progress"),
             Self::Planned => write!(f, "Planned"),
         }
     }
 }
 
-/// List all partner integrations.
+const REPO_BLOB: &str = "https://github.com/viveky259259/falcon/blob/master";
+
+fn available(
+    name: &str,
+    category: PartnerCategory,
+    integration_type: IntegrationType,
+    description: &str,
+    path: &str,
+) -> Partner {
+    Partner {
+        name: name.to_string(),
+        category,
+        integration_type,
+        description: description.to_string(),
+        status: PartnerStatus::Available,
+        docs_url: format!("{REPO_BLOB}/{path}"),
+    }
+}
+
+/// List the integrations that ship in this repository.
 pub fn list_partners() -> Vec<Partner> {
+    use IntegrationType::{Cli, Mcp, Plugin};
+    use PartnerCategory::{AiTool, CiCd, Ide, QualityTool};
     vec![
-        Partner {
-            name: "Cursor".to_string(),
-            category: PartnerCategory::AiTool,
-            integration_type: IntegrationType::Mcp,
-            description: "MCP server integration — Cursor calls Falcon tools during Flutter code generation".to_string(),
-            status: PartnerStatus::Certified,
-            docs_url: "https://falcon.dev/partners/cursor".to_string(),
-        },
-        Partner {
-            name: "VS Code".to_string(),
-            category: PartnerCategory::Ide,
-            integration_type: IntegrationType::Plugin,
-            description: "LSP-based extension with real-time diagnostics, code actions, and AI provenance hints".to_string(),
-            status: PartnerStatus::Certified,
-            docs_url: "https://falcon.dev/partners/vscode".to_string(),
-        },
-        Partner {
-            name: "GitHub Actions".to_string(),
-            category: PartnerCategory::CiCd,
-            integration_type: IntegrationType::Cli,
-            description: "PR comment bot, step summaries, SARIF upload, exit code gating".to_string(),
-            status: PartnerStatus::Certified,
-            docs_url: "https://falcon.dev/partners/github-actions".to_string(),
-        },
-        Partner {
-            name: "Windsurf".to_string(),
-            category: PartnerCategory::AiTool,
-            integration_type: IntegrationType::Mcp,
-            description: "MCP server integration for in-flight Flutter code analysis".to_string(),
-            status: PartnerStatus::InProgress,
-            docs_url: "https://falcon.dev/partners/windsurf".to_string(),
-        },
-        Partner {
-            name: "GitHub Copilot".to_string(),
-            category: PartnerCategory::AiTool,
-            integration_type: IntegrationType::Api,
-            description: "HTTP API integration for Copilot-generated Flutter code validation".to_string(),
-            status: PartnerStatus::InProgress,
-            docs_url: "https://falcon.dev/partners/copilot".to_string(),
-        },
-        Partner {
-            name: "GitLab CI".to_string(),
-            category: PartnerCategory::CiCd,
-            integration_type: IntegrationType::Cli,
-            description: "GitLab CI template with CodeClimate report format".to_string(),
-            status: PartnerStatus::Certified,
-            docs_url: "https://falcon.dev/partners/gitlab".to_string(),
-        },
-        Partner {
-            name: "SonarQube".to_string(),
-            category: PartnerCategory::QualityTool,
-            integration_type: IntegrationType::Api,
-            description: "Export Falcon results to SonarQube dashboards".to_string(),
-            status: PartnerStatus::Planned,
-            docs_url: "https://falcon.dev/partners/sonarqube".to_string(),
-        },
-        Partner {
-            name: "IntelliJ / Android Studio".to_string(),
-            category: PartnerCategory::Ide,
-            integration_type: IntegrationType::Plugin,
-            description: "LSP-based plugin for JetBrains IDEs with inspections and quick fixes".to_string(),
-            status: PartnerStatus::Planned,
-            docs_url: "https://falcon.dev/partners/intellij".to_string(),
-        },
+        available("Claude Code", AiTool, Mcp, "Run falcon-mcp as an MCP server so Claude Code can lint, review and explain Flutter code", "docs/install/claude-code.md"),
+        available("Cursor", AiTool, Mcp, "Run falcon-mcp as an MCP server inside Cursor", "docs/install/cursor.md"),
+        available("Cline", AiTool, Mcp, "Run falcon-mcp as an MCP server inside Cline", "docs/install/cline.md"),
+        available("VS Code", Ide, Plugin, "Extension built on falcon-lsp: diagnostics and quick fixes; install from a VSIX build", "docs/vsix-install.md"),
+        available("GitHub Actions", CiCd, Cli, "Composite action with fail-on gating, baselines and SARIF upload to code scanning", "action/README.md"),
+        available("GitLab CI", CiCd, Cli, "Pipeline template that publishes a GitLab code quality report", "ci-templates/gitlab-ci.yml"),
+        available("Bitbucket Pipelines", CiCd, Cli, "Pipeline template that runs Falcon on every push", "ci-templates/bitbucket-pipelines.yml"),
+        available("SonarQube", QualityTool, Cli, "Import findings written with `--format sonar`", "docs/cli-reference.md"),
     ]
 }
 
@@ -204,8 +172,8 @@ mod tests {
     // --- PartnerStatus::Display ---
 
     #[test]
-    fn partner_status_display_certified() {
-        assert_eq!(PartnerStatus::Certified.to_string(), "Certified");
+    fn partner_status_display_available() {
+        assert_eq!(PartnerStatus::Available.to_string(), "Available");
     }
 
     #[test]
@@ -227,37 +195,35 @@ mod tests {
     }
 
     #[test]
-    fn list_partners_first_is_cursor() {
-        let partners = list_partners();
-        assert_eq!(partners[0].name, "Cursor");
-    }
-
-    #[test]
-    fn list_partners_cursor_is_ai_tool_mcp_certified() {
+    fn list_partners_first_is_claude_code_over_mcp() {
         let p = &list_partners()[0];
+        assert_eq!(p.name, "Claude Code");
         assert_eq!(p.category.to_string(), "AI Tool");
         assert_eq!(p.integration_type.to_string(), "MCP");
-        assert_eq!(p.status, PartnerStatus::Certified);
     }
 
     #[test]
-    fn list_partners_has_certified_partners() {
-        let partners = list_partners();
-        let certified: Vec<_> = partners
-            .iter()
-            .filter(|p| p.status == PartnerStatus::Certified)
-            .collect();
-        assert!(!certified.is_empty());
+    fn every_listed_integration_is_available_today() {
+        for p in list_partners() {
+            assert_eq!(p.status, PartnerStatus::Available, "{}", p.name);
+        }
     }
 
     #[test]
-    fn list_partners_has_planned_partners() {
-        let partners = list_partners();
-        let planned: Vec<_> = partners
-            .iter()
-            .filter(|p| p.status == PartnerStatus::Planned)
-            .collect();
-        assert!(!planned.is_empty());
+    fn every_docs_url_points_at_a_file_in_this_repo() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for p in list_partners() {
+            let rel = p
+                .docs_url
+                .strip_prefix(&format!("{REPO_BLOB}/"))
+                .unwrap_or_else(|| panic!("{} links outside the repo: {}", p.name, p.docs_url));
+            assert!(
+                root.join(rel).is_file(),
+                "{} links to missing {}",
+                p.name,
+                rel
+            );
+        }
     }
 
     #[test]
@@ -325,7 +291,7 @@ mod tests {
     #[test]
     fn partner_status_serde_round_trip() {
         let variants = vec![
-            PartnerStatus::Certified,
+            PartnerStatus::Available,
             PartnerStatus::InProgress,
             PartnerStatus::Planned,
         ];
@@ -356,12 +322,12 @@ mod tests {
 /// Print partner registry.
 pub fn print_partners(partners: &[Partner]) {
     println!();
-    println!("  {} Partner Program", "falcon".bright_cyan().bold());
+    println!("  {} Integrations", "falcon".bright_cyan().bold());
     println!();
 
-    let certified: Vec<&Partner> = partners
+    let available: Vec<&Partner> = partners
         .iter()
-        .filter(|p| p.status == PartnerStatus::Certified)
+        .filter(|p| p.status == PartnerStatus::Available)
         .collect();
     let in_progress: Vec<&Partner> = partners
         .iter()
@@ -372,9 +338,9 @@ pub fn print_partners(partners: &[Partner]) {
         .filter(|p| p.status == PartnerStatus::Planned)
         .collect();
 
-    if !certified.is_empty() {
-        println!("  {} Certified Partners:", "✓".green().bold());
-        for p in &certified {
+    if !available.is_empty() {
+        println!("  {} Available:", "✓".green().bold());
+        for p in &available {
             println!(
                 "    {} {:<25} [{}] via {}",
                 "●".green(),
@@ -383,6 +349,7 @@ pub fn print_partners(partners: &[Partner]) {
                 p.integration_type
             );
             println!("      {}", p.description.dimmed());
+            println!("      {}", p.docs_url.dimmed());
         }
         println!();
     }

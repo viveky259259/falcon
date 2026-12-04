@@ -57,7 +57,7 @@
 
         <main class="main">
             <h1>Enterprise</h1>
-            <p>Falcon Enterprise adds policies, audit logs, compliance reports, certification, and team cloud features for organizations.</p>
+            <p>Falcon includes commands for organizational checks: local policies, an audit log, compliance reports, certification badges, and a multi-project score table. They are part of the free, MIT-licensed CLI and run entirely on your machine. Data is stored as JSON files in each project's <code>.falcon-data/</code> folder; nothing is uploaded, and there is no hosted service, single sign-on or central audit log.</p>
 
             <h2>1. Enterprise Policies</h2>
             <p>Use <code>falcon x enterprise</code> to define and enforce organizational policies across your projects.</p>
@@ -211,8 +211,8 @@
             <p>Add a certification badge to your README:</p>
             <pre><code>![Falcon Certified](https://img.shields.io/badge/Falcon-Certified_Gold-gold)</code></pre>
 
-            <h2>5. Team Cloud</h2>
-            <p>Manage multiple projects and team dashboards with <code>falcon x cloud</code>.</p>
+            <h2>5. Multi-project score table</h2>
+            <p>Track several local projects in one table with <code>falcon x cloud</code>. Despite the command name, this is local: it reads the projects you register and re-scores them on your machine.</p>
 
             <h3>Initialize team</h3>
             <pre><code><span class="cmd">$</span> falcon x cloud init --team <span class="str">"My Team"</span>
@@ -233,36 +233,11 @@
 <span class="str">| api     | 72    | 5 min ago   | ✓      |</span>
 <span class="str">| web     | 65    | 1 hour ago  | ⚠      |</span></code></pre>
 
-            <h3>Alert configuration</h3>
-            <p>Configure alerts for score drops, policy failures, or critical issues via <code>.falcon-data/cloud.json</code> or the web dashboard.</p>
+            <h3>Alerts</h3>
+            <p>The config file <code>.falcon-data/cloud-config.json</code> has an alerts section, but Falcon does not send alerts yet. Use <code>falcon x webhook</code> or your CI system to notify people about score changes.</p>
 
             <h2>6. Pricing</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Plan</th>
-                        <th>Price</th>
-                        <th>Features</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>
-                        <td>Free</td>
-                        <td>—</td>
-                        <td>Core CLI, local analysis, MCP, HTTP API</td>
-                    </tr>
-                    <tr>
-                        <td>Team</td>
-                        <td>$9/seat/mo</td>
-                        <td>Team Cloud, policies, audit logs, compliance reports</td>
-                    </tr>
-                    <tr>
-                        <td>Enterprise</td>
-                        <td>$29/seat/mo</td>
-                        <td>SSO, custom policies, SLA, dedicated support</td>
-                    </tr>
-                </tbody>
-            </table>
+            <p>All of the commands on this page are free and MIT-licensed. Falcon has no paid tiers today. Hosted team features such as a shared dashboard, single sign-on and a central audit log do not exist yet; <a href="https://github.com/viveky259259/falcon/issues">open an issue</a> if your organization needs them.</p>
         </main>
     </div>
 </body>

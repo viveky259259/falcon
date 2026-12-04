@@ -3118,7 +3118,7 @@ fn handle_community(action: CommunityAction) -> Result<()> {
             falcon::community::print_rule_requests(&data.rule_requests);
         }
         CommunityAction::Contributed => {
-            let rules = falcon::community::sample_contributed_rules();
+            let rules = falcon::community::contributed_rules();
             falcon::community::print_contributed_rules(&rules);
         }
     }

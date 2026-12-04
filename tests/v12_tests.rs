@@ -281,11 +281,10 @@ fn test_vote_nonexistent_request() {
     assert!(result.is_err());
 }
 
+// No community rule packs are published, so none may be invented.
 #[test]
-fn test_sample_contributed_rules() {
-    let rules = falcon::community::sample_contributed_rules();
-    assert!(rules.len() >= 3);
-    assert!(rules.iter().any(|r| r.name.contains("getx")));
+fn test_contributed_rules_are_empty_until_published() {
+    assert!(falcon::community::contributed_rules().is_empty());
 }
 
 #[test]

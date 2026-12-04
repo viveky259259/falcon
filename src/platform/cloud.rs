@@ -1,4 +1,6 @@
-//! Falcon Cloud — team dashboards, multi-project tracking, alerts, and sharing.
+//! Local multi-project tracking: a config file listing local projects and a
+//! score table that re-scores them on this machine. Nothing is uploaded, and
+//! the alert settings are stored but not sent.
 
 use colored::Colorize;
 use serde::{Deserialize, Serialize};

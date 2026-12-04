@@ -299,19 +299,17 @@ fn test_enterprise_audit_log() {
 
 // ─── Platform: Marketplace ──────────────────────────────────────────────────
 
+// No hosted marketplace exists, so browsing must never return invented listings.
 #[test]
-fn test_marketplace_browse_all() {
+fn test_marketplace_browse_all_is_empty() {
     let listings = falcon::platform::marketplace::browse_marketplace(None);
-    assert!(listings.len() >= 5);
+    assert!(listings.is_empty());
 }
 
 #[test]
-fn test_marketplace_search() {
+fn test_marketplace_search_is_empty() {
     let listings = falcon::platform::marketplace::browse_marketplace(Some("security"));
-    assert!(!listings.is_empty());
-    assert!(listings
-        .iter()
-        .any(|l| l.name.contains("security") || l.description.to_lowercase().contains("security")));
+    assert!(listings.is_empty());
 }
 
 #[test]
@@ -349,5 +347,6 @@ fn test_partner_list() {
     assert!(partners.iter().any(|p| p.name == "Cursor"));
     assert!(partners
         .iter()
-        .any(|p| p.status == falcon::platform::partner::PartnerStatus::Certified));
+        .all(|p| p.status == falcon::platform::partner::PartnerStatus::Available));
+    assert!(partners.iter().all(|p| !p.docs_url.contains("falcon.dev")));
 }
