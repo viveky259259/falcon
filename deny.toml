@@ -23,14 +23,12 @@ ignore = [
     { id = "RUSTSEC-2026-0429", reason = "zip via optional candle-core; extract() never called" },
     { id = "RUSTSEC-2026-0545", reason = "zip via optional candle-core; no encrypted archives are read" },
     { id = "RUSTSEC-2026-0548", reason = "zip via optional candle-core; ZipStreamReader never used" },
-    # Unmaintained, not vulnerable. paste and number_prefix come only through
-    # the optional `ai-local` dependencies (candle/gemm, indicatif/hf-hub).
-    { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained proc-macro, optional ai-local only" },
-    { id = "RUSTSEC-2025-0119", reason = "number_prefix: unmaintained, optional ai-local only" },
-    # unsafe-libyaml is unmaintained and comes from serde_yaml, which is itself
-    # deprecated. Removed by migrating YAML parsing off serde_yaml.
-    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml; migration tracked separately" },
 ]
+# Unmaintained crates are reported only for direct dependencies (cargo-deny's
+# default), so these known transitive ones do not need entries above:
+# paste and number_prefix (optional `ai-local` only, via candle/gemm and
+# indicatif/hf-hub) and unsafe-libyaml (via the deprecated serde_yaml, removed
+# by migrating YAML parsing off it).
 
 [licenses]
 version = 2

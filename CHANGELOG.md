@@ -6,7 +6,7 @@
 
 - Release archives and `SHA256SUMS` now carry signed SLSA build provenance. Verify a download with `gh attestation verify <file> --repo viveky259259/falcon`.
 - `cargo deny` checks every pull request and runs weekly against RustSec advisories, a license allow-list and the allowed registries (`deny.toml`).
-- Updated dependencies with security advisories: `rustls` 0.23.48, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `url` 2.5.9, `crossbeam-epoch` 0.9.21, `tokio` 1.54.1, `rustix` 1.1.6, `memmap2` 0.9.12 and `anyhow` 1.0.105.
+- Updated dependencies with security advisories: `rustls` 0.23.48, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `url` 2.5.9, `crossbeam-epoch` 0.9.21, `tokio` 1.54.1, `rustix` 1.1.6, `memmap2` 0.9.12 and `anyhow` 1.0.105, and replaced the yanked `pin-project-lite` 0.2.17 with 0.2.19.
 - Every GitHub Action in CI, the release workflow and the composite Action is pinned to a commit SHA. Dependabot proposes weekly updates for Cargo, npm and those actions.
 
 - Git revisions from `--since`, `review --diff`/`--base-ref`, `compare-branches`, the GitHub Action and the MCP `lint_diff` tool are validated (no leading `-`, whitespace or control characters) and passed after `--end-of-options`, so a value like `--output=/path` can no longer be read by git as an option.
