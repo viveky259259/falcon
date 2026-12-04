@@ -1130,7 +1130,7 @@ pub enum Commands {
         action: SuppressAction,
     },
 
-    /// Community features — rule requests, voting, contributed rules
+    /// Local rule requests and voting (no community rule packs are published yet)
     #[command(display_order = 10)]
     Community {
         #[command(subcommand)]
@@ -1368,21 +1368,21 @@ pub enum Commands {
         path: PathBuf,
     },
 
-    /// Falcon Cloud — team dashboards and multi-project tracking
+    /// Local multi-project score table (no hosted service)
     #[command(display_order = 10)]
     Cloud {
         #[command(subcommand)]
         action: CloudAction,
     },
 
-    /// Enterprise features — policies, audit, compliance
+    /// Local policy checks, audit log and compliance report
     #[command(display_order = 10)]
     Enterprise {
         #[command(subcommand)]
         action: EnterpriseAction,
     },
 
-    /// Browse the Falcon marketplace
+    /// Marketplace (no hosted marketplace exists yet)
     #[command(display_order = 10)]
     Marketplace {
         /// Search query
@@ -1398,7 +1398,7 @@ pub enum Commands {
         path: PathBuf,
     },
 
-    /// View Falcon partner integrations
+    /// List the integrations that ship with Falcon
     #[command(display_order = 10)]
     Partners,
 

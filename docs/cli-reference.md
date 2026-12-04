@@ -347,8 +347,8 @@ for the full behavior.
 
 | Command | Description |
 |---|---|
-| `falcon x cloud init --team <name>` | Initialize team cloud config |
-| `falcon x cloud dashboard` | Team dashboard |
+| `falcon x cloud init --team <name>` | Initialize a local multi-project config (no hosted service) |
+| `falcon x cloud dashboard` | Score table for the registered local projects |
 | `falcon x enterprise init` | Initialize enterprise policies |
 | `falcon x enterprise check` | Check policies |
 | `falcon x enterprise compliance` | Generate compliance report |

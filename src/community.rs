@@ -125,43 +125,10 @@ pub fn vote_rule_request(root: &Path, request_id: &str) -> anyhow::Result<u32> {
     Ok(votes)
 }
 
-/// Get sample contributed rules.
-pub fn sample_contributed_rules() -> Vec<ContributedRule> {
-    vec![
-        ContributedRule {
-            name: "avoid-getx-obx-without-obs".to_string(),
-            author: "flutter_community".to_string(),
-            description: "Detect Obx widgets wrapping non-observable values in GetX".to_string(),
-            plugin_url: Some("https://github.com/example/falcon-getx-rules".to_string()),
-            downloads: 1250,
-            rating: 4.5,
-        },
-        ContributedRule {
-            name: "prefer-freezed-unions".to_string(),
-            author: "dart_patterns".to_string(),
-            description: "Prefer freezed unions over manual sealed class hierarchies".to_string(),
-            plugin_url: Some("https://github.com/example/falcon-freezed-rules".to_string()),
-            downloads: 890,
-            rating: 4.2,
-        },
-        ContributedRule {
-            name: "ensure-go-router-redirect".to_string(),
-            author: "nav_expert".to_string(),
-            description: "Ensure GoRouter routes have proper redirect guards for auth".to_string(),
-            plugin_url: Some("https://github.com/example/falcon-router-rules".to_string()),
-            downloads: 2100,
-            rating: 4.8,
-        },
-        ContributedRule {
-            name: "avoid-provider-in-dispose".to_string(),
-            author: "riverpod_team".to_string(),
-            description: "Don't read providers in dispose — ref may already be invalidated"
-                .to_string(),
-            plugin_url: Some("https://github.com/example/falcon-provider-rules".to_string()),
-            downloads: 3400,
-            rating: 4.9,
-        },
-    ]
+/// Rule packs contributed by the community. None are published yet, so this
+/// always returns an empty list rather than invented entries.
+pub fn contributed_rules() -> Vec<ContributedRule> {
+    Vec::new()
 }
 
 pub fn print_rule_requests(requests: &[RuleRequest]) {
@@ -217,6 +184,16 @@ pub fn print_contributed_rules(rules: &[ContributedRule]) {
         "falcon".bright_cyan().bold()
     );
     println!();
+
+    if rules.is_empty() {
+        println!("  No community rule packs are published yet.");
+        println!(
+            "  Ask for a rule with {}.",
+            "falcon x community request".bright_white()
+        );
+        println!();
+        return;
+    }
 
     for rule in rules {
         let stars = "★".repeat(rule.rating.round() as usize);

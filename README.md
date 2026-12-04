@@ -77,7 +77,7 @@ $ falcon score .
 | **Risk Prediction** | `falcon x predict` | Predict production issues from patterns |
 | **Test Generation** | `falcon x test-gen` | Generate test stubs from code analysis |
 | **Refactoring Sim** | `falcon x refactor-sim` | "What if we migrate to Riverpod?" impact |
-| **Enterprise** | `falcon x enterprise` | Policies, audit logs, compliance |
+| **Policies** | `falcon x enterprise` | Local policy checks, audit log, compliance report |
 | **HTTP API** | `falcon x api` | REST API for integrations |
 
 [See all 90+ commands →](docs/cli-reference.md)
@@ -181,13 +181,14 @@ falcon check --preset flutter         # Flutter best practices
 
 ## Pricing
 
-| Tier | Price | What You Get |
-|---|---|---|
-| **Core CLI** | **Free forever** | All 90+ commands, MCP server, LSP, API |
-| **Team** | $9/seat/month | GitHub App, team dashboard, score trends |
-| **Enterprise** | $29/seat/month | SSO, audit logs, policies, compliance |
+Everything in this repository is free and MIT-licensed: the CLI, the MCP and
+LSP servers, the HTTP API, the GitHub Action, and the local policy, audit-log
+and compliance commands. Falcon has no paid tiers today.
 
-The tool that makes AI code safe is free. The platform that proves it to your boss is paid.
+Hosted team features, such as a shared dashboard, single sign-on (SSO) and a
+centralized audit log, do not exist yet. If your organization needs them,
+[open an issue](https://github.com/viveky259259/falcon/issues) describing the
+requirement.
 
 ## Performance
 

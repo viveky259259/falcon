@@ -333,16 +333,17 @@ fn test_enterprise_audit_special_chars() {
 
 // ─── Plugins: Registry Edge Cases ───────────────────────────────────────────
 
+// No public plugin registry exists, so search must never return invented entries.
 #[test]
 fn test_plugin_registry_search_empty() {
     let results = falcon::plugins::registry::search_registry("");
-    assert!(!results.is_empty(), "Empty query should return all plugins");
+    assert!(results.is_empty());
 }
 
 #[test]
 fn test_plugin_registry_search_star() {
     let results = falcon::plugins::registry::search_registry("*");
-    assert!(!results.is_empty());
+    assert!(results.is_empty());
 }
 
 #[test]

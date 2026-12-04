@@ -1,5 +1,5 @@
-//! Falcon Marketplace — browse, install, and publish rule packs,
-//! convention configs, and integrations.
+//! Falcon Marketplace. There is no hosted marketplace yet, so browsing always
+//! returns nothing and the CLI points people at local plugins and presets.
 
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
@@ -35,107 +35,10 @@ impl std::fmt::Display for ListingCategory {
     }
 }
 
-/// Sample marketplace listings (simulated registry).
-pub fn browse_marketplace(query: Option<&str>) -> Vec<MarketplaceListing> {
-    let all = sample_listings();
-    match query {
-        Some(q) => {
-            let q_lower = q.to_lowercase();
-            all.into_iter()
-                .filter(|l| {
-                    l.name.to_lowercase().contains(&q_lower)
-                        || l.description.to_lowercase().contains(&q_lower)
-                        || l.author.to_lowercase().contains(&q_lower)
-                })
-                .collect()
-        }
-        None => all,
-    }
-}
-
-fn sample_listings() -> Vec<MarketplaceListing> {
-    vec![
-        MarketplaceListing {
-            name: "stripe-flutter-conventions".to_string(),
-            description: "Stripe's Flutter team coding conventions — architecture, naming, error handling".to_string(),
-            author: "stripe-engineering".to_string(),
-            version: "1.2.0".to_string(),
-            category: ListingCategory::ConventionConfig,
-            downloads: 12500,
-            rating: 4.8,
-            rules_count: 0,
-        },
-        MarketplaceListing {
-            name: "riverpod-strict".to_string(),
-            description: "Strict rules for Riverpod best practices — no ref.read in build, proper scoping".to_string(),
-            author: "riverpod-community".to_string(),
-            version: "2.0.1".to_string(),
-            category: ListingCategory::RulePack,
-            downloads: 8300,
-            rating: 4.6,
-            rules_count: 12,
-        },
-        MarketplaceListing {
-            name: "security-hardened".to_string(),
-            description: "Enterprise security rules — credential detection, encryption checks, OWASP compliance".to_string(),
-            author: "falcon-security".to_string(),
-            version: "1.0.0".to_string(),
-            category: ListingCategory::RulePack,
-            downloads: 5600,
-            rating: 4.9,
-            rules_count: 25,
-        },
-        MarketplaceListing {
-            name: "clean-arch-enforcer".to_string(),
-            description: "Enforce Clean Architecture layer boundaries with import restrictions".to_string(),
-            author: "arch-experts".to_string(),
-            version: "1.1.0".to_string(),
-            category: ListingCategory::RulePack,
-            downloads: 7200,
-            rating: 4.5,
-            rules_count: 8,
-        },
-        MarketplaceListing {
-            name: "sonarqube-bridge".to_string(),
-            description: "Export Falcon results to SonarQube for unified quality dashboards".to_string(),
-            author: "devops-tools".to_string(),
-            version: "1.0.2".to_string(),
-            category: ListingCategory::Integration,
-            downloads: 3400,
-            rating: 4.3,
-            rules_count: 0,
-        },
-        MarketplaceListing {
-            name: "accessibility-complete".to_string(),
-            description: "Full WCAG 2.1 AA compliance rules for Flutter — semantics, contrast, touch targets".to_string(),
-            author: "a11y-flutter".to_string(),
-            version: "1.3.0".to_string(),
-            category: ListingCategory::RulePack,
-            downloads: 4100,
-            rating: 4.7,
-            rules_count: 18,
-        },
-        MarketplaceListing {
-            name: "startup-minimal".to_string(),
-            description: "Minimal but effective preset for startups — catch critical bugs without slowing velocity".to_string(),
-            author: "falcon-presets".to_string(),
-            version: "1.0.0".to_string(),
-            category: ListingCategory::Preset,
-            downloads: 9800,
-            rating: 4.4,
-            rules_count: 15,
-        },
-        MarketplaceListing {
-            name: "google-style".to_string(),
-            description: "Google's internal Flutter style conventions (community interpretation)".to_string(),
-            author: "flutter-community".to_string(),
-            version: "2.1.0".to_string(),
-            category: ListingCategory::ConventionConfig,
-            downloads: 15200,
-            rating: 4.6,
-            rules_count: 0,
-        },
-    ]
+/// Browse the marketplace. No hosted marketplace exists yet, so this always
+/// returns an empty list rather than invented listings.
+pub fn browse_marketplace(_query: Option<&str>) -> Vec<MarketplaceListing> {
+    Vec::new()
 }
 
 /// Print marketplace listings.
@@ -148,7 +51,12 @@ pub fn print_marketplace(listings: &[MarketplaceListing], query: Option<&str>) {
     println!();
 
     if listings.is_empty() {
-        println!("  No results found.");
+        println!("  There is no hosted Falcon marketplace yet.");
+        println!(
+            "  Install a local plugin with {} or apply a built-in preset from {}.",
+            "falcon x plugin install <dir>".bright_white(),
+            "falcon x preset list".bright_white()
+        );
         println!();
         return;
     }

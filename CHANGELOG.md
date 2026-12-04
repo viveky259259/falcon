@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Product claims now match the code. The README and docs no longer advertise paid Team ($9/seat) or Enterprise ($29/seat) tiers with SSO, SLAs or a hosted team cloud, none of which exist; everything is free and MIT-licensed, and hosted team features are described as not built yet.
+- `falcon x marketplace`, `falcon x plugin search` and `falcon x community contributed` no longer print invented listings (fake download counts, ratings, third-party authors and `github.com/example` links). They now say that no hosted marketplace, plugin registry or published rule packs exist yet and point to the local alternatives.
+- `falcon x partners` lists only integrations that ship in this repository (MCP setups for Claude Code, Cursor and Cline, the VS Code extension, the GitHub Action, GitLab and Bitbucket templates, and SonarQube import), each linking to its docs here. The "Certified" status and `falcon.dev` links are gone; there is no partner certification program.
+- Docs for `falcon x enterprise check` now show its real interface: it takes only a path, and the documented `--policy`, `--report`, `--fail-on`, `--json` and `--license` flags never existed.
+
 ## 0.7.0 (2026-11-28)
 
 The running-app MCP tools are new in this version. Falcon 0.6.0 does not have them. They have been run end to end on macOS desktop and the iOS simulator only ([docs/loop-evidence](docs/loop-evidence/README.md)); Android, physical iOS devices, Windows, Linux and Flutter web are untested, and `screenshot` does not support Flutter web.
