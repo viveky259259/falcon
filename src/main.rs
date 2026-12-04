@@ -937,6 +937,7 @@ fn handle_check_platform_deps(
 }
 
 fn handle_init(path: PathBuf) -> Result<()> {
+    require_project_dir(&path)?;
     falcon::init_config(&path)?;
     println!("Created falcon.yaml in {}", path.display());
     Ok(())
@@ -1453,7 +1454,7 @@ fn handle_explain(rule: String) -> Result<()> {
         falcon::ai::explain::print_explanation(&explanation);
     } else {
         eprintln!(
-            "{}: Unknown rule '{}'. Use 'falcon explain list' to see all rules.",
+            "{}: Unknown rule '{}'. Use 'falcon x explain list' to see all rules.",
             "error".red(),
             rule
         );
@@ -2047,6 +2048,7 @@ fn handle_update(version: Option<String>, list: bool) -> Result<()> {
         falcon::self_update::print_version_info();
         if let Err(e) = falcon::self_update::print_available_versions() {
             eprintln!("  ❌ {} {}", "error:".bright_red(), e);
+            process::exit(1);
         }
     } else {
         if let Err(e) = falcon::self_update::run_update(version.as_deref()) {
@@ -2454,6 +2456,7 @@ fn handle_drift(path: PathBuf, since: Option<String>, json: bool) -> Result<()> 
 }
 
 fn handle_self_tune(path: PathBuf) -> Result<()> {
+    require_project_dir(&path)?;
     let history = falcon::ai_score::self_tune::record_analysis(&path)?;
     let recs = falcon::ai_score::self_tune::generate_recommendations(&history);
     falcon::ai_score::self_tune::print_tune_recommendations(&recs, &history);
@@ -2612,6 +2615,7 @@ fn handle_agents(action: AgentsAction) -> Result<()> {
 fn handle_baseline(action: BaselineAction) -> Result<()> {
     match action {
         BaselineAction::Create { path, config } => {
+            require_project_dir(&path)?;
             let falcon_config = load_command_config(&path, config.as_deref())?;
             let falcon = Falcon::new(falcon_config)?;
             let report = falcon.analyze(&path)?;
@@ -2837,14 +2841,17 @@ fn handle_preset(action: PresetAction) -> Result<()> {
         PresetAction::Show { name } => match falcon::plugins::presets::get_preset(&name) {
             Some(preset) => falcon::plugins::presets::print_preset_detail(&preset),
             None => {
-                eprintln!("Unknown preset '{}'. Use: falcon preset list", name);
+                eprintln!("Unknown preset '{}'. Use: falcon x preset list", name);
                 process::exit(1);
             }
         },
         PresetAction::Apply { name, path } => match falcon::plugins::presets::get_preset(&name) {
-            Some(preset) => falcon::plugins::presets::apply_preset(&preset, &path)?,
+            Some(preset) => {
+                require_project_dir(&path)?;
+                falcon::plugins::presets::apply_preset(&preset, &path)?
+            }
             None => {
-                eprintln!("Unknown preset '{}'. Use: falcon preset list", name);
+                eprintln!("Unknown preset '{}'. Use: falcon x preset list", name);
                 process::exit(1);
             }
         },
@@ -2929,29 +2936,51 @@ fn handle_suppress(action: SuppressAction) -> Result<()> {
                     process::exit(1);
                 }
             };
+            require_project_dir(&path)?;
+            if !falcon::rules::all_rule_names().iter().any(|r| r == &rule) {
+                eprintln!(
+                    "{}: '{}' is not a Falcon lint rule; recording it anyway (see `falcon x explain list`)",
+                    "warning".yellow(),
+                    rule
+                );
+            }
+            if !path.join(&file).exists() {
+                eprintln!(
+                    "{}: {} does not exist under {}; recording it anyway",
+                    "warning".yellow(),
+                    file,
+                    path.display()
+                );
+            }
             falcon::stability::suppression::add_suppression(
                 &path,
                 &falcon::stability::suppression::SuppressionRequest {
                     rule: &rule,
                     file: &file,
-                    line,
+                    line: line.map(|l| l as usize),
                     reason: &reason,
                     category: cat,
                 },
             )?;
             println!(
-                "  {} Suppression added for '{}' in {}",
+                "  {} Suppression recorded for '{}' in {}",
                 "✓".green().bold(),
                 rule,
                 file
             );
+            println!(
+                "    Tracked for `falcon x self-tune`; it does not hide the finding. Use `// ignore: {}` or a baseline for that.",
+                rule
+            );
         }
         SuppressAction::Stats { path } => {
+            require_project_dir(&path)?;
             let db = falcon::stability::suppression::load_suppressions(&path)?;
             let stats = falcon::stability::suppression::suppression_stats(&db);
             falcon::stability::suppression::print_suppression_stats(&stats);
         }
         SuppressAction::List { path } => {
+            require_project_dir(&path)?;
             let db = falcon::stability::suppression::load_suppressions(&path)?;
             falcon::stability::suppression::print_suppression_list(&db);
         }
@@ -3028,6 +3057,12 @@ fn handle_manage(action: ManageAction) -> Result<()> {
 }
 
 fn handle_cloud(action: CloudAction) -> Result<()> {
+    let root = match &action {
+        CloudAction::Init { path, .. }
+        | CloudAction::AddProject { path, .. }
+        | CloudAction::Dashboard { path } => path,
+    };
+    falcon::platform::require_dir(root)?;
     match action {
         CloudAction::Init { team, path } => {
             falcon::platform::cloud::init_cloud(&path, &team)?;
@@ -3042,6 +3077,7 @@ fn handle_cloud(action: CloudAction) -> Result<()> {
             project_path,
             path,
         } => {
+            falcon::platform::require_dir(Path::new(&project_path))?;
             falcon::platform::cloud::register_project(&path, &name, &project_path)?;
             println!("  {} Project '{}' registered", "✓".green().bold(), name);
         }
@@ -3054,6 +3090,13 @@ fn handle_cloud(action: CloudAction) -> Result<()> {
 }
 
 fn handle_enterprise(action: EnterpriseAction) -> Result<()> {
+    let root = match &action {
+        EnterpriseAction::Init { path }
+        | EnterpriseAction::Check { path }
+        | EnterpriseAction::Compliance { path, .. }
+        | EnterpriseAction::Audit { path, .. } => path,
+    };
+    falcon::platform::require_dir(root)?;
     match action {
         EnterpriseAction::Init { path } => {
             let policies = falcon::platform::enterprise::default_policies();
@@ -3093,7 +3136,9 @@ fn handle_enterprise(action: EnterpriseAction) -> Result<()> {
             let report = falcon::platform::enterprise::generate_compliance_report(&path)?;
             match output {
                 Some(out) => {
-                    std::fs::write(&out, &report)?;
+                    std::fs::write(&out, &report).map_err(|e| {
+                        anyhow::anyhow!("Cannot write report to {}: {}", out.display(), e)
+                    })?;
                     println!(
                         "  {} Compliance report written to {}",
                         "✓".green().bold(),
@@ -3400,6 +3445,23 @@ fn get_reporter(format: &OutputFormat, output: &Path) -> Box<dyn Reporter> {
             output_path: Some(output.to_path_buf()),
         }),
     }
+}
+
+/// Commands that read or write project data under `.falcon-data/` need a
+/// real project directory: a missing path would otherwise surface as an
+/// unrelated OS error (or silently report an empty database), and a file
+/// path as "Not a directory".
+fn require_project_dir(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("{} does not exist", path.display());
+    }
+    if !path.is_dir() {
+        anyhow::bail!(
+            "{} is not a directory; pass the project root",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn load_command_config(project: &Path, explicit: Option<&Path>) -> Result<FalconConfig> {
