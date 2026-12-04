@@ -62,19 +62,7 @@ pub fn measure_rule_impact(history: &[AnalysisSnapshot]) -> Vec<RuleImpact> {
         .into_iter()
         .map(|(rule, counts)| {
             let total: usize = counts.iter().sum();
-            let trend = if counts.len() >= 2 {
-                let first_half: usize = counts[..counts.len() / 2].iter().sum();
-                let second_half: usize = counts[counts.len() / 2..].iter().sum();
-                if second_half > first_half + 5 {
-                    ImpactTrend::Increasing
-                } else if first_half > second_half + 5 {
-                    ImpactTrend::Decreasing
-                } else {
-                    ImpactTrend::Stable
-                }
-            } else {
-                ImpactTrend::Stable
-            };
+            let trend = count_trend(&counts);
 
             let avg = total as f64 / counts.len().max(1) as f64;
             let signal_score = if avg > 50.0 {
@@ -100,6 +88,25 @@ pub fn measure_rule_impact(history: &[AnalysisSnapshot]) -> Vec<RuleImpact> {
     impacts
 }
 
+/// Compare the average count of the older half of the history with the newer
+/// half. Averages (not sums) matter: with an odd number of snapshots the newer
+/// half has one more entry, so summing reported a constant count as rising.
+fn count_trend(counts: &[usize]) -> ImpactTrend {
+    if counts.len() < 2 {
+        return ImpactTrend::Stable;
+    }
+    let mid = counts.len() / 2;
+    let avg = |part: &[usize]| part.iter().sum::<usize>() as f64 / part.len() as f64;
+    let (older, newer) = (avg(&counts[..mid]), avg(&counts[mid..]));
+    if newer > older + 5.0 {
+        ImpactTrend::Increasing
+    } else if older > newer + 5.0 {
+        ImpactTrend::Decreasing
+    } else {
+        ImpactTrend::Stable
+    }
+}
+
 /// Generate auto-tune recommendations based on rule impact.
 pub fn auto_tune_recommendations(impacts: &[RuleImpact]) -> Vec<AutoTuneRecommendation> {
     let mut recs = Vec::new();
@@ -110,7 +117,7 @@ pub fn auto_tune_recommendations(impacts: &[RuleImpact]) -> Vec<AutoTuneRecommen
                 rule: impact.rule.clone(),
                 action: TuneAction::Disable,
                 reason: format!(
-                    "Rule fires {} times on average — likely too noisy. Signal score: {:.0}%.",
+                    "Rule fired {} times in total — likely too noisy. Signal score: {:.0}%.",
                     impact.total_triggers, impact.signal_score
                 ),
                 confidence: 0.7,
@@ -213,4 +220,27 @@ pub fn print_recommendations(recs: &[AutoTuneRecommendation]) {
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_counts_are_stable_for_odd_history_lengths() {
+        for len in 2..=7 {
+            let counts = vec![15; len];
+            assert!(
+                matches!(count_trend(&counts), ImpactTrend::Stable),
+                "len {len} reported a trend for constant counts"
+            );
+        }
+    }
+
+    #[test]
+    fn count_trend_detects_real_changes() {
+        assert!(matches!(count_trend(&[2, 2, 20]), ImpactTrend::Increasing));
+        assert!(matches!(count_trend(&[20, 2, 2]), ImpactTrend::Decreasing));
+        assert!(matches!(count_trend(&[7]), ImpactTrend::Stable));
+    }
 }

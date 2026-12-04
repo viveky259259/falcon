@@ -1833,7 +1833,9 @@ fn handle_trends(path: PathBuf, last: usize) -> Result<()> {
     match falcon::dashboard::trends::analyze_trends(&history, last) {
         Some(report) => falcon::dashboard::trends::print_trend_report(&report),
         None => {
-            println!("  Need at least 2 snapshots for trends. Run: falcon dashboard snapshot");
+            println!(
+                "  Need at least 2 snapshots for trends. Run: falcon check or falcon x dashboard snapshot"
+            );
         }
     }
     Ok(())
@@ -1842,7 +1844,7 @@ fn handle_trends(path: PathBuf, last: usize) -> Result<()> {
 fn handle_rule_impact(path: PathBuf) -> Result<()> {
     let history = falcon::dashboard::snapshot::load_history(&path)?;
     if history.is_empty() {
-        println!("  No snapshots yet. Run: falcon dashboard snapshot");
+        println!("  No snapshots yet. Run: falcon check or falcon x dashboard snapshot");
     } else {
         let impacts = falcon::dashboard::rule_impact::measure_rule_impact(&history);
         falcon::dashboard::rule_impact::print_rule_impact(&impacts);
@@ -2214,14 +2216,14 @@ fn handle_webhook(path: PathBuf, url: String, event: String) -> Result<()> {
 fn handle_benchmark_db(path: PathBuf, tool: Option<String>, summary: bool) -> Result<()> {
     if summary {
         let db = falcon::ai_score::benchmark_db::load_benchmark_db(&path)?;
-        let stats = falcon::ai_score::benchmark_db::compute_tool_stats(&db);
+        let mut stats = falcon::ai_score::benchmark_db::compute_tool_stats(&db);
+        if let Some(tool_name) = &tool {
+            stats.retain(|s| s.tool.eq_ignore_ascii_case(tool_name));
+        }
         falcon::ai_score::benchmark_db::print_benchmark_summary(&stats);
     } else if let Some(tool_name) = tool {
-        let project = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or("project");
-        let entry = falcon::ai_score::benchmark_db::record_benchmark(&path, project, &tool_name)?;
+        let project = falcon::ai_score::benchmark_db::project_name(&path);
+        let entry = falcon::ai_score::benchmark_db::record_benchmark(&path, &project, &tool_name)?;
         println!(
             "  {} Recorded benchmark: {} (tool: {}) — score {}/100",
             "✓".green().bold(),
@@ -2308,7 +2310,10 @@ fn handle_fix_track(
 ) -> Result<()> {
     if report {
         let history = falcon::ai_score::fix_tracking::load_fix_history(&path)?;
-        let eff = falcon::ai_score::fix_tracking::compute_effectiveness(&history);
+        let mut eff = falcon::ai_score::fix_tracking::compute_effectiveness(&history);
+        if let Some(rule) = &rule {
+            eff.retain(|e| &e.rule == rule);
+        }
         falcon::ai_score::fix_tracking::print_fix_effectiveness(&eff);
     } else if let (Some(rule), Some(outcome_str), Some(file)) = (rule, outcome, file) {
         let outcome = match outcome_str.as_str() {
