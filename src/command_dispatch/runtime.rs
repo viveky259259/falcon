@@ -107,6 +107,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         } => handle_journey(
             path, attach, device, duration, interval, output_dir, no_html, json,
         )?,
+        Commands::Flow { action } => super::flow::handle_command(action)?,
         Commands::Trace {
             path,
             attach,

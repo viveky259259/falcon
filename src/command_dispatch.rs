@@ -6,6 +6,7 @@ mod config;
 mod enterprise;
 mod environment;
 mod experimental;
+mod flow;
 mod flutter_quality;
 mod intelligence;
 mod runtime;
@@ -97,6 +98,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Screenshot { .. }
         | Commands::Journey { .. }
         | Commands::Report { .. }
+        | Commands::Flow { .. }
         | Commands::Trace { .. }
         | Commands::Workspace { .. }
         | Commands::Manage { .. }

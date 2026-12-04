@@ -2,6 +2,7 @@ pub mod app_session;
 pub mod cache;
 pub mod catalog;
 pub mod instructions;
+pub mod flow_tool;
 pub mod interact_tool;
 pub mod preflight_tool;
 pub mod progress;

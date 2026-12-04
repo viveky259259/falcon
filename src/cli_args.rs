@@ -538,6 +538,13 @@ pub enum Commands {
         json: bool,
     },
 
+    /// Run a multi-step flow (taps, typing, waits, assertions) against a running app
+    #[command(name = "flow", display_order = 8)]
+    Flow {
+        #[command(subcommand)]
+        action: FlowAction,
+    },
+
     /// Audit Flutter project assets — find unused, oversized, and WebP-convertible files
     #[command(name = "asset-audit", display_order = 9)]
     AssetAudit {
@@ -2038,6 +2045,43 @@ pub enum AgentsAction {
         /// Overwrite existing AGENTS.md files
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FlowAction {
+    /// Run a flow file against a running debug app.
+    /// Exit code: 0 all steps passed, 1 a step failed, 2 bad flow or app unreachable.
+    Run {
+        /// Flow file (.yaml, .yml or .json)
+        file: PathBuf,
+        /// VM Service URI of the running debug app, as printed by `flutter run`
+        #[arg(long, visible_alias = "uri", value_name = "VM_SERVICE_URI")]
+        attach: Option<String>,
+        /// Flutter project directory, for the `flutter screenshot` fallback
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Device id, for the `flutter screenshot` fallback
+        #[arg(long)]
+        device: Option<String>,
+        /// Set a variable (repeatable); wins over the flow file and its env
+        #[arg(long = "var", value_name = "NAME=VALUE")]
+        vars: Vec<String>,
+        /// Directory for screenshots
+        #[arg(short, long, default_value = "falcon-flow")]
+        output_dir: PathBuf,
+        /// Also write a JUnit XML report (one test case per step) to this file
+        #[arg(long, value_name = "FILE")]
+        junit: Option<PathBuf>,
+        /// Run every step even after one fails
+        #[arg(long)]
+        continue_on_failure: bool,
+        /// Don't take a screenshot when a step fails
+        #[arg(long)]
+        no_failure_screenshots: bool,
+        /// Print the JSON result instead of the step list
+        #[arg(long)]
+        json: bool,
     },
 }
 

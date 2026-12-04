@@ -26,6 +26,7 @@ const CANONICAL: &[&str] = &[
     "screenshot",
     "widget_tree",
     "interact",
+    "run_flow",
     "logs",
     "tree_diff",
     "app_metrics",

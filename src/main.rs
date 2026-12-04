@@ -223,6 +223,7 @@ fn print_x_help() {
         "runtime-check",
         "verify",
         "report",
+        "flow",
         "qr-check",
         "live",
         "devtools",

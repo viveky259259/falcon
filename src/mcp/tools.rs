@@ -53,6 +53,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "screenshot",
     "widget_tree",
     "interact",
+    "run_flow",
     "logs",
     "tree_diff",
     "app_metrics",
@@ -80,6 +81,7 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     let (tree, rest): (Vec<_>, Vec<_>) = observe.into_iter().partition(|t| t.name == "widget_tree");
     tools.extend(tree);
     tools.push(super::interact_tool::definition());
+    tools.push(super::flow_tool::definition());
     tools.extend(rest);
     tools.push(super::report_tool::definition());
     tools
@@ -200,6 +202,7 @@ pub fn is_runtime_tool(name: &str) -> bool {
             | "screenshot"
             | "widget_tree"
             | "interact"
+            | "run_flow"
             | "logs"
             | "tree_diff"
             | "app_metrics"
@@ -253,6 +256,7 @@ fn execute_tool_inner(name: &str, args: &Value, trust: Trust) -> Result<Value, S
         "interact" => super::interact_tool::execute(args, trust),
         "preflight" => super::preflight_tool::execute(args, trust),
         "generate_report" => super::report_tool::execute(args, trust),
+        "run_flow" => super::flow_tool::execute(args, trust),
 
         // Backward-compat aliases (still dispatchable, not in list_tools()).
         "falcon_check_file" => execute_check_file(args),
@@ -678,6 +682,7 @@ mod tests {
         "generate_tests",
         "screenshot",
         "interact",
+        "run_flow",
         "app_metrics",
         "verify",
     ];
