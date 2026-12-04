@@ -58,6 +58,10 @@ pub struct RunAppArgs {
     pub extra_args: Vec<String>,
     #[serde(default = "default_start_timeout")]
     pub timeout_secs: u64,
+    /// Friendly permission names to grant on the device (see
+    /// `runtime::native::permissions::PERMISSIONS`).
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 fn dot() -> String {
@@ -79,9 +83,13 @@ pub fn current_uri() -> Option<String> {
     uri
 }
 
-/// The device id the running session was started with, if any.
+/// The device id of the running session: the one `flutter run` reported,
+/// else the one `run_app` was given.
 pub fn current_device() -> Option<String> {
-    session().as_ref().and_then(|s| s.device.clone())
+    let guard = session();
+    let s = guard.as_ref()?;
+    let reported = lock(&s.shared).device_id.clone();
+    reported.or_else(|| s.device.clone())
 }
 
 /// The project directory of the running session, if any.
@@ -100,6 +108,7 @@ fn status_json(s: &mut AppSession) -> Value {
         "running": running,
         "project": s.project.display().to_string(),
         "device": s.device,
+        "device_id": shared.device_id,
         "app_id": shared.app_id,
         "vm_service_uri": shared.ws_uri,
         "uptime_secs": s.started_at.elapsed().as_secs(),
@@ -152,12 +161,28 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
     if !project.join("pubspec.yaml").is_file() {
         return Err(format!("No pubspec.yaml in {}", project.display()));
     }
+    let permissions = crate::runtime::native::permissions::validate(&args.permissions)?;
+    let (runner, tools) = (
+        crate::runtime::native::SystemRunner,
+        crate::runtime::native::Tools::detect(),
+    );
     let mut guard = session();
     if let Some(s) = guard.as_mut() {
         if alive(s) {
             if same_dir(&s.project, &project) {
                 let mut status = status_json(s);
                 status["already_running"] = json!(true);
+                let device = lock(&s.shared).device_id.clone().or(s.device.clone());
+                if let Some(report) = super::app_permissions::after_launch(
+                    &project,
+                    device.as_deref(),
+                    &permissions,
+                    None,
+                    &runner,
+                    &tools,
+                ) {
+                    status["permissions"] = report;
+                }
                 return Ok(status);
             }
             return Err(format!(
@@ -172,6 +197,14 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         let _ = old.child.kill();
         let _ = old.child.wait();
     }
+
+    let pending = super::app_permissions::before_launch(
+        &project,
+        args.device.as_deref(),
+        &permissions,
+        &runner,
+        &tools,
+    );
 
     let mut cmd = Command::new(crate::program::flutter());
     cmd.arg("run").arg("--machine").current_dir(&project);
@@ -217,7 +250,18 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         return Err(format!("{e}\nLast output from flutter run:\n{tail}"));
     }
     print_framework_errors(&s.shared);
-    let status = status_json(&mut s);
+    let mut status = status_json(&mut s);
+    let device = lock(&s.shared).device_id.clone().or(args.device.clone());
+    if let Some(report) = super::app_permissions::after_launch(
+        &s.project,
+        device.as_deref(),
+        &permissions,
+        pending,
+        &runner,
+        &tools,
+    ) {
+        status["permissions"] = report;
+    }
     *guard = Some(s);
     Ok(status)
 }
@@ -442,7 +486,21 @@ mod tests {
             flavor: None,
             extra_args: vec![],
             timeout_secs: 10,
+            permissions: vec![],
         };
         assert!(run_app(args).unwrap_err().contains("pubspec.yaml"));
+    }
+
+    #[test]
+    fn run_app_rejects_unknown_permissions_before_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pubspec.yaml"), "name: app\n").unwrap();
+        let args: RunAppArgs = serde_json::from_value(json!({
+            "path": dir.path().display().to_string(),
+            "permissions": ["camera", "bluetooth"],
+        }))
+        .unwrap();
+        let err = run_app(args).unwrap_err();
+        assert!(err.contains("Unknown permission `bluetooth`"), "{err}");
     }
 }

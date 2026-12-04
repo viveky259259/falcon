@@ -16,7 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::schema::JSON_SCHEMA_DRAFT_07;
 use crate::doctor::Trust;
+use crate::runtime::combined_capture::{self, CaptureSource, FlutterShot};
 use crate::runtime::connection::VmServiceClient;
+use crate::runtime::native::{SystemRunner, Tools};
 
 /// Key under which a tool result carries images for the MCP server to turn
 /// into `{"type":"image"}` content blocks. The server strips it from the text.
@@ -149,6 +151,8 @@ pub struct ScreenshotArgs {
     pub out: Option<String>,
     #[serde(default = "default_true")]
     pub include_image: bool,
+    #[serde(default)]
+    pub source: CaptureSource,
 }
 
 fn default_true() -> bool {
@@ -158,35 +162,92 @@ fn default_true() -> bool {
 pub fn screenshot_input_schema() -> Value {
     runtime_schema(
         json!({
-            "device": { "type": "string", "description": "Device id for the `flutter screenshot` fallback" },
+            "device": { "type": "string", "description": "Device id from `flutter devices` for native capture and the OS-screenshot fallback. Defaults to the run_app device." },
             "out": { "type": "string", "description": "Where to write the PNG. Defaults to a new file in the system temp directory." },
-            "include_image": { "type": "boolean", "default": true, "description": "Return the PNG inline so you can see it (default true)" }
+            "include_image": { "type": "boolean", "default": true, "description": "Return the PNG inline so you can see it (default true)" },
+            "source": {
+                "type": "string",
+                "enum": ["flutter", "native", "auto"],
+                "default": "flutter",
+                "description": "flutter: what Flutter draws (default). native: the device screen from adb (Android), simctl (iOS simulator) or the macOS window, including system dialogs and the status bar. auto: take both and return the device screen, with native_overlay.detected=true, when something native covers the app (e.g. a permission prompt); otherwise Flutter's image."
+            }
         }),
         &[],
     )
 }
 
-pub const SCREENSHOT_DESCRIPTION: &str = "Capture a PNG of the running Flutter app and return it as an image, so you can see the screen you just changed. Uses the app started by run_app, or `attach`. Each image costs many tokens: to check what is on screen, call widget_tree first and screenshot only to judge visuals. Use this instead of adb, `xcrun simctl io screenshot` or `flutter screenshot`. Flutter web is not supported.";
+pub const SCREENSHOT_DESCRIPTION: &str = "Capture a PNG of the running Flutter app and return it as an image, so you can see the screen you just changed. Uses the app started by run_app, or `attach`. Flutter's own capture misses what the OS draws (permission prompts, photo pickers, sign-in and share sheets, the status bar, platform views): after an action that may open one, use source=auto. Each image costs many tokens: to check what is on screen, call widget_tree first and screenshot only to judge visuals. Use this instead of adb, `xcrun simctl io screenshot` or `flutter screenshot`. Flutter web is not supported.";
 
 /// The `screenshot` MCP tool.
 pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
     refuse_remote(trust, "screenshot")?;
     let args: ScreenshotArgs = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid screenshot arguments: {}", e))?;
-    let (uri, project) = resolve_target(args.attach.as_deref(), args.path.as_deref())?;
     let out = args
         .out
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| temp_output("falcon-mcp-screenshots", "screenshot", "png"));
 
-    let report = capture(&uri, &project, &out, args.device.as_deref())?;
-    let mut result =
-        serde_json::to_value(&report).map_err(|e| format!("Failed to encode report: {}", e))?;
+    let mut result = match args.source {
+        CaptureSource::Flutter => {
+            let (uri, project) = resolve_target(args.attach.as_deref(), args.path.as_deref())?;
+            let device = args
+                .device
+                .clone()
+                .or_else(super::app_session::current_device);
+            let report = capture(&uri, &project, &out, device.as_deref())?;
+            serde_json::to_value(&report)
+        }
+        CaptureSource::Native | CaptureSource::Auto => {
+            let report = capture_with_native(&args, &out)?;
+            serde_json::to_value(&report)
+        }
+    }
+    .map_err(|e| format!("Failed to encode report: {}", e))?;
     if args.include_image {
         result[MCP_IMAGES_KEY] = png_images(&[out])?;
     }
     Ok(result)
+}
+
+/// `source=native` or `source=auto`. The device defaults to the run_app
+/// session's; `auto` without a Flutter target returns the device image.
+fn capture_with_native(
+    args: &ScreenshotArgs,
+    out: &Path,
+) -> Result<combined_capture::CombinedReport, String> {
+    let device = args
+        .device
+        .clone()
+        .or_else(super::app_session::current_device);
+    let project = args
+        .path
+        .as_deref()
+        .map(PathBuf::from)
+        .or_else(super::app_session::current_project)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let (runner, tools) = (SystemRunner, Tools::detect());
+    if args.source == CaptureSource::Native {
+        return combined_capture::capture_native(device.as_deref(), &project, out, &runner, &tools);
+    }
+    let target = resolve_target(args.attach.as_deref(), args.path.as_deref());
+    let flutter = |path: &Path| -> Result<FlutterShot, String> {
+        let (uri, project) = target?;
+        capture(&uri, &project, path, device.as_deref()).map(FlutterShot::from)
+    };
+    let mut report =
+        combined_capture::capture_auto(device.as_deref(), &project, out, flutter, &runner, &tools)?;
+    let android = matches!(
+        report.native_target.as_deref(),
+        Some("android-emulator" | "android-device")
+    );
+    if report.returned == "native" && android {
+        if let Some(note) = report.note.as_mut() {
+            note.push_str(" Call widget_tree with native=true to read it as text.");
+        }
+    }
+    Ok(report)
 }
 
 fn capture(
@@ -257,6 +318,42 @@ mod tests {
         assert_eq!(schema["additionalProperties"], json!(false));
         assert!(schema["properties"]["attach"].is_object());
         assert!(schema["properties"]["out"].is_object());
+    }
+
+    #[test]
+    fn source_is_in_the_schema_and_validated() {
+        let schema = screenshot_input_schema();
+        assert_eq!(
+            schema["properties"]["source"]["enum"],
+            json!(["flutter", "native", "auto"])
+        );
+        assert_eq!(schema["properties"]["source"]["default"], "flutter");
+        let err = execute_screenshot(&json!({"source": "both"}), Trust::Local).unwrap_err();
+        assert!(err.contains("unknown variant"), "{}", err);
+        assert!(SCREENSHOT_DESCRIPTION.contains("source=auto"));
+    }
+
+    #[test]
+    fn native_source_needs_a_device_and_refuses_unsupported_ones() {
+        let err = execute_screenshot(&json!({"source": "native"}), Trust::Local).unwrap_err();
+        assert!(err.contains("device id"), "{}", err);
+        let err = execute_screenshot(
+            &json!({"source": "native", "device": "chrome", "include_image": false}),
+            Trust::Local,
+        )
+        .unwrap_err();
+        assert!(err.contains("not supported for web"), "{}", err);
+    }
+
+    #[test]
+    fn auto_without_any_target_explains_both_failures() {
+        let err = execute_screenshot(&json!({"source": "auto"}), Trust::Local).unwrap_err();
+        assert!(
+            err.contains("flutter:") && err.contains("native:"),
+            "{}",
+            err
+        );
+        assert!(err.contains("run_app"), "{}", err);
     }
 
     #[test]

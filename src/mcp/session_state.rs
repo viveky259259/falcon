@@ -21,6 +21,7 @@ pub(super) struct Shared {
     pub(super) logs: VecDeque<LogLine>,
     pub(super) next_seq: u64,
     pub(super) app_id: Option<String>,
+    /// The device `flutter run` picked (`app.start`'s `deviceId`).
     pub(super) device_id: Option<String>,
     pub(super) ws_uri: Option<String>,
     pub(super) started: bool,
@@ -182,7 +183,10 @@ mod tests {
     #[test]
     fn daemon_events_update_state() {
         let mut s = Shared::default();
-        handle_stdout_line(&mut s, r#"[{"event":"app.start","params":{"appId":"a1"}}]"#);
+        handle_stdout_line(
+            &mut s,
+            r#"[{"event":"app.start","params":{"appId":"a1","deviceId":"emulator-5554"}}]"#,
+        );
         handle_stdout_line(
             &mut s,
             r#"[{"event":"app.debugPort","params":{"wsUri":"ws://x/ws"}}]"#,
@@ -195,6 +199,7 @@ mod tests {
         handle_stdout_line(&mut s, r#"[{"id":3,"result":{"code":0}}]"#);
         handle_stdout_line(&mut s, "Launching lib/main.dart");
         assert_eq!(s.app_id.as_deref(), Some("a1"));
+        assert_eq!(s.device_id.as_deref(), Some("emulator-5554"));
         assert_eq!(s.ws_uri.as_deref(), Some("ws://x/ws"));
         assert!(s.started);
         assert!(s.responses.contains_key(&3));

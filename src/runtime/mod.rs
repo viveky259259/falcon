@@ -4,12 +4,16 @@
 //! collects runtime diagnostics (memory, rendering, network, CPU),
 //! and produces both CLI and HTML reports.
 
+pub mod capture_order;
+pub mod combined_capture;
 pub mod connection;
 pub mod diagnostics;
 pub mod flow;
 pub mod interact;
 pub mod journey;
 pub mod live;
+pub mod native;
+pub mod overlay_compare;
 pub mod png_crop;
 pub mod preflight;
 pub mod qr_check;

@@ -467,12 +467,18 @@ pub enum Commands {
         /// Output file path for the PNG
         #[arg(short, long, default_value = "falcon-screenshot.png")]
         out: PathBuf,
-        /// Target device ID for the `flutter screenshot` device-capture fallback
+        /// Device ID (from `flutter devices`) for native capture and for the
+        /// `flutter screenshot` device-capture fallback
         #[arg(long, conflicts_with = "window")]
         device: Option<String>,
         /// Capture the macOS app window rather than the Flutter-rendered app
         #[arg(long, conflicts_with = "json")]
         window: bool,
+        /// Image source: flutter (what Flutter draws), native (the device
+        /// screen via adb, simctl or the macOS window; needs --device) or auto
+        /// (both, returning the device screen when a system dialog covers the app)
+        #[arg(long, value_enum, default_value = "flutter", conflicts_with = "window")]
+        source: falcon::runtime::combined_capture::CaptureSource,
         /// Print machine-readable capture metadata
         #[arg(long, conflicts_with = "window")]
         json: bool,
@@ -2551,6 +2557,7 @@ mod tests {
                 out,
                 device,
                 window,
+                source,
                 json,
             } => {
                 assert_eq!(path, PathBuf::from("."));
@@ -2558,10 +2565,39 @@ mod tests {
                 assert_eq!(out, PathBuf::from("falcon-screenshot.png"));
                 assert!(device.is_none());
                 assert!(!window);
+                assert_eq!(
+                    source,
+                    falcon::runtime::combined_capture::CaptureSource::Flutter
+                );
                 assert!(!json);
             }
             _ => panic!("expected screenshot command"),
         }
+    }
+
+    #[test]
+    fn screenshot_source_parses_and_conflicts_with_window() {
+        let cli = parse(&[
+            "falcon",
+            "screenshot",
+            "--source",
+            "auto",
+            "--device",
+            "emulator-5554",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Screenshot { source, device, .. } => {
+                assert_eq!(
+                    source,
+                    falcon::runtime::combined_capture::CaptureSource::Auto
+                );
+                assert_eq!(device.as_deref(), Some("emulator-5554"));
+            }
+            _ => panic!("expected screenshot command"),
+        }
+        assert!(parse(&["falcon", "screenshot", "--source", "both"]).is_err());
+        assert!(parse(&["falcon", "screenshot", "--window", "--source", "native"]).is_err());
     }
 
     #[test]
