@@ -27,6 +27,28 @@ We will credit you in the release notes unless you ask us not to.
 Security fixes land on the latest release only. Upgrade with
 `falcon x update` or re-run the install script.
 
+## Verifying downloads
+
+Release archives and `SHA256SUMS` carry signed build provenance created by
+this repository's release workflow. With the GitHub CLI installed, check any
+download before running it:
+
+```bash
+gh attestation verify falcon-<version>-<os>-<arch>.tar.gz --repo viveky259259/falcon
+```
+
+Verification fails if the file was not built by `release.yml` in this
+repository. The install script, the npm wrapper and `falcon x update` also
+check every archive against `SHA256SUMS`.
+
+## Dependencies
+
+Every pull request and a weekly scheduled run check Rust dependencies with
+`cargo deny` against the RustSec advisory database, a license allow-list and
+the allowed registries (see `deny.toml`). Known exceptions are listed there
+with the reason each is safe. Dependabot proposes weekly updates for Cargo,
+npm and the GitHub Actions used in CI, which are pinned to commit SHAs.
+
 ## Scope
 
 In scope: the `falcon`, `falcon-lsp`, and `falcon-mcp` binaries, the HTTP
