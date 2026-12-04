@@ -1,5 +1,3 @@
-use crate::config::FalconConfig;
-use crate::rules::RuleRegistry;
 use colored::Colorize;
 
 pub struct RuleDoc {
@@ -9,14 +7,10 @@ pub struct RuleDoc {
     pub category: String,
 }
 
-/// Generate documentation for all registered rules.
+/// Generate documentation for every rule Falcon ships, including rules the
+/// default configuration leaves off.
 pub fn generate_rule_docs() -> Vec<RuleDoc> {
-    let config = FalconConfig::default();
-    let mut registry = RuleRegistry::new();
-    registry.register_defaults(&config);
-
-    registry
-        .rules()
+    crate::rules::all_rules()
         .iter()
         .map(|rule| {
             let category = categorize_rule(rule.name());
@@ -113,8 +107,9 @@ pub fn generate_markdown_docs(docs: &[RuleDoc]) -> String {
     for cat in &categories {
         let count = docs.iter().filter(|d| d.category == *cat).count();
         if count > 0 {
+            // The anchor is GitHub's slug for the `## {cat}` heading below.
             md.push_str(&format!(
-                "- [{}](#{}--{} rules)\n",
+                "- [{}](#{}) ({} rules)\n",
                 cat,
                 cat.to_lowercase(),
                 count
@@ -142,4 +137,37 @@ pub fn generate_markdown_docs(docs: &[RuleDoc]) -> String {
     }
 
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docs_cover_every_shipped_rule() {
+        let docs = generate_rule_docs();
+        let mut documented: Vec<String> = docs.iter().map(|d| d.name.clone()).collect();
+        let mut shipped = crate::rules::all_rule_names();
+        documented.sort();
+        shipped.sort();
+        assert_eq!(documented, shipped);
+    }
+
+    #[test]
+    fn markdown_toc_links_match_heading_anchors() {
+        let md = generate_markdown_docs(&generate_rule_docs());
+        for line in md.lines().filter(|l| l.starts_with("- [")) {
+            let anchor = line
+                .split("](#")
+                .nth(1)
+                .and_then(|rest| rest.split(')').next())
+                .unwrap();
+            assert!(!anchor.contains(' '), "anchor with space: {line}");
+            let heading = md
+                .lines()
+                .filter_map(|l| l.strip_prefix("## "))
+                .any(|h| h.to_lowercase() == anchor);
+            assert!(heading, "no heading for anchor in: {line}");
+        }
+    }
 }
