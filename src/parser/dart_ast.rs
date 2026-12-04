@@ -87,6 +87,35 @@ pub fn is_control_flow(node: Node) -> bool {
 }
 
 pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    // In a signature the return type comes first as a `type_identifier`
+    // (`Future<void> _press(...)`), so the name is the first `identifier`.
+    if matches!(
+        node.kind(),
+        "function_signature" | "getter_signature" | "setter_signature"
+    ) {
+        let mut cursor = node.walk();
+        let name = node
+            .children(&mut cursor)
+            .find(|c| c.kind() == "identifier")
+            .map(|c| &source[c.byte_range()]);
+        if name.is_some() {
+            return name;
+        }
+    }
+    if node.kind() == "method_signature" {
+        let mut cursor = node.walk();
+        let inner = node.children(&mut cursor).find(|c| {
+            matches!(
+                c.kind(),
+                "function_signature" | "getter_signature" | "setter_signature"
+            )
+        });
+        if let Some(inner) = inner {
+            if let Some(name) = get_declaration_name(inner, source) {
+                return Some(name);
+            }
+        }
+    }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if child.kind() == "identifier" || child.kind() == "type_identifier" {

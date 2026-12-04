@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- JSON output from `falcon check --format json`, `falcon review --format json` and `falcon score --json` now starts with `schema_version` (currently `1`), `kind` and `falcon_version`. JSON Schemas for all three formats are published in `docs/schemas/`, and a test checks real output against them.
+- `falcon.yaml` is checked for unknown keys and unknown rule names on every load, with a "did you mean" suggestion. They are warnings by default and errors when `FALCON_STRICT_CONFIG=1` is set. Previously a typo such as `metric:` or `avoid-dynamics` silently disabled the setting or rule.
+
+### Fixed
+
+- `falcon x validate` no longer reports the valid `preflight` and `analyze` sections as unknown keys, and now reports unknown nested keys and unknown rule names as errors. It uses the same check as every config load, derived from the config types instead of a hand-written key list.
+
 ### Security
 
 - Release archives and `SHA256SUMS` now carry signed SLSA build provenance. Verify a download with `gh attestation verify <file> --repo viveky259259/falcon`.

@@ -1,64 +1,106 @@
-//! The `instructions` string sent in the MCP `initialize` result.
+//! Server instructions sent in the MCP `initialize` result.
 //!
 //! Every protocol version Falcon negotiates (2024-11-05, 2025-03-26,
 //! 2025-06-18) defines `InitializeResult.instructions?: string`, which clients
-//! may add to the model's system prompt. It tells an agent which Falcon tool
-//! replaces which raw command, so it keeps Falcon's safety checks, error
-//! recovery and compact output. Compiled in; never fetched.
+//! may show the agent once per session. Without it, agents tend to use only
+//! the obvious subset of tools (run the app, tap, look), skip the analysis,
+//! testing and measuring steps, and fall back to raw `flutter run`, adb or
+//! simctl commands, losing Falcon's safety checks and compact output.
+//! Compiled in; never fetched.
 
-/// Guidance for agents connected to `falcon-mcp`.
-pub const INSTRUCTIONS: &str = "\
-Falcon runs, reads and checks Flutter apps. Prefer its tools to raw commands: they refuse unsafe actions, recover from errors and keep output short.
-- Start with preflight: it says, without a screenshot, whether a device and the app are ready and what to do next.
-- Run the app with run_app and stop_app, not `flutter run` in a shell. run_app keeps one app alive for the other tools; don't start a second. Its permissions option pre-grants camera, photos and similar prompts.
-- After editing Dart, call reload (full_restart for a hot restart) instead of pressing r or R. It reports compile errors.
-- Call widget_tree to learn what is on screen: short text with positions. Call screenshot only to judge visuals; images cost many tokens. After an action that may open a system dialog, use screenshot with source=auto. Don't use adb, `xcrun simctl io screenshot` or `flutter screenshot`.
-- Use interact to tap, type, scroll or go back, not `adb shell input`. It refuses ambiguous matches instead of guessing. For a multi-step check, use run_flow: one call, one report.
-- Read output with logs (errors_only; pass next_cursor as since) instead of tailing output.
-- mock_api fakes backend responses without code changes. tree_diff, app_metrics and journey watch changes over time; verify runs an integration test as evidence; generate_report writes an HTML record of the session.
-- Use conventions and review rather than reading whole files or grepping.
-- Before calling a change done, run lint_file on changed files or lint_diff, and fix what they report.
-Loop: preflight, edit, lint_file, reload, check logs and widget_tree, interact or run_flow through the flow, confirm, generate_report, stop_app.
-Runtime tools have been run on macOS desktop, the iOS simulator and an Android emulator. Physical devices, Windows, Linux and web are untested (screenshot can't capture web), and widget_tree and interact need a debug build. If a tool fails there, say so and use the platform's own tooling.";
+/// The workflow guide returned as `instructions` from `initialize`.
+pub const SERVER_INSTRUCTIONS: &str = "\
+Falcon checks Flutter/Dart code statically and drives the running app. Use it as a loop, \
+not a one-off: each step below produces evidence the next one relies on. Prefer its tools \
+to raw commands: they refuse unsafe actions, recover from errors and keep output short.
+
+1. Before writing code
+   - doctor {path}: confirm the Flutter toolchain works (call again with execute:true only \
+when the user agrees to install).
+   - conventions {path}: learn the project's state management, naming and structure, and match them.
+   - preflight {path}: whether a device and the app are ready, and what to do next, without a screenshot.
+
+2. After every edit
+   - lint_file {path:<file>} on each file you changed, or lint_diff {path} for everything \
+changed against a git ref.
+   - explain {rule} for any rule you think is wrong before you ignore it; say why in your report.
+   - fix_safe {path} to preview mechanical fixes; apply the ones that are right, then lint again.
+
+3. Before calling the code done
+   - review {path} (preset ai-generated for generated code) for the whole project.
+   - score {path} for the 0-100 quality score per dimension; report the number and the weakest dimension.
+
+4. In the running app (iOS simulator UDIDs, Android emulator ids, macos and chrome all work as device)
+   - run_app {path, device} once, not `flutter run` in a shell; it keeps one app alive for the \
+other tools. permissions pre-grants camera, photos and similar prompts.
+   - reload after each edit (full_restart:true for state changes) instead of pressing r or R. \
+A reload of 0 libraries means your edit was not picked up.
+   - widget_tree to read the screen; it is far cheaper than a screenshot. interact to tap, type \
+and scroll by key or text, not `adb shell input`; it refuses ambiguous matches. tree_diff to \
+see what one action changed. run_flow runs a whole multi-step check in one call.
+   - logs {errors_only:true, since:<next_cursor>} after each flow. screenshot only to judge \
+layout (images cost many tokens), with source=auto after an action that may open a system \
+dialog; don't use adb, `xcrun simctl io screenshot` or `flutter screenshot`.
+   - mock_api fakes backend responses (empty, huge, errors) without code changes.
+   - app_metrics kind=rebuilds and kind=performance after the main flow, to catch \
+needless rebuilds and jank.
+   - journey to record a multi-screen flow as screenshots with heap and dropped-frame figures.
+   - generate_report writes an HTML record of the session; stop_app when finished.
+
+5. Leave tests behind, not just a manual check
+   - generate_tests {path, kind:unit|golden, write:true} for test scaffolding.
+   - Write an integration test under integration_test/ for each user flow you checked by hand, \
+then verify {path, target, device} to run it and keep pass/fail evidence.
+
+Runtime tools have been run on macOS desktop, the iOS simulator and an Android emulator; \
+physical devices, Windows, Linux and web are untested, and widget_tree and interact need a \
+debug build. If a tool fails there, say so and use the platform's own tooling.
+
+A finished task reports: lint and review results (fixed vs. knowingly left, with reasons), \
+the score, the flows checked and how (interact, run_flow, verify), errors seen in logs, and metrics.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Upper bound on the instructions, which clients put in every prompt.
-    const MAX_WORDS: usize = 340;
-    const MAX_CHARS: usize = 2300;
+    /// Upper bound on the instructions, which clients put in the prompt.
+    const MAX_WORDS: usize = 650;
+    const MAX_CHARS: usize = 4400;
 
     #[test]
-    fn instructions_stay_short() {
-        let words = INSTRUCTIONS.split_whitespace().count();
+    fn instructions_stay_bounded() {
+        let words = SERVER_INSTRUCTIONS.split_whitespace().count();
         assert!(words <= MAX_WORDS, "{words} words");
         assert!(
-            INSTRUCTIONS.len() <= MAX_CHARS,
+            SERVER_INSTRUCTIONS.len() <= MAX_CHARS,
             "{} chars",
-            INSTRUCTIONS.len()
+            SERVER_INSTRUCTIONS.len()
         );
     }
 
     #[test]
-    fn instructions_name_every_runtime_tool() {
-        for tool in crate::mcp::tools::CANONICAL_TOOLS
-            .iter()
-            .filter(|t| crate::mcp::tools::is_runtime_tool(t))
-        {
+    fn instructions_mention_every_tool() {
+        for tool in crate::mcp::tools::list_tools() {
+            let name = &tool.name;
             assert!(
-                INSTRUCTIONS.contains(tool),
-                "instructions should name {tool}"
+                SERVER_INSTRUCTIONS.contains(name.as_str()),
+                "server instructions never mention the `{name}` tool"
             );
         }
     }
 
     #[test]
     fn instructions_name_only_tools_that_exist() {
-        // Words written like tool names (snake_case) must be real tools or args.
-        let args = ["full_restart", "errors_only", "next_cursor"];
-        for word in INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-            if word.contains('_') && !args.contains(&word) {
+        // Words written like tool names (snake_case) must be real tools,
+        // arguments, or the integration_test directory.
+        let known = [
+            "full_restart",
+            "errors_only",
+            "next_cursor",
+            "integration_test",
+        ];
+        for word in SERVER_INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if word.contains('_') && !known.contains(&word) {
                 assert!(
                     crate::mcp::tools::CANONICAL_TOOLS.contains(&word),
                     "instructions mention unknown tool {word}"
@@ -70,7 +112,7 @@ mod tests {
     #[test]
     fn instructions_name_the_raw_commands_they_replace() {
         for raw in ["flutter run", "adb", "simctl", "flutter screenshot"] {
-            assert!(INSTRUCTIONS.contains(raw), "should mention {raw}");
+            assert!(SERVER_INSTRUCTIONS.contains(raw), "should mention {raw}");
         }
     }
 }

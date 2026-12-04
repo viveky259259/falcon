@@ -454,6 +454,17 @@ impl VmServiceClient {
     /// Tries the new `getRootWidgetTree` first, falling back to `getRootWidgetSummaryTree`
     /// for older Flutter SDKs.
     pub async fn get_root_widget_tree(&self) -> Result<Value> {
+        self.root_widget_tree(false).await
+    }
+
+    /// Like [`Self::get_root_widget_tree`], but asks Flutter to attach a
+    /// `textPreview` (the rendered text) to each text widget, so text changes
+    /// show up in diffs. Older SDKs fall back to the summary tree without text.
+    pub async fn get_root_widget_tree_with_text(&self) -> Result<Value> {
+        self.root_widget_tree(true).await
+    }
+
+    async fn root_widget_tree(&self, with_previews: bool) -> Result<Value> {
         if let Ok(value) = self
             .call(
                 "ext.flutter.inspector.getRootWidgetTree",
@@ -461,7 +472,7 @@ impl VmServiceClient {
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
                     "isSummaryTree": true,
-                    "withPreviews": false,
+                    "withPreviews": with_previews,
                 }),
             )
             .await

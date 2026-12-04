@@ -117,7 +117,28 @@ pub fn generate_golden_tests(
             continue;
         }
 
-        let test_content = generate_test_content(&widget, path)?;
+        if widget.name.starts_with('_') {
+            report.skipped.push(format!(
+                "{} is private to its library and cannot be imported by a test",
+                widget.name
+            ));
+            continue;
+        }
+        if let Some(param) = widget.params.iter().find(|p| required_value(p).is_none()) {
+            report.skipped.push(format!(
+                "{}: no sample value for required parameter `{}` of type `{}`",
+                widget.name,
+                param.name,
+                if param.type_name.is_empty() {
+                    "unknown"
+                } else {
+                    &param.type_name
+                }
+            ));
+            continue;
+        }
+
+        let test_content = generate_test_content(&widget, path, &test_file_path)?;
         let generated_test = GeneratedTest {
             widget_name: widget.name.clone(),
             source_file: widget.file,
@@ -295,7 +316,13 @@ fn parse_widgets_from_file(content: &str, file_path: &Path) -> Result<Vec<Discov
     for (idx, line) in lines.iter().enumerate() {
         if let Some(widget_type) = detect_widget_type(line) {
             if let Some(class_name) = extract_class_name(line) {
-                let params = extract_constructor_params(&lines, idx)?;
+                let mut params = extract_constructor_params(&lines, idx)?;
+                for param in params.iter_mut().filter(|p| p.type_name.is_empty()) {
+                    if let Some(t) = field_type(&lines, idx, &param.name) {
+                        param.default_value = infer_default_value(&t);
+                        param.type_name = t;
+                    }
+                }
                 widgets.push(DiscoveredWidget {
                     name: class_name,
                     file: file_path.to_path_buf(),
@@ -388,6 +415,10 @@ fn parse_params(param_str: &str) -> Vec<WidgetParam> {
 
     for ch in param_str.chars() {
         match ch {
+            // The `{...}` / `[...]` around named or optional parameters is a
+            // group, not nesting: split on the commas inside it.
+            '{' | '[' if brace_depth == 0 && current_param.trim().is_empty() => {}
+            '}' | ']' if brace_depth == 0 => {}
             '{' | '<' => {
                 brace_depth += 1;
                 current_param.push(ch);
@@ -436,10 +467,18 @@ fn parse_single_param(param_str: &str) -> Option<WidgetParam> {
 
     let (type_name, name) = {
         let tokens: Vec<&str> = type_and_name.split_whitespace().collect();
-        if tokens.len() >= 2 {
-            (tokens[0].to_string(), tokens[tokens.len() - 1].to_string())
-        } else {
-            return None;
+        match tokens.as_slice() {
+            // `this.title`: the type comes from the field (filled in later).
+            [single] if single.starts_with("this.") => {
+                (String::new(), single["this.".len()..].to_string())
+            }
+            // `super.key` and friends are forwarded and always optional here.
+            [single] if single.starts_with("super.") && !is_required => return None,
+            [single] if single.starts_with("super.") => {
+                (String::new(), single["super.".len()..].to_string())
+            }
+            [first, .., last] => (first.to_string(), last.to_string()),
+            _ => return None,
         }
     };
 
@@ -474,54 +513,133 @@ fn infer_default_value(type_name: &str) -> String {
     }
 }
 
+/// Type of the field `name` declared in the class starting at `class_idx`
+/// (`final String title;`), used for `this.title` constructor parameters.
+fn field_type(lines: &[&str], class_idx: usize, name: &str) -> Option<String> {
+    for line in lines.iter().skip(class_idx + 1) {
+        let trimmed = line.trim();
+        if trimmed.starts_with("class ") {
+            break;
+        }
+        let Some(decl) = trimmed.strip_suffix(';') else {
+            continue;
+        };
+        let tokens: Vec<&str> = decl.split_whitespace().collect();
+        if tokens.len() < 2 || tokens[tokens.len() - 1] != name || decl.contains('=') {
+            continue;
+        }
+        let type_tokens: Vec<&str> = tokens[..tokens.len() - 1]
+            .iter()
+            .copied()
+            .filter(|t| !matches!(*t, "final" | "late" | "static" | "const"))
+            .collect();
+        if !type_tokens.is_empty() {
+            return Some(type_tokens.join(" "));
+        }
+    }
+    None
+}
+
+/// A value a generated test can pass for a required parameter, or `None` when
+/// any guess would not compile (an unknown non-nullable type).
+fn required_value(param: &WidgetParam) -> Option<String> {
+    if !param.is_required {
+        return Some(String::new());
+    }
+    let t = param.type_name.as_str();
+    if t.is_empty() {
+        return None;
+    }
+    if t.ends_with('?') {
+        return Some("null".to_string());
+    }
+    if matches!(t, "VoidCallback" | "GestureTapCallback" | "void Function()") {
+        return Some("() {}".to_string());
+    }
+    if t.starts_with("ValueChanged<") || t.starts_with("ValueSetter<") {
+        return Some("(_) {}".to_string());
+    }
+    if t.contains("Callback") || t.contains("Function") {
+        return None;
+    }
+    let value = infer_default_value(t);
+    (value != "null").then_some(value)
+}
+
+/// `name` from the project's pubspec.yaml, falling back to the directory name.
+fn package_name(project_path: &Path) -> String {
+    let from_pubspec = fs::read_to_string(project_path.join("pubspec.yaml"))
+        .ok()
+        .and_then(|content| {
+            content.lines().find_map(|line| {
+                line.strip_prefix("name:")
+                    .map(|rest| rest.trim().trim_matches(['"', '\'']).to_string())
+            })
+        })
+        .filter(|name| !name.is_empty());
+    from_pubspec.unwrap_or_else(|| {
+        project_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("my_app")
+            .to_string()
+    })
+}
+
+/// Import URI for `source` as seen from `test_file`: a `package:` URI for
+/// files under `lib/`, otherwise a relative path.
+fn import_uri(project_path: &Path, source: &Path, test_file: &Path) -> String {
+    let rel = source.strip_prefix(project_path).unwrap_or(source);
+    let rel_str = crate::paths::slash(rel);
+    if let Some(in_lib) = rel_str.strip_prefix("lib/") {
+        return format!("package:{}/{}", package_name(project_path), in_lib);
+    }
+    let test_dir = test_file
+        .parent()
+        .and_then(|d| d.strip_prefix(project_path).ok())
+        .map(|d| d.components().count())
+        .unwrap_or(0);
+    format!("{}{}", "../".repeat(test_dir), rel_str)
+}
+
 fn get_test_file_path(widget: &DiscoveredWidget, output_dir: &Path) -> PathBuf {
     let test_file_name = format!(
         "{}_test.dart",
         widget.name.to_lowercase().replace("widget", "")
     );
-    output_dir.join("test").join("widgets").join(test_file_name)
+    output_dir.join(test_file_name)
 }
 
-fn generate_test_content(widget: &DiscoveredWidget, project_path: &Path) -> Result<String> {
-    let relative_import = widget
-        .file
-        .strip_prefix(project_path)
-        .unwrap_or(&widget.file)
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    let params_str = widget
+fn generate_test_content(
+    widget: &DiscoveredWidget,
+    project_path: &Path,
+    test_file: &Path,
+) -> Result<String> {
+    let import = import_uri(project_path, &widget.file, test_file);
+    let args = widget
         .params
         .iter()
-        .filter(|p| p.is_required || !p.default_value.is_empty())
-        .map(|p| format!("{}: {}", p.name, p.default_value))
-        .collect::<Vec<_>>()
-        .join(",\n      ");
-
-    let params_clause = if !params_str.is_empty() {
-        format!("(\n      {},\n    )", params_str)
-    } else {
+        .filter(|p| p.is_required)
+        .filter_map(|p| required_value(p).map(|v| format!("{}: {}", p.name, v)))
+        .collect::<Vec<_>>();
+    let ctor_args = if args.is_empty() {
         String::new()
+    } else {
+        format!("\n          {},\n        ", args.join(",\n          "))
     };
 
-    // Infer package name from project path
-    let package_name = project_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("my_app");
-
-    let widget_name = &widget.name;
-    let widget_lower = widget.name.to_lowercase();
+    let name = &widget.name;
+    let lower = widget.name.to_lowercase();
     Ok(format!(
         r#"import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:{package}/{module}';
+import '{import}';
 
 void main() {{
   testWidgets('{name} renders correctly', (tester) async {{
     await tester.pumpWidget(
-      const MaterialApp(
-        home: {name}{params}
+      MaterialApp(
+        home: {name}({ctor_args}),
       ),
     );
 
@@ -533,12 +651,7 @@ void main() {{
     );
   }});
 }}
-"#,
-        package = package_name,
-        module = relative_import,
-        name = widget_name,
-        params = params_clause,
-        lower = widget_lower,
+"#
     ))
 }
 
@@ -633,6 +746,18 @@ mod tests {
         assert_eq!(result[0].name, "name");
         assert_eq!(result[1].name, "age");
         assert_eq!(result[2].name, "active");
+    }
+
+    #[test]
+    fn test_parse_params_named_group() {
+        let result = parse_params("{super.key, required this.label, int count = 0}");
+        let names: Vec<_> = result.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["label", "count"]);
+        assert!(result[0].is_required);
+        assert!(
+            result[0].type_name.is_empty(),
+            "filled from the field later"
+        );
     }
 
     #[test]
