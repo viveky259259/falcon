@@ -347,12 +347,15 @@ fn unused_in_declared_dirs(
     assets: &[(PathBuf, u64)],
     referenced: &HashSet<PathBuf>,
 ) -> Vec<PathBuf> {
-    // A directory referenced through string interpolation ('assets/img/$name.png')
-    // may use any of its files, so it is never reported.
+    // A directory whose paths are built at runtime may use any of its files, so
+    // it is never reported: through interpolation ('assets/img/$name.png') or
+    // concatenation of a partial path ('assets/img/' + name, 'assets/img/icon_'
+    // + name), i.e. any string under it that is not an existing file.
     let dynamic = |dir: &Path| {
-        referenced
-            .iter()
-            .any(|r| r.to_string_lossy().contains('$') && r.starts_with(dir))
+        referenced.iter().any(|r| {
+            r.starts_with(dir)
+                && (r.to_string_lossy().contains('$') || !project_path.join(r).is_file())
+        })
     };
     let dirs: Vec<&PathBuf> = declared
         .iter()
@@ -1574,6 +1577,29 @@ mod tests {
         );
         let report = audit_assets(dir.path()).unwrap();
         assert!(report.issues.iter().all(|i| i.category != "Unused"));
+    }
+
+    #[test]
+    fn audit_skips_directory_used_through_concatenation() {
+        for code in [
+            "const base = 'assets/icons/';\nfinal a = Image.asset(base + name);\n",
+            "final a = Image.asset('assets/icons/icon_' + name + '.png');\n",
+        ] {
+            let dir = TempDir::new().unwrap();
+            make_file(
+                dir.path(),
+                "pubspec.yaml",
+                b"name: app\nflutter:\n  assets:\n    - assets/icons/\n",
+            );
+            make_file(dir.path(), "assets/icons/icon_home.png", b"home");
+            make_file(dir.path(), "lib/main.dart", code.as_bytes());
+            let report = audit_assets(dir.path()).unwrap();
+            assert!(
+                report.issues.iter().all(|i| i.category != "Unused"),
+                "{code}: {:?}",
+                report.issues
+            );
+        }
     }
 
     #[test]

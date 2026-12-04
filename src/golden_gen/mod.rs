@@ -109,8 +109,10 @@ pub fn generate_golden_tests(
     for widget in widgets {
         let test_file_path = get_test_file_path(&widget, output_dir);
         // Two widgets whose names map to the same test file (Home and
-        // HomeWidget): the later one must not pass as "already tested".
-        if !planned.insert(test_file_path.clone()) {
+        // HomeWidget): the later one must not pass as "already tested". A
+        // widget claims the file only once it is tested or generated, so one
+        // that is skipped does not block the other.
+        if planned.contains(&test_file_path) {
             report.skipped.push(format!(
                 "{} clashes with another widget's test file {}",
                 widget.name,
@@ -121,6 +123,7 @@ pub fn generate_golden_tests(
 
         // Check if test already exists
         if test_file_path.exists() {
+            planned.insert(test_file_path.clone());
             report.widgets_already_tested += 1;
             report
                 .skipped
@@ -149,6 +152,7 @@ pub fn generate_golden_tests(
             continue;
         }
 
+        planned.insert(test_file_path.clone());
         let test_content = generate_test_content(&widget, path, &test_file_path)?;
         let generated_test = GeneratedTest {
             widget_name: widget.name.clone(),
@@ -835,6 +839,22 @@ mod tests {
         assert_eq!(report.files_generated, 1);
         assert_eq!(report.widgets_already_tested, 0);
         assert!(report.skipped.iter().any(|s| s.contains("clashes")));
+    }
+
+    #[test]
+    fn skipped_widget_does_not_block_its_test_file() {
+        // HomeWidget is skipped (no sample value), so Home still gets home_test.dart.
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("lib")).unwrap();
+        fs::write(
+            dir.path().join("lib/a.dart"),
+            "class HomeWidget extends StatelessWidget {\n  const HomeWidget({super.key, required this.onPick});\n  final void Function(int, String) onPick;\n}\nclass Home extends StatelessWidget {\n  const Home({super.key});\n}\n",
+        )
+        .unwrap();
+        let report = generate_golden_tests(dir.path(), &dir.path().join("out"), true).unwrap();
+        assert_eq!(report.files_generated, 1, "{:?}", report.skipped);
+        assert_eq!(report.generated[0].widget_name, "Home");
+        assert!(report.skipped.iter().all(|s| !s.contains("clashes")));
     }
 
     #[test]
