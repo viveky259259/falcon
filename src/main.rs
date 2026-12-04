@@ -1787,7 +1787,7 @@ fn render_review_report(
         ReviewFormat::Json => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
+                serde_json::to_string_pretty(&falcon::reporters::json::versioned("review", serde_json::json!({
                     "summary": {
                         "files_analyzed": report.file_count,
                         "errors": report.error_count(),
@@ -1804,7 +1804,7 @@ fn render_review_report(
                             "column": issue.column,
                         })
                     }).collect::<Vec<_>>(),
-                }))
+                })))
                 .unwrap_or_default()
             );
         }
@@ -2477,8 +2477,8 @@ fn handle_score_track(path: PathBuf, history: bool, last: usize) -> Result<()> {
 fn handle_ai_score(path: PathBuf, badge: bool, json: bool) -> Result<()> {
     let score = falcon::ai_score::score::calculate_ai_score(&path)?;
     if json {
-        let j = serde_json::to_string_pretty(&score)?;
-        println!("{}", j);
+        let doc = falcon::reporters::json::versioned("score", serde_json::to_value(&score)?);
+        println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
         falcon::ai_score::score::print_ai_score(&score);
     }

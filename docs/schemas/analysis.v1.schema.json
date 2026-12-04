@@ -1,0 +1,171 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://falcon.vivekyadav.online/docs/schemas/analysis.v1.schema.json",
+  "title": "Falcon analysis report (v1)",
+  "description": "Output of `falcon check --format json`.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "falcon_version",
+    "summary",
+    "issues",
+    "metrics"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Bumped only when a field is removed or changes meaning. New fields keep the version."
+    },
+    "falcon_version": {
+      "type": "string",
+      "description": "Version of the falcon binary that wrote this document."
+    },
+    "kind": {
+      "const": "analysis"
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "files_analyzed",
+        "errors",
+        "warnings",
+        "info"
+      ],
+      "properties": {
+        "files_analyzed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "info": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule",
+          "message",
+          "severity",
+          "file",
+          "line",
+          "column"
+        ],
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "lines_of_code",
+          "source_lines_of_code",
+          "functions"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "lines_of_code": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source_lines_of_code": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "line",
+                "cyclomatic_complexity",
+                "lines_of_code"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cyclomatic_complexity": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "lines_of_code": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "maintainability_index": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "classes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "line"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -367,6 +367,38 @@ for the full behavior.
 | `falcon x dep-graph` | Show file dependency graph |
 | `falcon x workspace` | Analyze all packages in a monorepo |
 
+## JSON output contract
+
+`falcon check --format json`, `falcon review --format json` and
+`falcon score --json` print documents that start with three fields:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Format version, currently `1`. It changes only when a field is removed or changes meaning; new fields keep the version. |
+| `kind` | `analysis`, `review` or `score`. |
+| `falcon_version` | Version of the `falcon` binary that wrote the document. |
+
+JSON Schemas for each format are in [`docs/schemas/`](schemas/):
+`analysis.v1.schema.json`, `review.v1.schema.json` and
+`score.v1.schema.json`. Integrations should check `schema_version` and ignore
+fields they do not know.
+
+## Config validation
+
+Every command that reads `falcon.yaml` checks it for unknown keys and unknown
+rule names, which would otherwise be ignored silently, and prints a warning
+with the closest valid name:
+
+```text
+warning: falcon.yaml has 2 problem(s):
+  unknown key `metric` (did you mean `metrics`?)
+  unknown rule `avoid-dynamics` will not run (did you mean `avoid-dynamic`?)
+```
+
+Set `FALCON_STRICT_CONFIG=1` (for example in CI) to make these errors, so a
+typo fails the run instead of quietly disabling a rule. `falcon x validate`
+always reports them as errors and exits 1.
+
 ## Webhook signatures
 
 Webhooks (`falcon x webhook` and `falcon run --webhook`) accept only `http`
