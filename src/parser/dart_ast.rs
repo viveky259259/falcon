@@ -127,8 +127,12 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
     let mut cursor2 = node.walk();
     for child in node.children(&mut cursor2) {
         if child.kind().ends_with("_signature") {
-            if let Some(name) = child.child_by_field_name("name") {
-                return Some(&source[name.byte_range()]);
+            // A named constructor's `name` field spans several nodes
+            // (`Q`, `.`, `named`); take them all so it reads `Q.named`.
+            let mut c = child.walk();
+            let parts: Vec<Node> = child.children_by_field_name("name", &mut c).collect();
+            if let (Some(first), Some(last)) = (parts.first(), parts.last()) {
+                return Some(&source[first.start_byte()..last.end_byte()]);
             }
             if child.kind() == "operator_signature" {
                 // `bool operator ==(Object other)` → "operator ==".
@@ -409,5 +413,16 @@ mod tests {
         let tree = parse(src);
         let method = find_descendants_by_kind(tree.root_node(), "method_signature")[0];
         assert_eq!(get_declaration_name(method, src), Some("operator =="));
+    }
+
+    #[test]
+    fn constructors_are_named_with_their_constructor_name() {
+        let src = "class Q { Q(int a) {} Q.named(int n) {} factory Q.make() { return Q(1); } }";
+        let tree = parse(src);
+        let names: Vec<_> = find_descendants_by_kind(tree.root_node(), "method_signature")
+            .into_iter()
+            .map(|m| get_declaration_name(m, src))
+            .collect();
+        assert_eq!(names, vec![Some("Q"), Some("Q.named"), Some("Q.make")]);
     }
 }
