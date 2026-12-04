@@ -14,7 +14,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DEFAULT_DART_ANALYZE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A cold `dart analyze` (analysis server start-up included) takes about 12s
+/// for a new app on a GitHub Windows runner, so 10s skipped it every time.
+const DEFAULT_DART_ANALYZE_TIMEOUT: Duration = Duration::from_secs(30);
 const ANALYZER_TIMEOUT_ENV: &str = "FALCON_ANALYZER_TIMEOUT_MS";
 
 /// One diagnostic reported by `dart analyze --format=json`.
@@ -403,10 +405,7 @@ pub fn run_dart_analyze(project_root: &Path) -> Result<Option<Vec<AnalyzerDiagno
     match command_output_with_timeout(&mut probe, timeout) {
         Ok(Some(out)) if out.status.success() => {}
         Ok(None) => {
-            log::warn!(
-                "analyzer_bridge: `dart --version` timed out after {:?}, skipping",
-                timeout
-            );
+            warn_skipped("`dart --version`", timeout);
             return Ok(None);
         }
         _ => {
@@ -437,10 +436,7 @@ pub fn run_dart_analyze(project_root: &Path) -> Result<Option<Vec<AnalyzerDiagno
     let Some(output) = command_output_with_timeout(&mut analyze, timeout)
         .context("failed to invoke `dart analyze`")?
     else {
-        log::warn!(
-            "analyzer_bridge: `dart analyze --format=json` timed out after {:?}, skipping",
-            timeout
-        );
+        warn_skipped("`dart analyze`", timeout);
         return Ok(None);
     };
 
@@ -466,6 +462,16 @@ pub fn run_dart_analyze(project_root: &Path) -> Result<Option<Vec<AnalyzerDiagno
     }
 
     Ok(Some(diags))
+}
+
+/// Say on stderr that the analyzer was skipped: without its results Falcon
+/// defers nothing, and a silent skip looks like a working bridge.
+fn warn_skipped(what: &str, timeout: Duration) {
+    eprintln!(
+        "warning: {what} took longer than {:.1}s, so Falcon ran without the Dart analyzer. \
+         Set {ANALYZER_TIMEOUT_ENV} (milliseconds) to wait longer.",
+        timeout.as_secs_f64()
+    );
 }
 
 fn configured_analyzer_timeout() -> Duration {

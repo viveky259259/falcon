@@ -215,7 +215,9 @@ jobs:
         working-directory: ${{ env.CIAPP }}
         run: |
           dart analyze --format=json
+          # dart analyze exits 1-3 when it finds issues; that's expected here.
           Write-Host "exit code: $LASTEXITCODE"
+          exit 0
 
       - name: falcon check --semantic (runs dart analyze and defers to it)
         shell: pwsh
