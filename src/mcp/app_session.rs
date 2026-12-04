@@ -68,6 +68,11 @@ pub fn current_uri() -> Option<String> {
     uri
 }
 
+/// The device id the running session was started with, if any.
+pub fn current_device() -> Option<String> {
+    session().as_ref().and_then(|s| s.device.clone())
+}
+
 /// The project directory of the running session, if any.
 pub fn current_project() -> Option<PathBuf> {
     session().as_ref().map(|s| s.project.clone())
@@ -335,6 +340,9 @@ pub fn session_logs(since: u64, errors_only: bool, limit: usize) -> Option<Value
 
 /// Stop the app. Returns what happened.
 pub fn stop_app() -> Value {
+    // Unhook a mock server from this app while it can still be reached.
+    let uri = current_uri();
+    super::mock_tool::on_app_stopping(uri.as_deref());
     let Some(mut s) = session().take() else {
         return json!({ "stopped": false, "reason": "no app is running" });
     };

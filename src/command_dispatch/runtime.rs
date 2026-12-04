@@ -123,6 +123,24 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             allow_remote,
             root,
         } => handle_api(host, port, allow_remote, root)?,
+        Commands::Mock {
+            action:
+                MockAction::Serve {
+                    rules,
+                    host,
+                    port,
+                    allow_remote,
+                    upstream,
+                    attach,
+                },
+        } => falcon::mock_api::cli::serve(falcon::mock_api::cli::ServeOptions {
+            rules,
+            host,
+            port,
+            allow_remote,
+            upstream,
+            attach,
+        })?,
         _ => unreachable!("runtime command routed to the wrong handler"),
     }
 

@@ -100,7 +100,8 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Workspace { .. }
         | Commands::Manage { .. }
         | Commands::Mcp
-        | Commands::Api { .. } => CommandGroup::Runtime,
+        | Commands::Api { .. }
+        | Commands::Mock { .. } => CommandGroup::Runtime,
 
         Commands::AssetAudit { .. }
         | Commands::ThemeAudit { .. }
