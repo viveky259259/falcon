@@ -624,6 +624,7 @@ fn handle_analyze(
     preset: Option<String>,
     no_graph: bool,
     graph_output: Option<PathBuf>,
+    exclude_public_api: bool,
 ) -> Result<()> {
     let mut falcon_config = load_command_config(&path, config.as_deref())?;
 
@@ -667,6 +668,12 @@ fn handle_analyze(
     }
 
     let mut issues = report.issues;
+
+    if exclude_public_api {
+        // `unused-code` only reports public (non-`_`) declarations, which
+        // other packages may use.
+        issues.retain(|issue| issue.rule != "unused-code");
+    }
 
     if semantic {
         if let Some(analyzer_diagnostics) = falcon::analyzer_bridge::run_dart_analyze(&path)? {
@@ -813,12 +820,22 @@ fn handle_smells(
         unused_file_issues.iter().map(|i| i.file.clone()).collect();
     all_issues.extend(unused_file_issues);
 
+    // Steps 2 and 3 repeat findings the enabled rules already reported.
+    let mut seen = std::collections::HashSet::new();
+    all_issues.retain(|i| seen.insert((i.rule.clone(), i.file.clone(), i.line, i.column)));
+
     // 4. Dead-folder rollup
     let dead_folders = falcon::smells::dead_folders::find_dead_folders(&path, &unused_set);
 
     // 5. Categorize and print
     let summary = falcon::smells::SmellsSummary::from_issues(&all_issues, dead_folders);
-    print_smells_summary(&summary, &path, limit, &format, &output);
+    match format {
+        OutputFormat::Console | OutputFormat::Json => {
+            print_smells_summary(&summary, &path, limit, &format)?
+        }
+        // File formats carry flat issue lists; write every categorized smell.
+        _ => get_reporter(&format, &output).try_report_issues(&all_issues)?,
+    }
 
     if !summary.security_smells.is_empty() {
         process::exit(1);
@@ -1217,7 +1234,8 @@ fn handle_golden_gen(
 }
 
 fn handle_arch_map(path: PathBuf, output: PathBuf, no_html: bool, json: bool) -> Result<()> {
-    let config = FalconConfig::load(&path)?;
+    ensure_path_exists(&path)?;
+    let config = load_command_config(&path, None)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
         .iter()
@@ -1246,21 +1264,33 @@ fn handle_arch_map(path: PathBuf, output: PathBuf, no_html: bool, json: bool) ->
 }
 
 fn handle_dep_graph(path: PathBuf, file: Option<PathBuf>) -> Result<()> {
-    let config = FalconConfig::load(&path)?;
+    ensure_path_exists(&path)?;
+    let config = load_command_config(&path, None)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
         .iter()
         .filter_map(|p| glob::Pattern::new(p).ok())
         .collect();
 
+    // The graph keys are canonical paths; match them for lookups and for
+    // printing project-relative names.
+    let path = path.canonicalize()?;
     let graph = DependencyGraph::build(&path, &exclude);
 
     if let Some(target) = file {
-        let abs = if target.is_absolute() {
+        let joined = if target.is_absolute() {
             target.clone()
         } else {
             path.join(&target)
         };
+        let abs = joined.canonicalize().unwrap_or(joined);
+        if !graph.imports.contains_key(&abs) {
+            anyhow::bail!(
+                "{} is not a Dart file in the dependency graph of {}",
+                target.display(),
+                path.display()
+            );
+        }
 
         println!(
             "{} Dependencies for: {}",
@@ -1543,12 +1573,20 @@ fn handle_check_imports(path: PathBuf) -> Result<()> {
 }
 
 fn handle_cognitive_complexity(path: PathBuf, threshold: u32) -> Result<()> {
-    let config = FalconConfig::load(&path)?;
+    ensure_path_exists(&path)?;
+    let config = load_command_config(&path, None)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
         .iter()
         .filter_map(|p| glob::Pattern::new(p).ok())
         .collect();
+    // Report paths relative to the project, or to the file's folder when a
+    // single file is given (stripping the file itself would leave nothing).
+    let base = if path.is_file() {
+        path.parent().unwrap_or(&path).to_path_buf()
+    } else {
+        path.clone()
+    };
 
     let mut flagged = 0;
     for entry in walkdir::WalkDir::new(&path)
@@ -1556,7 +1594,7 @@ fn handle_cognitive_complexity(path: PathBuf, threshold: u32) -> Result<()> {
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
         .filter(|e| {
-            let rel = e.path().strip_prefix(&path).unwrap_or(e.path());
+            let rel = e.path().strip_prefix(&base).unwrap_or(e.path());
             !exclude.iter().any(|p| p.matches_path(rel))
         })
     {
@@ -1580,7 +1618,7 @@ fn handle_cognitive_complexity(path: PathBuf, threshold: u32) -> Result<()> {
 
         for (name, complexity, line) in &results {
             if *complexity > threshold {
-                let rel = entry.path().strip_prefix(&path).unwrap_or(entry.path());
+                let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
                 println!(
                     "  {} {}:{} {} — cognitive complexity {}",
                     "⚠".yellow(),
@@ -1822,7 +1860,8 @@ fn render_review_report(
 }
 
 fn handle_codebase_intel(path: PathBuf) -> Result<()> {
-    let config = FalconConfig::load(&path)?;
+    ensure_path_exists(&path)?;
+    let config = load_command_config(&path, None)?;
     let report = falcon::review::codebase_intel::analyze_codebase(&path, &config)?;
     falcon::review::codebase_intel::print_codebase_report(&report, &path);
     Ok(())
@@ -2484,11 +2523,16 @@ fn handle_score_track(path: PathBuf, history: bool, last: usize) -> Result<()> {
 fn handle_ai_score(path: PathBuf, badge: bool, json: bool) -> Result<()> {
     let score = falcon::ai_score::score::calculate_ai_score(&path)?;
     if json {
-        let doc = falcon::reporters::json::versioned("score", serde_json::to_value(&score)?);
+        let mut value = serde_json::to_value(&score)?;
+        if badge {
+            // Keep stdout a single JSON document: the badge becomes a field.
+            value["badge"] = falcon::ai_score::score::generate_badge(&score).into();
+        }
+        let doc = falcon::reporters::json::versioned("score", value);
         println!("{}", serde_json::to_string_pretty(&doc)?);
-    } else {
-        falcon::ai_score::score::print_ai_score(&score);
+        return Ok(());
     }
+    falcon::ai_score::score::print_ai_score(&score);
     if badge {
         println!("{}", falcon::ai_score::score::generate_badge(&score));
     }
@@ -3230,8 +3274,7 @@ fn print_smells_summary(
     root: &Path,
     limit: usize,
     format: &OutputFormat,
-    output: &PathBuf,
-) {
+) -> Result<()> {
     if matches!(format, OutputFormat::Json) {
         let payload = serde_json::json!({
             "dead_code": summary.dead_code.iter().map(issue_to_json).collect::<Vec<_>>(),
@@ -3243,13 +3286,9 @@ fn print_smells_summary(
                 .collect::<Vec<_>>(),
             "total": summary.total(),
         });
-        let s = serde_json::to_string_pretty(&payload).unwrap_or_default();
-        if matches!(format, OutputFormat::Console) {
-            println!("{}", s);
-        } else {
-            let _ = std::fs::write(output, s);
-        }
-        return;
+        // Like `check --format json`, JSON goes to stdout.
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
     }
 
     println!();
@@ -3312,6 +3351,7 @@ fn print_smells_summary(
         summary.total().to_string().bright_white().bold()
     );
     println!();
+    Ok(())
 }
 
 fn print_issue_block(issues: &[falcon::reporters::Issue], root: &Path, limit: usize) {
@@ -3367,6 +3407,15 @@ fn get_reporter(format: &OutputFormat, output: &Path) -> Box<dyn Reporter> {
             output_path: Some(output.to_path_buf()),
         }),
     }
+}
+
+/// Fail early on a missing analysis path; walking it would otherwise report
+/// an empty, healthy project.
+fn ensure_path_exists(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("Path does not exist: {}", path.display());
+    }
+    Ok(())
 }
 
 fn load_command_config(project: &Path, explicit: Option<&Path>) -> Result<FalconConfig> {

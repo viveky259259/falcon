@@ -29,11 +29,14 @@ falcon check . --format console --preset ai-generated --fail-on error
 
 | Flag | Description | Default |
 |---|---|---|
-| `--format` | Output format: console, json, html, sarif, codeclimate, checkstyle, sonar | console |
+| `--format` | Output format: console, json, html, sarif, codeclimate, checkstyle, sonar, gitlab | console |
 | `--output` | Output file path | falcon-report.html |
 | `--config` | Path to falcon.yaml | auto-detect |
 | `--since` | Only analyze files changed since git ref | none |
 | `--baseline FILE` | Only report violations absent from the baseline JSON file | none |
+| `--update-baseline FILE` | Rewrite the baseline file with the current findings | none |
+| `--semantic` | Also run `dart analyze` (needs a resolved project) and drop Falcon findings on lines it reports | off |
+| `--exclude-public-api` | Do not report unused public declarations (`unused-code`) | off |
 | `--fail-on` | Minimum severity to fail: error, warning, info | error |
 | `--preset` | Rule preset: recommended, strict, flutter, ai-generated | none |
 
@@ -65,8 +68,8 @@ falcon score . --badge --json
 
 | Flag | Description |
 |---|---|
-| `--badge` | Print shields.io badge markdown |
-| `--json` | Output as JSON |
+| `--badge` | Print shields.io badge markdown (with `--json`, added as a `badge` field) |
+| `--json` | Output as JSON (`--format json` is the same) |
 
 ## Code Checks
 
