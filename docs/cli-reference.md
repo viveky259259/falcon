@@ -169,7 +169,7 @@ The update mechanism downloads pre-built binaries from GitHub releases over HTTP
 |---|---|
 | `falcon x provenance [path]` | Detect AI-generated vs human-written files |
 | `falcon x conventions [path]` | Auto-detect team naming/architecture patterns |
-| `falcon x drift [path]` | Detect convention drift in new code |
+| `falcon x drift [path] [--since <ref>] [--json]` | Detect convention drift; `--since` checks files changed since `<ref>` plus untracked files |
 | `falcon x predict [path]` | Predict production risks from code patterns |
 | `falcon x discover-rules [path]` | Propose new rules from observed patterns |
 | `falcon x ai triage [path] --format text\|json` | Embedded AI false-positive triage entry point |
@@ -348,11 +348,18 @@ for the full behavior.
 | Command | Description |
 |---|---|
 | `falcon x cloud init --team <name>` | Initialize a local multi-project config (no hosted service) |
+| `falcon x cloud add-project --name <n> --project-path <dir>` | Register an existing local project (stored as an absolute path) |
 | `falcon x cloud dashboard` | Score table for the registered local projects |
 | `falcon x enterprise init` | Initialize enterprise policies |
-| `falcon x enterprise check` | Check policies |
-| `falcon x enterprise compliance` | Generate compliance report |
-| `falcon x certify [path]` | Evaluate for Falcon certification |
+| `falcon x enterprise check` | Check policies; exits 1 when a `Block` policy fails |
+| `falcon x enterprise compliance [-o file]` | Generate compliance report (Markdown) |
+| `falcon x enterprise audit [--last N]` | Show the local audit log |
+| `falcon x certify [path]` | Evaluate for Falcon certification (needs at least one Dart file) |
+| `falcon x marketplace [query]` | No hosted marketplace exists yet; points to local plugins and presets |
+| `falcon x partners` | List the integrations that ship with Falcon |
+
+The `cloud` and `enterprise` commands keep their state in `<path>/.falcon-data/`
+and fail when `<path>` is not an existing directory.
 
 ## Infrastructure
 

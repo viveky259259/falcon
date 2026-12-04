@@ -3023,6 +3023,12 @@ fn handle_manage(action: ManageAction) -> Result<()> {
 }
 
 fn handle_cloud(action: CloudAction) -> Result<()> {
+    let root = match &action {
+        CloudAction::Init { path, .. }
+        | CloudAction::AddProject { path, .. }
+        | CloudAction::Dashboard { path } => path,
+    };
+    falcon::platform::require_dir(root)?;
     match action {
         CloudAction::Init { team, path } => {
             falcon::platform::cloud::init_cloud(&path, &team)?;
@@ -3037,6 +3043,7 @@ fn handle_cloud(action: CloudAction) -> Result<()> {
             project_path,
             path,
         } => {
+            falcon::platform::require_dir(Path::new(&project_path))?;
             falcon::platform::cloud::register_project(&path, &name, &project_path)?;
             println!("  {} Project '{}' registered", "✓".green().bold(), name);
         }
@@ -3049,6 +3056,13 @@ fn handle_cloud(action: CloudAction) -> Result<()> {
 }
 
 fn handle_enterprise(action: EnterpriseAction) -> Result<()> {
+    let root = match &action {
+        EnterpriseAction::Init { path }
+        | EnterpriseAction::Check { path }
+        | EnterpriseAction::Compliance { path, .. }
+        | EnterpriseAction::Audit { path, .. } => path,
+    };
+    falcon::platform::require_dir(root)?;
     match action {
         EnterpriseAction::Init { path } => {
             let policies = falcon::platform::enterprise::default_policies();
@@ -3088,7 +3102,9 @@ fn handle_enterprise(action: EnterpriseAction) -> Result<()> {
             let report = falcon::platform::enterprise::generate_compliance_report(&path)?;
             match output {
                 Some(out) => {
-                    std::fs::write(&out, &report)?;
+                    std::fs::write(&out, &report).map_err(|e| {
+                        anyhow::anyhow!("Cannot write report to {}: {}", out.display(), e)
+                    })?;
                     println!(
                         "  {} Compliance report written to {}",
                         "✓".green().bold(),
