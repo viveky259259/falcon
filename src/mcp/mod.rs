@@ -1,6 +1,7 @@
 pub mod app_session;
 pub mod cache;
 pub mod catalog;
+pub mod flow_tool;
 pub mod interact_tool;
 pub mod progress;
 pub mod runtime_defs;

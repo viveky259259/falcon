@@ -4,12 +4,12 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 20 tools**: nine that analyze code and eleven that
+The surface is **locked at 21 tools**: nine that analyze code and twelve that
 run, watch and drive the app. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
-## The 20 canonical tools
+## The 21 canonical tools
 
 ### Code
 
@@ -35,6 +35,7 @@ one release as aliases. They go to the same handler but do **not** appear in
 | `screenshot`  | PNG of the screen, returned as an image.                                                           | none               |
 | `widget_tree` | The screen as text: on-screen text, buttons, fields and controls with positions (or the inspector tree). | none         |
 | `interact`    | Tap, long press, type, scroll, go back, or wait for a widget.                                      | `action`           |
+| `run_flow`    | Run a whole multi-step flow (taps, typing, waits, assertions, screenshots) in one call; one report. | `steps` or `file`  |
 | `logs`        | What the app printed, including whole Flutter error blocks. Cursor-based.                          | none               |
 | `tree_diff`   | Widgets that appeared or disappeared over a short window.                                          | none               |
 | `app_metrics` | `memory`, `network`, `performance`, `profiler`, `rebuilds`, `trace` or `routes`.                   | `kind`             |
@@ -315,6 +316,45 @@ and what is on screen now:
 the app over the VM Service, so they need a debug build and nothing added to
 the app.
 
+### Running a whole flow
+
+`run_flow` runs many steps in one call and returns one compact report:
+`passed`, a `summary` (total, passed, failed, skipped) and one row per step
+with its `status` and `duration_ms`. Pass the steps inline (`steps`) or a
+YAML/JSON flow file (`file`, the format `falcon flow run` reads):
+
+```yaml
+name: login
+vars:
+  EMAIL: demo@example.com
+  PASSWORD: { env: DEMO_PASSWORD, secret: true }
+steps:
+  - tap: { find: { text: Sign in } }
+  - type: { find: { key: email }, text: "${EMAIL}" }
+  - type: { find: { key: password }, text: "${PASSWORD}", submit: true }
+  - wait_for: { find: { text: Welcome }, timeout_ms: 8000 }
+  - assert_text: { find: { key: greeting }, contains: "${EMAIL}" }
+  - assert_not_visible: { find: { text: Error } }
+  - screenshot: home
+  - back
+```
+
+Steps are `tap`, `long_press`, `type`, `scroll`, `back`, `wait_for`,
+`assert_visible`, `assert_not_visible`, `assert_text` (`equals` or
+`contains`), `screenshot` and `reload` (`full_restart` for a hot restart);
+any step can carry a `name` for the report. Selectors are the `find` object
+`interact` takes, plus `index`, and are refused the same way when ambiguous
+or covered. `${NAME}` is replaced from `vars` (`$${` is a literal `${`); a
+variable marked `secret` is shown as `***` everywhere in the report. The run
+stops at the first failed step and reports the rest as skipped, unless
+`continue_on_failure`. A failed step carries its `error`, `near_matches` (what
+is on screen that looks like a selector that missed) and a `screenshot`,
+which is also returned as an image. `junit` writes a JUnit XML report too.
+
+Each call runs on one app: the one `run_app` started (only one is kept
+running) or the one whose VM Service URI is passed as `attach`. To cover
+several devices, call `run_flow` once per device with its `attach` URI.
+
 ### `screenshot`, `journey`, metrics and tests
 
 `screenshot` tries the Flutter rasterizer first, then the Flutter inspector
@@ -424,7 +464,7 @@ If `falcon-mcp` is not on PATH, point `command` at the absolute binary path
 - Transport is **stdio only**. There is no HTTP/WebSocket variant.
 - The server name reported during `initialize` is `falcon`; the version
   matches the crate version.
-- `cargo test --test mcp_tool_surface` exercises the locked 20-tool surface
+- `cargo test --test mcp_tool_surface` exercises the locked 21-tool surface
   and deprecated aliases.
 - `cargo test --test mcp_cache` exercises disk-backed `lint_file` cache reuse
   and invalidation.
