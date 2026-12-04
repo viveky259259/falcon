@@ -24,7 +24,11 @@ use std::time::{Duration, Instant};
 const EVAL_LIBRARY: &str = "package:flutter/src/widgets/binding.dart";
 /// How long to wait for the screen to stop changing after an action.
 const SETTLE_MAX: Duration = Duration::from_millis(2500);
-const SETTLE_POLL: Duration = Duration::from_millis(250);
+/// Two reads this far apart must agree for the screen to count as settled.
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+/// How often, and for how long, to check for the frame an action caused.
+const FRAME_POLL: Duration = Duration::from_millis(8);
+const FRAME_WAIT_MAX: Duration = Duration::from_millis(500);
 /// Pages to scroll in each direction while searching a lazy list.
 const MAX_SEARCH_PAGES: usize = 40;
 const LONG_PRESS: Duration = Duration::from_millis(700);
@@ -413,11 +417,15 @@ pub fn element_at(screen: &Value, index: usize) -> Result<(Value, [f64; 2])> {
     Ok((element.clone(), centre))
 }
 
-/// Wait until two reads of the screen agree (animations and route
-/// transitions done), up to [`SETTLE_MAX`]. Returns the last read.
+/// Wait for the screen to settle after an action, up to [`SETTLE_MAX`], and
+/// return the last read. First wait for the frame the action caused, so the
+/// reads see its result; then until two reads [`SETTLE_POLL`] apart agree.
+/// Reads include positions, so route transitions and other animations that
+/// move or change widgets keep them apart; ink ripples don't. A result that
+/// arrives later, such as a network reply, needs the `wait` action.
 async fn settle(client: &VmServiceClient) -> Result<Value> {
     let started = Instant::now();
-    tokio::time::sleep(SETTLE_POLL).await;
+    wait_for_frame(client).await?;
     let mut last = describe(client, 300).await?;
     while started.elapsed() < SETTLE_MAX {
         tokio::time::sleep(SETTLE_POLL).await;
@@ -429,6 +437,55 @@ async fn settle(client: &VmServiceClient) -> Result<Value> {
         }
     }
     Ok(last)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameState {
+    stamp: i64,
+    scheduled: bool,
+}
+
+/// Parse [`dart::frame_state_expression`]'s `stamp scheduled`.
+fn parse_frame_state(raw: &str) -> Option<FrameState> {
+    let mut parts = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .split_whitespace();
+    let stamp = parts.next()?.parse().ok()?;
+    let scheduled = parts.next()?.parse().ok()?;
+    Some(FrameState { stamp, scheduled })
+}
+
+/// Whether the app has drawn a frame since `before`, or has none to draw.
+fn frame_done(before: FrameState, now: FrameState) -> bool {
+    now.stamp != before.stamp || !now.scheduled
+}
+
+async fn frame_state(client: &VmServiceClient) -> Result<Option<FrameState>> {
+    Ok(parse_frame_state(
+        &evaluate(client, &dart::frame_state_expression()).await?,
+    ))
+}
+
+/// Wait until the app has drawn a frame since this call, or has nothing left
+/// to draw. Gives up after [`FRAME_WAIT_MAX`], since an app in the background
+/// draws no frames, and leaves the rest to the reads in [`settle`].
+async fn wait_for_frame(client: &VmServiceClient) -> Result<()> {
+    let Some(before) = frame_state(client).await? else {
+        return Ok(());
+    };
+    if !before.scheduled {
+        return Ok(());
+    }
+    let started = Instant::now();
+    while started.elapsed() < FRAME_WAIT_MAX {
+        tokio::time::sleep(FRAME_POLL).await;
+        match frame_state(client).await? {
+            Some(now) if !frame_done(before, now) => {}
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 /// Scroll page by page until `finder` matches a built widget: forward from
@@ -491,6 +548,60 @@ async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_state_parses_the_stamp_and_whether_a_frame_is_pending() {
+        assert_eq!(
+            parse_frame_state("123456 true"),
+            Some(FrameState {
+                stamp: 123456,
+                scheduled: true
+            })
+        );
+        assert_eq!(
+            parse_frame_state("'0 false'"),
+            Some(FrameState {
+                stamp: 0,
+                scheduled: false
+            })
+        );
+        assert_eq!(parse_frame_state("BUSY"), None);
+        assert_eq!(parse_frame_state("12 maybe"), None);
+        assert_eq!(parse_frame_state(""), None);
+    }
+
+    #[test]
+    fn a_frame_is_done_once_a_new_one_is_drawn_or_none_is_pending() {
+        let pending = FrameState {
+            stamp: 10,
+            scheduled: true,
+        };
+        // Same frame, another still pending: keep waiting.
+        assert!(!frame_done(pending, pending));
+        // A new frame started (and, between frames, finished).
+        assert!(frame_done(
+            pending,
+            FrameState {
+                stamp: 26,
+                scheduled: true
+            }
+        ));
+        // Nothing left to draw.
+        assert!(frame_done(
+            pending,
+            FrameState {
+                stamp: 10,
+                scheduled: false
+            }
+        ));
+    }
+
+    #[test]
+    fn frame_state_expression_reads_the_scheduler() {
+        let e = dart::frame_state_expression();
+        assert!(e.contains("currentSystemFrameTimeStamp.inMicroseconds"));
+        assert!(e.contains("hasScheduledFrame"));
+    }
+
     #[test]
     fn one_line_joins_and_trims() {
         assert_eq!(

@@ -325,6 +325,16 @@ pub fn scroll_by_expression(start: Option<&Finder>, dx: f64, dy: f64, pages: boo
     )
 }
 
+/// The frame clock, as `stamp scheduled`: the start time of the latest frame
+/// in microseconds, and whether another frame is pending. Expressions run
+/// between frames, never during one, so a changed stamp means a whole new
+/// frame has been built, laid out and painted.
+pub fn frame_state_expression() -> String {
+    "'${SchedulerBinding.instance.currentSystemFrameTimeStamp.inMicroseconds} \
+     ${SchedulerBinding.instance.hasScheduledFrame}'"
+        .to_string()
+}
+
 /// Pop the current route, like the system back button.
 pub fn back_expression() -> String {
     format!("(() {{\n{PRELUDE}\n  Timer.run(binding.handlePopRoute);\n  return 'DONE';\n}})()")
