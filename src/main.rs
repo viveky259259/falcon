@@ -2415,8 +2415,8 @@ fn handle_check_perf(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn handle_api(host: String, port: u16, allow_remote: bool) -> Result<()> {
-    falcon::api::server::start_api_server(&host, port, allow_remote)?;
+fn handle_api(host: String, port: u16, allow_remote: bool, root: PathBuf) -> Result<()> {
+    falcon::api::server::start_api_server(&host, port, allow_remote, &root)?;
     Ok(())
 }
 
@@ -3142,8 +3142,9 @@ fn run_incremental(
     git_ref: &str,
     config: &FalconConfig,
 ) -> Result<falcon::reporters::AnalysisReport> {
+    let git_ref = falcon::git_ref::validate(git_ref)?;
     let output = std::process::Command::new("git")
-        .args(["diff", "--name-only", git_ref])
+        .args(["diff", "--name-only", "--end-of-options", git_ref])
         .current_dir(path)
         .output()?;
 

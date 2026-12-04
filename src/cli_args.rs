@@ -1441,6 +1441,10 @@ pub enum Commands {
         /// plain HTTP, so put a TLS proxy in front of it.
         #[arg(long)]
         allow_remote: bool,
+
+        /// Directory that requests may analyze; paths outside it are refused
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
     },
 
     /// Detect convention drift in new or changed code

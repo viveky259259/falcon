@@ -127,26 +127,7 @@ impl WebhookPayload {
 /// Send a webhook notification.
 pub fn send_webhook(url: &str, payload: &WebhookPayload) -> anyhow::Result<()> {
     let json = payload.to_json()?;
-
-    let output = std::process::Command::new("curl")
-        .args([
-            "-s",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json,
-            url,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Webhook failed: {}", stderr);
-    }
-
-    Ok(())
+    crate::ci::webhook_post::post_json(url, &json)
 }
 
 /// Save Prometheus metrics to a file for scraping.

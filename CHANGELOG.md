@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- Git revisions from `--since`, `review --diff`/`--base-ref`, `compare-branches`, the GitHub Action and the MCP `lint_diff` tool are validated (no leading `-`, whitespace or control characters) and passed after `--end-of-options`, so a value like `--output=/path` can no longer be read by git as an option.
+- Webhooks are signed when `FALCON_WEBHOOK_SECRET` is set (`X-Falcon-Signature-256: sha256=<HMAC-SHA256 of the body>`). The body goes to curl on stdin instead of its command line, only `http`/`https` URLs are accepted, and HTTP error responses now count as failures instead of success. `falcon run --webhook` and the dashboard export share the same sender.
+- `falcon compare-branches` analyzes each branch in a temporary `git worktree` instead of stashing your changes and checking out branches in your working tree, so an interrupted run can no longer leave you on the wrong branch with a dangling stash.
+- The `falcon x dashboard serve` page encodes commit hashes, rule names and timestamps from snapshot files before embedding them in HTML and JavaScript, and builds treemap tiles with `textContent` instead of `innerHTML`.
+- The GitHub Action passes `version` and `path` to its shell steps through environment variables instead of `${{ }}` interpolation, and its tests fail if an input is interpolated into a `run:` script again.
+- `falcon x api` only analyzes directories inside `--root` (default: the directory it starts in). Paths outside it, including through `..` or symlinks, get `403`.
+
 ### Changed
 
 - Product claims now match the code. The README and docs no longer advertise paid Team ($9/seat) or Enterprise ($29/seat) tiers with SSO, SLAs or a hosted team cloud, none of which exist; everything is free and MIT-licensed, and hosted team features are described as not built yet.

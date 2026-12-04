@@ -26,6 +26,7 @@ pub mod deeplink;
 pub mod docs;
 pub mod doctor;
 pub mod flutter_run;
+pub mod git_ref;
 pub mod golden_gen;
 pub mod incremental;
 pub mod l10n_coverage;

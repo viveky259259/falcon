@@ -115,11 +115,13 @@ pub fn review_diff(
 
 /// Return existing Dart files changed relative to `base_ref...HEAD`.
 pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-only",
             "--diff-filter=ACMR",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)
@@ -145,12 +147,14 @@ pub fn renamed_dart_files(
     root: &Path,
     base_ref: &str,
 ) -> anyhow::Result<HashMap<PathBuf, PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-status",
             "--diff-filter=R",
             "-M",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)

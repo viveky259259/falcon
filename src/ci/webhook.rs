@@ -116,26 +116,7 @@ pub fn send_drift_webhook(
 
 fn send_payload(url: &str, payload: &WebhookPayload) -> anyhow::Result<()> {
     let json = serde_json::to_string(payload)?;
-
-    let output = std::process::Command::new("curl")
-        .args([
-            "-s",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json,
-            url,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Webhook to {} failed: {}", url, stderr);
-    }
-
-    Ok(())
+    super::webhook_post::post_json(url, &json)
 }
 
 fn get_timestamp() -> String {
