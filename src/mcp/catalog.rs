@@ -51,6 +51,7 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
             format!(
                 "Goal: {goal}\n\n\
                  Work in this loop with the falcon tools, and don't call the change done until you have seen it work.\n\
+                 0. preflight {{\"path\": \"{path}\"}} first (and whenever you're unsure what state the app is in, instead of a screenshot); follow its next_steps.\n\
                  1. run_app {{\"path\": \"{path}\"{device}}} once, not `flutter run` in a shell. It keeps the app running for the other tools.\n\
                  2. Edit the code. After each edit run lint_file on the files you changed and fix what it reports.\n\
                  3. reload. If it fails or reports errors, fix them and reload again.\n\
@@ -180,6 +181,7 @@ mod tests {
         .unwrap();
         let text = v["messages"][0]["content"]["text"].as_str().unwrap();
         for tool in [
+            "preflight",
             "run_app",
             "lint_file",
             "reload",

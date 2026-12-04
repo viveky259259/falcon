@@ -1555,6 +1555,27 @@ pub enum Commands {
         offline: bool,
     },
 
+    /// Quick readiness check before running or screenshotting the app:
+    /// Flutter SDK, devices, project pub get state, VM Service (with
+    /// --attach) and next steps. Takes a few seconds; no screenshot.
+    Preflight {
+        /// Path to the Flutter project (defaults to current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// VM Service URI of a running debug app to check
+        #[arg(long)]
+        attach: Option<String>,
+
+        /// Skip `flutter devices` (the slowest check)
+        #[arg(long)]
+        no_devices: bool,
+
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: DoctorFormat,
+    },
+
     /// Experimental / extended commands (see council roadmap)
     #[command(
         name = "x",

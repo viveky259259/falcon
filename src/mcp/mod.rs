@@ -3,6 +3,7 @@ pub mod cache;
 pub mod catalog;
 pub mod instructions;
 pub mod interact_tool;
+pub mod preflight_tool;
 pub mod progress;
 pub mod runtime_defs;
 pub mod runtime_inspect;
