@@ -65,7 +65,7 @@ path = "src/lib.rs"
 
 [dependencies]
 tree-sitter = "0.25"
-tree-sitter-dart = "0.1"
+tree-sitter-dart = "0.3"
 clap = { version = "4", features = ["derive"] }
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
