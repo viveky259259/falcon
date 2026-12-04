@@ -24,6 +24,17 @@ struct AppSession {
     shared: Arc<Mutex<Shared>>,
     next_request: u64,
     started_at: Instant,
+    last_reload: Option<LastReload>,
+}
+
+/// The outcome of the last `reload`, for `preflight`.
+struct LastReload {
+    ok: bool,
+    full_restart: bool,
+    at: Instant,
+    message: Option<String>,
+    /// Log cursor when the reload was sent.
+    cursor: u64,
 }
 
 static SESSION: Mutex<Option<AppSession>> = Mutex::new(None);
@@ -99,6 +110,37 @@ pub fn status() -> Value {
     }
 }
 
+/// The session as `preflight` reports it. `None` when run_app never ran.
+pub fn preflight_snapshot() -> Option<crate::runtime::preflight::SessionSnapshot> {
+    let mut guard = session();
+    let s = guard.as_mut()?;
+    let running = alive(s);
+    let errors_since = s.last_reload.as_ref().map_or(0, |r| r.cursor);
+    let (recent_errors, last_error) =
+        super::session_state::error_summary_since(&s.shared, errors_since);
+    let shared = lock(&s.shared);
+    Some(crate::runtime::preflight::SessionSnapshot {
+        running,
+        project: s.project.clone(),
+        device: s.device.clone().or_else(|| shared.device_id.clone()),
+        uptime_secs: s.started_at.elapsed().as_secs(),
+        vm_service_uri: shared.ws_uri.clone(),
+        log_cursor: shared.next_seq,
+        last_reload: s
+            .last_reload
+            .as_ref()
+            .map(|r| crate::runtime::preflight::ReloadSummary {
+                ok: r.ok,
+                mode: if r.full_restart { "restart" } else { "reload" }.into(),
+                secs_ago: r.at.elapsed().as_secs(),
+                message: r.message.clone(),
+            }),
+        recent_errors,
+        errors_since,
+        last_error: last_error.map(|e| crate::runtime::preflight::clip(&e, 160)),
+    })
+}
+
 /// Start the app, or return the session already running for this project.
 pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
     let project = PathBuf::from(&args.path);
@@ -159,6 +201,7 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         shared,
         next_request: 1,
         started_at: Instant::now(),
+        last_reload: None,
     };
 
     let timeout = Duration::from_secs(args.timeout_secs.clamp(10, 1800));
@@ -303,24 +346,37 @@ pub fn hot_reload(full_restart: bool) -> Option<Result<Value, String>> {
     let cursor = lock(&s.shared).next_seq;
     let started = Instant::now();
     let params = json!({ "appId": app_id, "fullRestart": full_restart, "pause": false, "reason": "falcon-mcp" });
-    Some(
-        request(s, "app.restart", params, Duration::from_secs(120)).map(|resp| {
-            let result = &resp["result"];
-            let success = resp.get("error").is_none() && result["code"].as_i64().unwrap_or(0) == 0;
-            let errors: Vec<String> = logs_since(&s.shared, cursor, true, 50)
-                .into_iter()
-                .map(|l| l.text)
-                .collect();
-            json!({
-                "mode": if full_restart { "restart" } else { "reload" },
-                "via": "flutter run",
-                "success": success,
-                "message": result["message"].as_str().or_else(|| resp["error"].as_str()),
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "errors_since_reload": errors,
-            })
-        }),
-    )
+    let outcome = request(s, "app.restart", params, Duration::from_secs(120)).map(|resp| {
+        let result = &resp["result"];
+        let success = resp.get("error").is_none() && result["code"].as_i64().unwrap_or(0) == 0;
+        let errors: Vec<String> = logs_since(&s.shared, cursor, true, 50)
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
+        json!({
+            "mode": if full_restart { "restart" } else { "reload" },
+            "via": "flutter run",
+            "success": success,
+            "message": result["message"].as_str().or_else(|| resp["error"].as_str()),
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "errors_since_reload": errors,
+        })
+    });
+    let (ok, message) = match &outcome {
+        Ok(v) => (
+            v["success"].as_bool().unwrap_or(false),
+            v["message"].as_str().map(str::to_string),
+        ),
+        Err(e) => (false, Some(e.clone())),
+    };
+    s.last_reload = Some(LastReload {
+        ok,
+        full_restart,
+        at: Instant::now(),
+        message: message.filter(|m| !m.trim().is_empty()),
+        cursor,
+    });
+    Some(outcome)
 }
 
 /// App output since `since` (a cursor from a previous call). `None` when no

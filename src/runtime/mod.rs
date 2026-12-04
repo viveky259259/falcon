@@ -10,6 +10,7 @@ pub mod interact;
 pub mod journey;
 pub mod live;
 pub mod png_crop;
+pub mod preflight;
 pub mod qr_check;
 pub mod report;
 pub mod screenshot;

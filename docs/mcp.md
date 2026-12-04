@@ -4,12 +4,12 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 20 tools**: nine that analyze code and eleven that
+The surface is **locked at 21 tools**: nine that analyze code and twelve that
 run, watch and drive the app. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
-## The 20 canonical tools
+## The 21 canonical tools
 
 ### Code
 
@@ -29,6 +29,7 @@ one release as aliases. They go to the same handler but do **not** appear in
 
 | Name          | What it does                                                                                       | Required args      |
 |---------------|----------------------------------------------------------------------------------------------------|--------------------|
+| `preflight`   | In a few seconds, no screenshot: SDK, devices, pub get, run_app session, VM Service, route, recent errors, `next_steps`. | none |
 | `run_app`     | Start the app with `flutter run` and keep it running for the tools below.                          | none               |
 | `stop_app`    | Stop that app.                                                                                     | none               |
 | `reload`      | Hot reload (or `full_restart`) after an edit; reports compile errors.                              | none               |

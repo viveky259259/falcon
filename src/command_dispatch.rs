@@ -153,7 +153,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Partners
         | Commands::Drift { .. } => CommandGroup::Enterprise,
 
-        Commands::Doctor { .. } => CommandGroup::Environment,
+        Commands::Doctor { .. } | Commands::Preflight { .. } => CommandGroup::Environment,
 
         Commands::X { .. } => CommandGroup::Experimental,
     }
