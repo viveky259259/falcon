@@ -163,7 +163,24 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo> {
     parse_release(&json)
 }
 
+/// A release tag is a version like `0.7.0` or `v0.7.0-beta.1`. Anything
+/// else would be spliced into the GitHub API URL and fail with a confusing
+/// curl error, so reject it up front.
+fn is_plausible_version(version: &str) -> bool {
+    let core = version.strip_prefix('v').unwrap_or(version);
+    core.starts_with(|c: char| c.is_ascii_digit())
+        && core
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
 pub fn fetch_release_by_tag(version: &str) -> Result<ReleaseInfo> {
+    if !is_plausible_version(version) {
+        bail!(
+            "'{}' is not a version — expected something like 0.7.0 (see `falcon x update --list`)",
+            version
+        );
+    }
     let tag = if version.starts_with('v') {
         version.to_string()
     } else {
@@ -675,8 +692,8 @@ fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::{
         archive_read_flag, asset_name_for, expected_checksum, extract_binary_from_archive,
-        install_verified, platform_archive_label, platform_asset_name, swap_binary, verify_archive,
-        version_cmp, AssetInfo, ReleaseInfo,
+        fetch_release_by_tag, install_verified, is_plausible_version, platform_archive_label,
+        platform_asset_name, swap_binary, verify_archive, version_cmp, AssetInfo, ReleaseInfo,
     };
     use std::fs;
     use std::path::Path;
@@ -813,6 +830,18 @@ mod tests {
         assert_eq!(version_cmp("v1.2.3", "1.2.2"), std::cmp::Ordering::Greater);
         assert_eq!(version_cmp("1.2.3", "v1.2.3"), std::cmp::Ordering::Equal);
         assert_eq!(version_cmp("1.2.3", "1.3.0"), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn malformed_versions_are_rejected_before_any_request() {
+        for ok in ["0.7.0", "v0.7.0", "1.0.0-beta.1", "1.0.0+build"] {
+            assert!(is_plausible_version(ok), "{ok} should be accepted");
+        }
+        for bad in ["not a version", "", "v", "latest", "0.7.0/../x", "1.0 0"] {
+            assert!(!is_plausible_version(bad), "{bad:?} should be rejected");
+        }
+        let err = fetch_release_by_tag("not a version").unwrap_err();
+        assert!(err.to_string().contains("is not a version"), "{err}");
     }
 
     const ARCHIVE: &str = "falcon-1.2.3-linux-x64.tar.gz";

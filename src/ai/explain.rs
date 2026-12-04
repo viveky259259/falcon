@@ -290,7 +290,7 @@ fn build_explanation_db() -> HashMap<String, RuleExplanation> {
 
     db.insert("avoid-ref-read-inside-build".to_string(), RuleExplanation {
         name: "avoid-ref-read-inside-build".to_string(),
-        category: "Provider/Riverpod".to_string(),
+        category: "Riverpod".to_string(),
         severity: "warning".to_string(),
         summary: "Use `ref.watch` instead of `ref.read` inside build methods.".to_string(),
         why: "`ref.read` only gets the value once and doesn't subscribe to changes. Inside build, this means the widget won't rebuild when the provider's state changes, leading to stale UI. Use `ref.watch` to automatically rebuild.".to_string(),
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn explain_rule_riverpod_ref_read() {
         let exp = explain_rule("avoid-ref-read-inside-build").expect("rule should exist");
-        assert_eq!(exp.category, "Provider/Riverpod");
+        assert_eq!(exp.category, "Riverpod");
         assert!(!exp.references.is_empty());
     }
 

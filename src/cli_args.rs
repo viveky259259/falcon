@@ -629,7 +629,7 @@ pub enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Directory to write generated test files into
+        /// Directory to write generated test files into (relative paths resolve against <PATH>)
         #[arg(short, long, default_value = "test/golden_generated")]
         output_dir: PathBuf,
 
@@ -704,7 +704,7 @@ pub enum Commands {
     /// Validate falcon.yaml configuration
     #[command(display_order = 7)]
     Validate {
-        /// Path containing falcon.yaml
+        /// Path containing falcon.yaml, or the config file itself
         #[arg(default_value = ".")]
         path: PathBuf,
     },
@@ -1080,7 +1080,7 @@ pub enum Commands {
         version: Option<String>,
 
         /// List all available versions
-        #[arg(long)]
+        #[arg(long, conflicts_with = "version")]
         list: bool,
     },
 
@@ -1123,7 +1123,8 @@ pub enum Commands {
         last: usize,
     },
 
-    /// Manage issue suppressions and false-positive tracking
+    /// Track issue suppressions and false positives (history for self-tune;
+    /// does not hide findings, use `// ignore: <rule>` or a baseline for that)
     #[command(display_order = 7)]
     Suppress {
         #[command(subcommand)]
@@ -1680,7 +1681,7 @@ pub enum XAction {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Directory to write generated test files into
+        /// Directory to write generated test files into (relative paths resolve against <PATH>)
         #[arg(short, long, default_value = "test/golden_generated")]
         output_dir: PathBuf,
 
@@ -1774,9 +1775,9 @@ pub enum SuppressAction {
         #[arg(long)]
         file: String,
 
-        /// Line number (optional)
-        #[arg(long)]
-        line: Option<usize>,
+        /// Line number, 1-based (optional)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        line: Option<u64>,
 
         /// Reason for suppression
         #[arg(long)]
