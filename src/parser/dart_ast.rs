@@ -86,26 +86,32 @@ pub fn is_control_flow(node: Node) -> bool {
     )
 }
 
+/// Name of a declaration (class, function, method, getter, ...).
+///
+/// Prefers the grammar's `name` field: the return type comes first in a
+/// signature, so a positional scan would report `Future` for
+/// `Future<void> main()`.
 pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    if let Some(name) = node.child_by_field_name("name") {
+        return Some(&source[name.byte_range()]);
+    }
     let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "identifier" || child.kind() == "type_identifier" {
-            return Some(&source[child.byte_range()]);
-        }
+    let children: Vec<Node<'a>> = node.children(&mut cursor).collect();
+    // A method_signature wraps a function/getter/setter signature that holds the name.
+    if let Some(inner) = children.iter().find_map(|child| {
+        matches!(
+            child.kind(),
+            "function_signature" | "getter_signature" | "setter_signature"
+        )
+        .then(|| child.child_by_field_name("name"))
+        .flatten()
+    }) {
+        return Some(&source[inner.byte_range()]);
     }
-    // For method_signature, the name lives inside a nested function_signature
-    let mut cursor2 = node.walk();
-    for child in node.children(&mut cursor2) {
-        if child.kind() == "function_signature" {
-            let mut inner = child.walk();
-            for inner_child in child.children(&mut inner) {
-                if inner_child.kind() == "identifier" {
-                    return Some(&source[inner_child.byte_range()]);
-                }
-            }
-        }
-    }
-    None
+    children
+        .iter()
+        .find(|child| child.kind() == "identifier" || child.kind() == "type_identifier")
+        .map(|child| &source[child.byte_range()])
 }
 
 pub fn get_function_parameters(node: Node) -> Vec<Node> {
@@ -280,6 +286,33 @@ mod tests {
         for b in blocks {
             assert!(get_declaration_name(b, src).is_none());
         }
+    }
+
+    #[test]
+    fn get_declaration_name_skips_return_types() {
+        let src = "Future<void> main() async {}\n\
+                   int add(int a) => a;\n\
+                   class W {\n\
+                     Widget build(BuildContext c) { return c; }\n\
+                     List<int> get items => [];\n\
+                     static Stream<T> s<T>() => x;\n\
+                     void plain() {}\n\
+                   }";
+        let tree = parse(src);
+        let root = tree.root_node();
+        let names = |kind: &str| -> Vec<&str> {
+            find_descendants_by_kind(root, kind)
+                .into_iter()
+                .filter_map(|n| get_declaration_name(n, src))
+                .collect()
+        };
+
+        assert_eq!(
+            names("function_signature"),
+            ["main", "add", "build", "s", "plain"]
+        );
+        assert_eq!(names("method_signature"), ["build", "items", "s", "plain"]);
+        assert_eq!(names("getter_signature"), ["items"]);
     }
 
     #[test]
