@@ -102,10 +102,19 @@ fn detect_pub_workspace(root: &Path) -> Option<Vec<WorkspacePackage>> {
     let root_config = FalconConfig::load(root).unwrap_or_default();
     let mut packages = Vec::new();
 
+    // The root package walks the whole tree, so leave the member packages to
+    // their own entries instead of analyzing (and counting) their files twice.
+    let mut root_package_config = root_config.clone();
+    for dir in workspace_dirs.iter().filter_map(|d| d.as_str()) {
+        let member = dir.trim_start_matches("./").trim_end_matches('/');
+        if !member.is_empty() && root.join(member).join("pubspec.yaml").exists() {
+            root_package_config.exclude.push(format!("{member}/**"));
+        }
+    }
     packages.push(WorkspacePackage {
         name: extract_package_name(root),
         path: root.to_path_buf(),
-        config: root_config.clone(),
+        config: root_package_config,
     });
 
     for dir in workspace_dirs {
@@ -158,6 +167,9 @@ fn extract_package_name(pkg_dir: &Path) -> String {
 
 /// Run analysis across all workspace packages and print aggregate results.
 pub fn analyze_workspace(root: &Path) -> Result<WorkspaceReport> {
+    if !root.is_dir() {
+        anyhow::bail!("workspace root {} is not a directory", root.display());
+    }
     let (ws_type, packages) = detect_workspace(root);
 
     let type_label = match ws_type {
@@ -180,6 +192,7 @@ pub fn analyze_workspace(root: &Path) -> Result<WorkspaceReport> {
         total_files: 0,
         total_errors: 0,
         total_warnings: 0,
+        failed_packages: 0,
     };
 
     for pkg in &packages {
@@ -231,6 +244,7 @@ pub fn analyze_workspace(root: &Path) -> Result<WorkspaceReport> {
             }
             Err(e) => {
                 println!("    {} {}", "└ error:".red(), e);
+                report.failed_packages += 1;
             }
         }
     }
@@ -256,6 +270,8 @@ pub struct WorkspaceReport {
     pub total_files: usize,
     pub total_errors: usize,
     pub total_warnings: usize,
+    /// Packages whose analysis failed outright.
+    pub failed_packages: usize,
 }
 
 #[derive(Debug)]
@@ -629,5 +645,37 @@ mod tests {
 
         let (_, pkgs) = detect_workspace(tmp.path());
         assert!(pkgs[0].path.is_absolute());
+    }
+
+    #[test]
+    fn analyze_workspace_counts_member_files_once() {
+        let tmp = TempDir::new().unwrap();
+        make_pubspec_with_workspace(tmp.path(), "root", &["packages/a", "./packages/b/"]);
+        for (dir, name) in [("packages/a", "pkg_a"), ("packages/b", "pkg_b")] {
+            let pkg = tmp.path().join(dir);
+            fs::create_dir_all(pkg.join("lib")).unwrap();
+            make_pubspec(&pkg, name);
+            write_file(&pkg.join("lib"), "x.dart", "int f() => 1;\n");
+        }
+        fs::create_dir_all(tmp.path().join("tool")).unwrap();
+        write_file(&tmp.path().join("tool"), "t.dart", "int g() => 2;\n");
+
+        let report = analyze_workspace(tmp.path()).unwrap();
+        assert_eq!(report.packages.len(), 3);
+        assert_eq!(
+            report.packages[0].files, 1,
+            "root analyzes only its own files"
+        );
+        assert_eq!(report.total_files, 3);
+        assert_eq!(report.failed_packages, 0);
+    }
+
+    #[test]
+    fn analyze_workspace_rejects_missing_or_file_root() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("missing");
+        assert!(analyze_workspace(&missing).is_err());
+        make_pubspec(tmp.path(), "solo");
+        assert!(analyze_workspace(&tmp.path().join("pubspec.yaml")).is_err());
     }
 }

@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 
 /// Polls for file changes and re-runs analysis on modified files.
 pub fn watch(root: &Path, config: FalconConfig) -> anyhow::Result<()> {
+    ensure_watchable(root)?;
     // LCOV_EXCL_START — infinite poll loop with no exit; behavior verified manually via `falcon watch` integration
     println!(
         "\n{} Watching {} for changes... (press Ctrl+C to stop)\n",
@@ -68,6 +69,14 @@ pub fn watch(root: &Path, config: FalconConfig) -> anyhow::Result<()> {
     // LCOV_EXCL_STOP
 }
 
+/// Refuse a path that does not exist, which would otherwise be polled forever
+/// without ever reporting anything.
+fn ensure_watchable(root: &Path) -> anyhow::Result<()> {
+    std::fs::metadata(root)
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("cannot watch {}: {}", root.display(), e))
+}
+
 fn snapshot_times(root: &Path) -> HashMap<PathBuf, SystemTime> {
     let mut times = HashMap::new();
 
@@ -91,6 +100,13 @@ fn snapshot_times(root: &Path) -> HashMap<PathBuf, SystemTime> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn watch_rejects_missing_path() {
+        let tmp = TempDir::new().unwrap();
+        let err = watch(&tmp.path().join("missing"), FalconConfig::default()).unwrap_err();
+        assert!(err.to_string().contains("cannot watch"), "{err}");
+    }
 
     #[test]
     fn snapshot_times_empty_dir_returns_empty_map() {

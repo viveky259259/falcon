@@ -1977,7 +1977,7 @@ pub enum BaselineAction {
 pub enum AgentsAction {
     /// Write AGENTS.md at the given path (and per-feature files inside Flutter apps)
     Init {
-        /// Project root (Flutter app or generic repo)
+        /// Project root (a Flutter/Dart app, or the falcon repo itself)
         #[arg(default_value = ".")]
         path: PathBuf,
 
