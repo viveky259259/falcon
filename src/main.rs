@@ -580,11 +580,63 @@ fn handle_screenshot(
     out: PathBuf,
     device: Option<String>,
     window: bool,
+    source: falcon::runtime::combined_capture::CaptureSource,
     json: bool,
 ) -> Result<()> {
+    use falcon::runtime::combined_capture::{self as combined, CaptureSource};
     if window {
         falcon::runtime::screenshot::capture_current_app(&path, &out)?;
         println!("Saved window screenshot: {}", out.display());
+        return Ok(());
+    }
+    if source != CaptureSource::Flutter {
+        let (runner, tools) = (
+            falcon::runtime::native::SystemRunner,
+            falcon::runtime::native::Tools::detect(),
+        );
+        let report = if source == CaptureSource::Native {
+            combined::capture_native(device.as_deref(), &path, &out, &runner, &tools)
+        } else {
+            let flutter =
+                |file: &std::path::Path| -> std::result::Result<combined::FlutterShot, String> {
+                    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+                    rt.block_on(async {
+                        let (vm_uri, client) =
+                            falcon::runtime::tools::connect_client(&path, attach.as_deref())
+                                .await?;
+                        falcon::runtime::tools::collect_screenshot(
+                            &client,
+                            &vm_uri,
+                            file,
+                            &path,
+                            device.as_deref(),
+                        )
+                        .await
+                    })
+                    .map(combined::FlutterShot::from)
+                    .map_err(|e| format!("{e:#}"))
+                };
+            combined::capture_auto(device.as_deref(), &path, &out, flutter, &runner, &tools)
+        }
+        .map_err(anyhow::Error::msg)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!(
+                "Saved {} screenshot ({}): {}",
+                report.returned, report.method, report.output_path
+            );
+            if let Some(overlay) = report.native_overlay {
+                println!(
+                    "Native overlay: {} ({:.0}% of the screen differs)",
+                    if overlay.detected { "detected" } else { "none" },
+                    overlay.covered_fraction * 100.0
+                );
+            }
+            if let Some(note) = &report.note {
+                println!("{note}");
+            }
+        }
         return Ok(());
     }
 

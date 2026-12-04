@@ -37,7 +37,7 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
     vec![
         def(
             "run_app",
-            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output). Calling it again for the same project returns the running app.",
+            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output). Calling it again for the same project returns the running app. `permissions` pre-grants camera, photos, location, microphone, notifications or contacts on an Android device or iOS simulator so system prompts don't block the run; the result reports each grant, and a failed grant never fails run_app.",
             json!({
                 "$schema": JSON_SCHEMA_DRAFT_07,
                 "type": "object",
@@ -48,7 +48,13 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
                     "target": { "type": "string", "description": "Entry point, e.g. lib/main_dev.dart" },
                     "flavor": { "type": "string", "description": "Build flavor, passed as --flavor" },
                     "extra_args": { "type": "array", "items": { "type": "string" }, "description": "More `flutter run` arguments, e.g. [\"--dart-define=ENV=dev\"]" },
-                    "timeout_secs": { "type": "integer", "default": 300, "description": "How long to wait for the build and launch" }
+                    "timeout_secs": { "type": "integer", "default": 300, "description": "How long to wait for the build and launch" },
+                    "permissions": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": crate::runtime::native::permissions::PERMISSIONS },
+                        "uniqueItems": true,
+                        "description": "Permissions to grant before launch: adb `pm grant` on Android (after install), `simctl privacy grant` on the iOS simulator. Set `device` so iOS grants can happen before launch."
+                    }
                 }
             }),
         ),
@@ -70,11 +76,13 @@ fn observe_definitions() -> Vec<ToolDefinition> {
     vec![
         def(
             "widget_tree",
-            "Read the running app's screen as text. mode=visible (default) lists on-screen text, buttons, fields and controls with their positions, ready to use with interact. mode=inspector returns the Flutter inspector's widget tree summary.",
+            "Read the running app's screen as text. mode=visible (default) lists on-screen text, buttons, fields and controls with their positions, ready to use with interact. mode=inspector returns the Flutter inspector's widget tree summary. native=true adds a `native` section on Android listing what the OS draws (permission dialogs, sheets) from uiautomator; it cannot be tapped with interact.",
             runtime_schema(
                 json!({
                     "mode": { "type": "string", "enum": ["visible", "inspector"], "default": "visible", "description": "visible: on-screen elements with positions; inspector: widget tree summary" },
-                    "limit": { "type": "integer", "default": 150, "description": "Most elements to list in visible mode" }
+                    "limit": { "type": "integer", "default": 150, "description": "Most elements to list in visible mode" },
+                    "native": { "type": "boolean", "default": false, "description": "Android only: also list native UI (system dialogs, sheets) from `uiautomator dump`, with bounds in device pixels" },
+                    "device": { "type": "string", "description": "Device id for native=true. Defaults to the run_app device." }
                 }),
                 &[],
             ),

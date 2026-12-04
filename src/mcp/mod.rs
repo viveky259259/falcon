@@ -1,3 +1,4 @@
+pub mod app_permissions;
 pub mod app_session;
 pub mod cache;
 pub mod catalog;

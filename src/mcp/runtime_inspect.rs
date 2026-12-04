@@ -53,6 +53,10 @@ struct WidgetTreeArgs {
     mode: String,
     #[serde(default = "default_limit")]
     limit: usize,
+    #[serde(default)]
+    native: bool,
+    #[serde(default)]
+    device: Option<String>,
 }
 
 fn default_mode() -> String {
@@ -244,7 +248,7 @@ fn execute_widget_tree(args: &Value) -> Result<Value, String> {
     let a: WidgetTreeArgs = parse("widget_tree", args)?;
     let (uri, _) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
     let limit = a.limit.clamp(1, crate::runtime::interact::ELEMENT_LIMIT);
-    match a.mode.as_str() {
+    let mut result = match a.mode.as_str() {
         "visible" => run_async("Reading the screen", 30, async {
             let client = connect(&uri).await?;
             crate::runtime::interact::describe(&client, limit).await
@@ -256,7 +260,17 @@ fn execute_widget_tree(args: &Value) -> Result<Value, String> {
             )?)
         }),
         other => Err(format!("Unknown mode '{other}': use visible or inspector")),
+    }?;
+    if a.native {
+        let device = a.device.clone().or_else(app_session::current_device);
+        result["native"] = crate::runtime::native::ui_dump::section(
+            device.as_deref(),
+            limit,
+            &crate::runtime::native::SystemRunner,
+            &crate::runtime::native::Tools::detect(),
+        );
     }
+    Ok(result)
 }
 
 fn execute_logs(args: &Value) -> Result<Value, String> {

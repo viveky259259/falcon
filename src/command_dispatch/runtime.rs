@@ -93,8 +93,9 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             out,
             device,
             window,
+            source,
             json,
-        } => handle_screenshot(path, attach, out, device, window, json)?,
+        } => handle_screenshot(path, attach, out, device, window, source, json)?,
         Commands::Journey {
             path,
             attach,

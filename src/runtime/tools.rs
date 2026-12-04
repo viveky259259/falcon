@@ -236,8 +236,9 @@ pub struct ScreenshotToolReport {
     pub byte_count: usize,
     /// Which capture path produced the image: `rasterizer` (VM Service
     /// `_flutter.screenshot`), `inspector` (`ext.flutter.inspector.screenshot`,
-    /// used when the engine refuses, e.g. under Impeller) or `device` (the
-    /// `flutter screenshot` CLI capturing the OS framebuffer).
+    /// used when the engine refuses, e.g. under Impeller, and first on
+    /// Android) or `device` (the OS framebuffer, through adb on a known
+    /// Android device or else the `flutter screenshot` CLI).
     pub method: String,
 }
 
@@ -294,55 +295,85 @@ pub async fn collect_screenshot(
 
 /// Capture a single PNG to `output_path` using the cross-platform strategy and
 /// return which method succeeded (`"rasterizer"`, `"inspector"` or `"device"`). Shared by the
-/// one-shot `screenshot` command and the `journey` recorder.
+/// one-shot `screenshot` command and the `journey` recorder. The order comes
+/// from [`super::capture_order::capture_order`]: Android never uses the engine
+/// rasterizer, which crashes apps under Impeller on OpenGLES.
 pub async fn capture_screenshot_file(
     client: &VmServiceClient,
     output_path: &Path,
     project_path: &Path,
     device: Option<&str>,
 ) -> Result<String> {
+    use super::capture_order::{capture_order, CapturePath};
     ensure_parent_dir(output_path);
-
-    // 1. Rasterizer RPC (mobile + desktop).
-    match client.capture_screenshot().await {
-        Ok(base64_png) => {
-            let bytes = decode_screenshot(&base64_png)?;
-            std::fs::write(output_path, &bytes).map_err(|e| {
-                anyhow::anyhow!(
-                    "Failed to write screenshot to {}: {e}",
-                    output_path.display()
-                )
-            })?;
-            Ok("rasterizer".to_string())
-        }
-        Err(rpc_err) => {
-            // 2. Framework capture: `ext.flutter.inspector.screenshot` renders
-            //    the root widget and, unlike `_flutter.screenshot`, works under
-            //    Impeller (where the engine refuses compressed screenshots).
-            let inspector_err = match client.capture_inspector_screenshot().await {
+    let operating_system = client
+        .call("getVM", serde_json::json!({}))
+        .await
+        .ok()
+        .and_then(|vm| vm["operatingSystem"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let write = |bytes: &[u8]| {
+        std::fs::write(output_path, bytes).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to write screenshot to {}: {e}",
+                output_path.display()
+            )
+        })
+    };
+    let mut failures: Vec<String> = Vec::new();
+    for path in capture_order(&operating_system) {
+        match path {
+            CapturePath::Rasterizer => match client.capture_screenshot().await {
+                Ok(base64_png) => {
+                    write(&decode_screenshot(&base64_png)?)?;
+                    return Ok("rasterizer".to_string());
+                }
+                Err(e) => failures.push(format!("rasterizer (VM Service): {e}")),
+            },
+            // `ext.flutter.inspector.screenshot` renders the root widget and,
+            // unlike `_flutter.screenshot`, works under Impeller.
+            CapturePath::Inspector => match client.capture_inspector_screenshot().await {
                 Ok((base64_png, scale)) => {
                     let bytes = decode_screenshot(&base64_png)?;
-                    let bytes = crop_to_screen(client, bytes, scale).await;
-                    std::fs::write(output_path, &bytes).map_err(|e| {
-                        anyhow::anyhow!(
-                            "Failed to write screenshot to {}: {e}",
-                            output_path.display()
-                        )
-                    })?;
+                    write(&crop_to_screen(client, bytes, scale).await)?;
                     return Ok("inspector".to_string());
                 }
-                Err(e) => e,
-            };
-            // 3. Device-native capture via the Flutter CLI.
-            capture_via_flutter_cli(output_path, project_path, device).map_err(|cli_err| {
-                anyhow::anyhow!(
-                    "Screenshot capture failed on all paths.\n  - rasterizer (VM Service): {rpc_err}\n  - inspector (ext.flutter.inspector.screenshot): {inspector_err:#}\n  - device (flutter screenshot): {cli_err}\n\
-                     Note: Flutter web targets cannot be captured this way — run on a mobile or desktop device."
-                )
-            })?;
-            Ok("device".to_string())
+                Err(e) => failures.push(format!(
+                    "inspector (ext.flutter.inspector.screenshot): {e:#}"
+                )),
+            },
+            CapturePath::Device => {
+                match capture_device(output_path, project_path, device, &operating_system) {
+                    Ok(()) => return Ok("device".to_string()),
+                    Err(e) => failures.push(format!("device: {e:#}")),
+                }
+            }
         }
     }
+    anyhow::bail!(
+        "Screenshot capture failed on all paths.\n  - {}\n\
+         Note: Flutter web targets cannot be captured this way — run on a mobile or desktop device.",
+        failures.join("\n  - ")
+    )
+}
+
+/// The OS screenshot: `adb exec-out screencap -p` for a known Android
+/// device, else `flutter screenshot`.
+fn capture_device(
+    output_path: &Path,
+    project_path: &Path,
+    device: Option<&str>,
+    operating_system: &str,
+) -> Result<()> {
+    if let (Some(device), "android") = (device, operating_system) {
+        use super::native::{android, detect_target, SystemRunner, Tools};
+        let (runner, tools) = (SystemRunner, Tools::detect());
+        if let Some(serial) = detect_target(device, &runner, &tools).android_serial() {
+            return android::screencap(serial, output_path, &runner, &tools)
+                .map_err(anyhow::Error::msg);
+        }
+    }
+    capture_via_flutter_cli(output_path, project_path, device)
 }
 
 /// Cut an inspector screenshot down to the screen. The inspector paints
