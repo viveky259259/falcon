@@ -191,7 +191,12 @@ pub fn generate_ai_setup(path: &Path) -> anyhow::Result<()> {
         String::new()
     };
 
-    if content.contains("ai:") {
+    // Only a top-level `ai:` key counts; `email:` or a comment mentioning
+    // `ai:` must not block setup.
+    if content
+        .lines()
+        .any(|l| l.starts_with("ai:") || l.starts_with("\"ai\":"))
+    {
         anyhow::bail!("AI configuration already exists in falcon.yaml. Edit it directly.");
     }
 
@@ -225,7 +230,8 @@ ai:
 "#;
 
     content.push_str(ai_block);
-    std::fs::write(&config_path, content)?;
+    std::fs::write(&config_path, content)
+        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", config_path.display(), e))?;
 
     Ok(())
 }
@@ -269,5 +275,25 @@ mod embedded_tests {
             ..Default::default()
         };
         assert!(cfg.is_available());
+    }
+
+    #[test]
+    fn ai_setup_is_only_blocked_by_a_top_level_ai_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("falcon.yaml");
+        std::fs::write(
+            &config,
+            "# TODO ai: decide on a provider\nexclude:\n  - \"lib/thai:generated.dart\"\n",
+        )
+        .unwrap();
+
+        generate_ai_setup(tmp.path()).unwrap();
+        assert!(std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("\nai:\n"));
+        assert!(
+            generate_ai_setup(tmp.path()).is_err(),
+            "second run must refuse"
+        );
     }
 }

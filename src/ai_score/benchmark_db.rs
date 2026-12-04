@@ -43,18 +43,22 @@ pub fn load_benchmark_db(root: &Path) -> anyhow::Result<BenchmarkDatabase> {
     if !path.exists() {
         return Ok(BenchmarkDatabase::default());
     }
-    let content = std::fs::read_to_string(&path)?;
-    let db: BenchmarkDatabase = serde_json::from_str(&content)?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", path.display(), e))?;
+    let db: BenchmarkDatabase = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid JSON in {}: {}", path.display(), e))?;
     Ok(db)
 }
 
 /// Save the benchmark database.
 pub fn save_benchmark_db(root: &Path, db: &BenchmarkDatabase) -> anyhow::Result<()> {
     let data_dir = root.join(".falcon-data");
-    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| anyhow::anyhow!("Failed to create {}: {}", data_dir.display(), e))?;
     let path = root.join(BENCHMARK_DB_FILE);
     let json = serde_json::to_string_pretty(db)?;
-    std::fs::write(&path, json)?;
+    std::fs::write(&path, json)
+        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", path.display(), e))?;
     Ok(())
 }
 
