@@ -234,6 +234,7 @@ fn print_x_help() {
         "showcase",
         "community",
         "mcp",
+        "session",
         "api",
         "init",
         "agents",

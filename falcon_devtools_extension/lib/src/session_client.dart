@@ -1,0 +1,150 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+/// Falcon's session server listens on the first free port from 9187
+/// (see `src/session_log/server.rs`).
+const int defaultPort = 9187;
+const int portSpan = 10;
+const String serverId = 'falcon-session';
+
+/// One recorded falcon-mcp session, as listed by `GET /api/sessions`.
+class SessionSummary {
+  SessionSummary({
+    required this.server,
+    required this.id,
+    required this.project,
+    required this.startedMs,
+    required this.endedMs,
+    required this.calls,
+    required this.failed,
+    required this.clientName,
+  });
+
+  factory SessionSummary.fromJson(Uri server, Map<String, Object?> json) {
+    final client = json['client'];
+    return SessionSummary(
+      server: server,
+      id: json['id'] as String? ?? '',
+      project: json['project'] as String? ?? '',
+      startedMs: (json['started_unix_ms'] as num?)?.toInt() ?? 0,
+      endedMs: (json['ended_unix_ms'] as num?)?.toInt(),
+      calls: (json['calls'] as num?)?.toInt() ?? 0,
+      failed: (json['failed'] as num?)?.toInt() ?? 0,
+      clientName: client is Map ? client['name'] as String? : null,
+    );
+  }
+
+  final Uri server;
+  final String id;
+  final String project;
+  final int startedMs;
+  final int? endedMs;
+  final int calls;
+  final int failed;
+  final String? clientName;
+
+  /// Still recording: the falcon-mcp process has not exited.
+  bool get live => endedMs == null;
+
+  String get projectName {
+    final parts = project.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty);
+    return parts.isEmpty ? project : parts.last;
+  }
+
+  DateTime get started => DateTime.fromMillisecondsSinceEpoch(startedMs);
+
+  /// Stable across refreshes, unique across servers.
+  String get key => '$server|$id';
+
+  Uri pageUri({required bool dark}) => server.replace(
+    path: '/sessions/$id/',
+    queryParameters: {'theme': dark ? 'dark' : 'light', 'embed': '1'},
+  );
+}
+
+/// Finds Falcon session servers on this machine and lists their sessions.
+class SessionClient {
+  SessionClient({http.Client? httpClient})
+    : _http = httpClient ?? http.Client();
+
+  final http.Client _http;
+
+  /// Session servers answering on 127.0.0.1, in port order.
+  Future<List<Uri>> discover() async {
+    final candidates = [
+      for (var p = defaultPort; p < defaultPort + portSpan; p++)
+        Uri(scheme: 'http', host: '127.0.0.1', port: p),
+    ];
+    final found = await Future.wait(candidates.map(_probe));
+    return found.nonNulls.toList();
+  }
+
+  Future<Uri?> _probe(Uri server) async {
+    try {
+      final response = await _http
+          .get(server.replace(path: '/api/info'))
+          .timeout(const Duration(milliseconds: 800));
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(response.body);
+      return body is Map && body['server'] == serverId ? server : null;
+    } catch (_) {
+      return null; // Nothing listening, or not a Falcon server.
+    }
+  }
+
+  /// Sessions from every server, newest first.
+  Future<List<SessionSummary>> sessions(List<Uri> servers) async {
+    final lists = await Future.wait(
+      servers.map((server) async {
+        try {
+          final response = await _http
+              .get(server.replace(path: '/api/sessions'))
+              .timeout(const Duration(seconds: 3));
+          if (response.statusCode != 200) return <SessionSummary>[];
+          final rows = jsonDecode(response.body) as List<Object?>;
+          return [
+            for (final row in rows)
+              if (row is Map<String, Object?>)
+                SessionSummary.fromJson(server, row),
+          ];
+        } catch (_) {
+          return <SessionSummary>[];
+        }
+      }),
+    );
+    final all = lists.expand((l) => l).toList()
+      ..sort((a, b) => b.startedMs.compareTo(a.startedMs));
+    // The same session can be served by two servers; keep the first.
+    final seen = <String>{};
+    return [
+      for (final s in all)
+        if (seen.add('${s.project}|${s.id}')) s,
+    ];
+  }
+}
+
+/// The session to show first: the newest one for the connected app's
+/// project, else the newest live one, else the newest.
+SessionSummary? pickSession(List<SessionSummary> sessions, String? appProject) {
+  if (sessions.isEmpty) return null;
+  if (appProject != null) {
+    final norm = _trimSlash(appProject);
+    for (final s in sessions) {
+      if (_trimSlash(s.project) == norm) return s;
+    }
+  }
+  return sessions.firstWhere((s) => s.live, orElse: () => sessions.first);
+}
+
+/// `file:///work/app/lib/main.dart` → `/work/app`.
+String? projectFromRootLib(String? rootLibUri) {
+  if (rootLibUri == null || !rootLibUri.startsWith('file://')) return null;
+  final path = Uri.decodeFull(Uri.parse(rootLibUri).path);
+  final lib = path.lastIndexOf('/lib/');
+  return lib > 0 ? path.substring(0, lib) : null;
+}
+
+String _trimSlash(String p) =>
+    p.endsWith('/') ? p.substring(0, p.length - 1) : p;

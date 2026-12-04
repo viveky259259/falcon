@@ -1196,6 +1196,13 @@ pub enum Commands {
     #[command(name = "mcp", display_order = 9)]
     Mcp,
 
+    /// Review what an agent did through falcon-mcp: every tool call with its data and screenshots
+    #[command(name = "session", display_order = 9)]
+    Session {
+        #[command(subcommand)]
+        action: SessionAction,
+    },
+
     /// Post analysis results as a GitHub PR comment
     #[command(name = "pr-comment", display_order = 5)]
     PrComment {
@@ -1984,6 +1991,48 @@ pub enum AgentsAction {
         /// Overwrite existing AGENTS.md files
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SessionAction {
+    /// List recorded sessions, newest first
+    List {
+        /// Flutter project whose .falcon-data/sessions to list
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a session as a DevTools-style HTML page (steps, data, screenshots)
+    Report {
+        /// A session folder, or a project (its newest session is used)
+        #[arg(default_value = ".")]
+        target: PathBuf,
+
+        /// Where to write the page (default: report.html inside the session folder)
+        #[arg(long)]
+        out: Option<PathBuf>,
+
+        /// Inline screenshots so the page is a single shareable file
+        #[arg(long)]
+        embed: bool,
+
+        /// Print the session data as JSON instead of writing HTML
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve sessions on 127.0.0.1 for the Falcon DevTools extension and the browser
+    Serve {
+        /// Flutter project whose .falcon-data/sessions to serve
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// Port (default: first free port from 9187)
+        #[arg(long)]
+        port: Option<u16>,
     },
 }
 

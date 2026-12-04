@@ -49,6 +49,7 @@ pub mod rules;
 pub mod runtime;
 pub mod sdk;
 pub mod self_update;
+pub mod session_log;
 pub mod showcase;
 pub mod smells;
 pub mod stability;

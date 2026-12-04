@@ -1,0 +1,81 @@
+import 'dart:convert';
+
+import 'package:falcon_devtools_extension/src/session_client.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+SessionSummary session(String id, String project, int started, {int? ended}) =>
+    SessionSummary.fromJson(Uri.parse('http://127.0.0.1:9187'), {
+      'id': id,
+      'project': project,
+      'started_unix_ms': started,
+      'ended_unix_ms': ended,
+      'calls': 3,
+      'failed': 0,
+      'client': {'name': 'claude-code'},
+    });
+
+void main() {
+  test('root library path gives the project folder', () {
+    expect(
+      projectFromRootLib('file:///work/my%20app/lib/main.dart'),
+      '/work/my app',
+    );
+    expect(projectFromRootLib('package:app/main.dart'), isNull);
+    expect(projectFromRootLib(null), isNull);
+  });
+
+  test('picks the connected app session, then the newest live one', () {
+    final sessions = [
+      session('c', '/other', 30, ended: 31),
+      session('b', '/work/app', 20),
+      session('a', '/work/app', 10, ended: 11),
+    ];
+    expect(pickSession(sessions, '/work/app/')?.id, 'b');
+    expect(pickSession(sessions, null)?.id, 'b'); // newest live
+    expect(pickSession([sessions.first], null)?.id, 'c');
+    expect(pickSession([], null), isNull);
+  });
+
+  test('page URL carries theme and embed flags', () {
+    final uri = session('1-2', '/p', 1).pageUri(dark: false);
+    expect(
+      uri.toString(),
+      'http://127.0.0.1:9187/sessions/1-2/?theme=light&embed=1',
+    );
+  });
+
+  test('discovers only Falcon servers and merges their sessions', () async {
+    final client = SessionClient(
+      httpClient: MockClient((request) async {
+        final port = request.url.port;
+        if (request.url.path == '/api/info') {
+          if (port == 9187) {
+            return http.Response(jsonEncode({'server': 'falcon-session'}), 200);
+          }
+          if (port == 9188) {
+            return http.Response(jsonEncode({'server': 'something-else'}), 200);
+          }
+          throw http.ClientException('connection refused');
+        }
+        if (request.url.path == '/api/sessions' && port == 9187) {
+          return http.Response(
+            jsonEncode([
+              {'id': 'old', 'project': '/p', 'started_unix_ms': 1, 'calls': 1},
+              {'id': 'new', 'project': '/p', 'started_unix_ms': 2, 'calls': 2},
+            ]),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+    final servers = await client.discover();
+    expect(servers.map((s) => s.port), [9187]);
+    final sessions = await client.sessions(servers);
+    expect(sessions.map((s) => s.id), ['new', 'old']);
+    expect(sessions.first.live, isTrue);
+    expect(sessions.first.projectName, 'p');
+  });
+}
