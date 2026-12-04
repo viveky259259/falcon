@@ -5,6 +5,7 @@ pub mod instructions;
 pub mod flow_tool;
 pub mod interact_tool;
 pub mod preflight_tool;
+pub mod mock_tool;
 pub mod progress;
 pub mod report_tool;
 pub mod runtime_defs;

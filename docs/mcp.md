@@ -4,7 +4,7 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 23 tools**: nine that analyze code, thirteen that
+The surface is **locked at 24 tools**: nine that analyze code, fourteen that
 run, watch and drive the app, and `generate_report`, which writes an evidence
 report of the session. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
@@ -38,6 +38,7 @@ one release as aliases. They go to the same handler but do **not** appear in
 | `widget_tree` | The screen as text: on-screen text, buttons, fields and controls with positions (or the inspector tree). | none         |
 | `interact`    | Tap, long press, type, scroll, go back, or wait for a widget.                                      | `action`           |
 | `run_flow`    | Run a whole multi-step flow (taps, typing, waits, assertions, screenshots) in one call; one report. | `steps` or `file`  |
+| `mock_api`    | Fake backend responses in the app with no code change: `start`, `add_rule`, `list`, `observed`, `stop`. | `action`      |
 | `logs`        | What the app printed, including whole Flutter error blocks. Cursor-based.                          | none               |
 | `tree_diff`   | Widgets that appeared or disappeared over a short window.                                          | none               |
 | `app_metrics` | `memory`, `network`, `performance`, `profiler`, `rebuilds`, `trace` or `routes`.                   | `kind`             |
@@ -362,6 +363,55 @@ which is also returned as an image. `junit` writes a JUnit XML report too.
 Each call runs on one app: the one `run_app` started (only one is kept
 running) or the one whose VM Service URI is passed as `attach`. To cover
 several devices, call `run_flow` once per device with its `attach` URI.
+
+### `mock_api`
+
+Fake backend responses in the running app with no code change, e.g. make
+`GET /orders` return an empty list, 500 items or a 500 error, then look at the
+screen.
+
+```json
+{ "action": "start", "rules": [ { "id": "empty", "method": "GET", "path": "/orders", "body": [] } ] }
+{ "action": "add_rule", "rule": { "id": "down", "method": "GET", "path": "/orders", "status": 500, "body": { "error": "down" }, "delay_ms": 800 } }
+{ "action": "observed", "since": 0 }
+{ "action": "stop" }
+```
+
+A rule matches `method` (default any), a `path` pattern (`/orders`, `/orders/*`
+or `/orders/:id` for one segment, `/api/**` for any rest), and optionally
+`host` (`api.example.com`, `*.example.com`) and `query` (`"*"` = any value).
+It answers with `status`, `headers` and one of `body` (JSON), `body_text` or
+`body_file` (relative to the project directory), after `delay_ms`. The last
+matching rule wins; `add_rule` with an existing `id` replaces that rule.
+Requests no rule matches are passed through to the real host. `observed`
+reports method, host, path, outcome and status only, with secret-looking
+query values redacted.
+
+How it works: Falcon runs a small HTTP server on 127.0.0.1 and evaluates Dart
+in the app isolate (in `dart:_http`) that sets `HttpOverrides.global` and gives
+every `HttpClient`, existing ones included, a `connectionFactory` that opens a
+plain socket to that server. For `https://` URLs the app then speaks plain
+HTTP to the server (no certificate involved), and the server makes the real
+TLS connection for pass-through. `stop`, `stop_app` and the MCP server exiting
+remove the hook; if Falcon dies first, the app finds the server gone and
+connects directly again.
+
+| Target | Status |
+|---|---|
+| macOS desktop, debug build | Run end to end (mock, `add_rule`, pass-through, `stop`, hot restart) |
+| Dart VM app on macOS | Run end to end, including a client mid-connect and Falcon killed without `stop` |
+| iOS simulator | Not tested; dials 127.0.0.1, which the simulator shares with the host |
+| Android emulator or device | Not tested; uses `adb reverse`, else the emulator alias 10.0.2.2 |
+| Physical iPhone, Flutter web | Not supported |
+| Profile and release builds | Not supported (no expression evaluation) |
+
+Only `dart:io` `HttpClient` traffic is hooked: `package:http`'s `IOClient`,
+Dio's default adapter, `NetworkImage` and `WebSocket`. `cupertino_http`,
+`cronet_http` and native SDKs are not. A hot restart removes the hook (`list`
+says so); call `start` again. A backend with a self-signed certificate fails
+on pass-through, because the server checks certificates against the system
+trust store. For manual use, `falcon mock serve --rules rules.yaml [--attach
+<vm-service-uri>]` runs the same server until Ctrl-C.
 
 ### `screenshot`, `journey`, metrics and tests
 

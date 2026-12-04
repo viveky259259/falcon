@@ -1461,6 +1461,13 @@ pub enum Commands {
         root: PathBuf,
     },
 
+    /// Serve fake backend responses, optionally to a running debug app
+    #[command(name = "mock", display_order = 9)]
+    Mock {
+        #[command(subcommand)]
+        action: MockAction,
+    },
+
     /// Detect convention drift in new or changed code
     #[command(name = "drift", display_order = 4)]
     Drift {
@@ -1957,6 +1964,42 @@ pub enum PresetAction {
         /// Path to project
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MockAction {
+    /// Run a mock HTTP server from a rules file until Ctrl-C
+    ///
+    /// Each rule maps method + path pattern (+ host, query) to a status,
+    /// headers, body and delay; unmatched requests pass through to the real
+    /// host. With --attach, a running debug app's dart:io HttpClient is
+    /// pointed at the server and restored on Ctrl-C.
+    Serve {
+        /// YAML or JSON rules file: a list of rules or `{ rules: [...] }`
+        #[arg(long)]
+        rules: PathBuf,
+
+        /// Host to bind to
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Port to listen on (0 picks a free one)
+        #[arg(long, default_value = "8787")]
+        port: u16,
+
+        /// Allow binding to a non-loopback host
+        #[arg(long)]
+        allow_remote: bool,
+
+        /// Where unmatched requests go when the client does not say,
+        /// e.g. https://api.example.com (the --attach hook always says)
+        #[arg(long)]
+        upstream: Option<String>,
+
+        /// VM Service URI of a running debug app to hook while serving
+        #[arg(long)]
+        attach: Option<String>,
     },
 }
 

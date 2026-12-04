@@ -72,7 +72,9 @@ pub fn run_mcp_server() -> anyhow::Result<()> {
         }
     }
 
-    // Don't leave a `flutter run` from run_app behind.
+    // Unhook the app from any mock server, and don't leave a `flutter run`
+    // from run_app behind.
+    super::mock_tool::shutdown();
     super::app_session::shutdown();
     Ok(())
 }
