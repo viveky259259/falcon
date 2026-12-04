@@ -87,6 +87,11 @@ pub fn is_control_flow(node: Node) -> bool {
 }
 
 pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    // Prefer the grammar's `name` field: the first identifier child can be a
+    // return type (`dynamic f()`, `String g()`), not the declared name.
+    if let Some(name) = node.child_by_field_name("name") {
+        return Some(&source[name.byte_range()]);
+    }
     // In a signature the return type comes first as a `type_identifier`
     // (`Future<void> _press(...)`), so the name is the first `identifier`.
     if matches!(
@@ -126,6 +131,9 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
     let mut cursor2 = node.walk();
     for child in node.children(&mut cursor2) {
         if child.kind() == "function_signature" {
+            if let Some(name) = child.child_by_field_name("name") {
+                return Some(&source[name.byte_range()]);
+            }
             let mut inner = child.walk();
             for inner_child in child.children(&mut inner) {
                 if inner_child.kind() == "identifier" {
@@ -309,6 +317,26 @@ mod tests {
         for b in blocks {
             assert!(get_declaration_name(b, src).is_none());
         }
+    }
+
+    #[test]
+    fn get_declaration_name_skips_return_types() {
+        let src =
+            "dynamic fetch() => null;\nString greet() => 'hi';\nclass C { dynamic m() => 1; }";
+        let tree = parse(src);
+        let root = tree.root_node();
+
+        let names: Vec<_> = find_descendants_by_kind(root, "function_signature")
+            .into_iter()
+            .filter_map(|n| get_declaration_name(n, src))
+            .collect();
+        assert_eq!(names, vec!["fetch", "greet", "m"]);
+
+        let method = find_descendants_by_kind(root, "method_signature")
+            .into_iter()
+            .next()
+            .expect("method_signature");
+        assert_eq!(get_declaration_name(method, src), Some("m"));
     }
 
     #[test]

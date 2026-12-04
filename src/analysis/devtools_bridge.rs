@@ -29,6 +29,13 @@ impl PerfReport {
 
 /// Run static performance analysis matching DevTools profiling categories.
 pub fn analyze_performance(root: &Path) -> PerfReport {
+    analyze_performance_excluding(root, &[])
+}
+
+/// Like [`analyze_performance`], skipping files whose path relative to
+/// `root` matches one of `exclude` (the config's `exclude:` globs, which
+/// default to `build/**` and `.dart_tool/**`).
+pub fn analyze_performance_excluding(root: &Path, exclude: &[glob::Pattern]) -> PerfReport {
     let mut report = PerfReport::default();
 
     for entry in walkdir::WalkDir::new(root)
@@ -39,6 +46,10 @@ pub fn analyze_performance(root: &Path) -> PerfReport {
         .filter(|e| {
             let p = crate::paths::slash(e.path());
             !p.contains(".g.dart") && !p.contains(".freezed.dart") && !p.contains("/test/")
+        })
+        .filter(|e| {
+            let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+            !exclude.iter().any(|p| p.matches_path(rel))
         })
     {
         let source = match std::fs::read_to_string(entry.path()) {
@@ -154,7 +165,7 @@ fn check_render_issues(file: &Path, source: &str, issues: &mut Vec<Issue>) {
 
         if trimmed.contains("Opacity(") {
             let block: String = source.lines().skip(i).take(3).collect::<Vec<_>>().join(" ");
-            if block.contains("opacity: 0") {
+            if has_zero_opacity(&block) {
                 issues.push(Issue {
                     rule: "perf-opacity-zero".to_string(),
                     message: "Opacity(opacity: 0) still paints the child. Use Visibility or if-else to skip painting entirely.".to_string(),
@@ -166,6 +177,19 @@ fn check_render_issues(file: &Path, source: &str, issues: &mut Vec<Issue>) {
             }
         }
     }
+}
+
+/// True when an `opacity:` argument in `block` is a literal zero (`0`, `0.0`).
+/// A plain substring test would also match `opacity: 0.5`.
+fn has_zero_opacity(block: &str) -> bool {
+    block.match_indices("opacity:").any(|(i, m)| {
+        let value: String = block[i + m.len()..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        value.parse::<f64>().is_ok_and(|v| v == 0.0)
+    })
 }
 
 fn check_network_issues(file: &Path, source: &str, issues: &mut Vec<Issue>) {
@@ -487,6 +511,27 @@ mod tests {
         assert!(!issues.iter().any(|i| i.rule == "perf-opacity-zero"));
     }
 
+    #[test]
+    fn render_no_issue_for_fractional_opacity() {
+        // Regression: `opacity: 0.5` contains the substring `opacity: 0`.
+        for value in ["0.5", "0.05", "0.999"] {
+            let source = format!("Opacity(opacity: {value}, child: SomeWidget())\n");
+            let mut issues = Vec::new();
+            check_render_issues(&dummy_path(), &source, &mut issues);
+            assert!(
+                !issues.iter().any(|i| i.rule == "perf-opacity-zero"),
+                "opacity {value} flagged: {issues:?}"
+            );
+        }
+        let mut issues = Vec::new();
+        check_render_issues(
+            &dummy_path(),
+            "Opacity(opacity: 0.0, child: X())\n",
+            &mut issues,
+        );
+        assert!(issues.iter().any(|i| i.rule == "perf-opacity-zero"));
+    }
+
     // ── check_network_issues ────────────────────────────────────────────────
 
     #[test]
@@ -571,5 +616,21 @@ mod tests {
         std::fs::write(test_dir.join("widget_test.dart"), source).unwrap();
         let report = analyze_performance(dir.path());
         assert_eq!(report.total_files, 0);
+    }
+
+    #[test]
+    fn analyze_performance_excluding_honours_config_globs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = "Image.network('https://example.com/x.png'),\n";
+        for sub in ["lib", "build", ".dart_tool/flutter_build"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join("w.dart"), source).unwrap();
+        }
+        let exclude: Vec<glob::Pattern> = crate::config::default_excludes()
+            .iter()
+            .map(|p| glob::Pattern::new(p).unwrap())
+            .collect();
+        let report = analyze_performance_excluding(dir.path(), &exclude);
+        assert_eq!(report.total_files, 1, "only lib/w.dart should be scanned");
     }
 }

@@ -85,7 +85,7 @@ falcon score . --badge --json
 | `falcon x check-perf` | DevTools-style performance analysis |
 | `falcon x check-unused-confidence` | Score unused code findings by confidence |
 | `falcon x check-layers` | Clean architecture layer enforcement |
-| `falcon x check-imports` | Import restriction rules |
+| `falcon x check-imports` | Package boundaries: files outside `lib/src/` importing `package:<name>/src/` |
 | `falcon x check-widgets` | Widget rebuild issues and build method complexity |
 | `falcon x check-async` | Async/await anti-patterns (async void, unawaited futures) |
 | `falcon x cognitive-complexity` | Function cognitive complexity |

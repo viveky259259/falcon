@@ -62,7 +62,7 @@ fn detect_unreachable_code(
 
 fn check_block_for_unreachable(
     block: tree_sitter::Node,
-    _source: &str,
+    source: &str,
     file: &Path,
     issues: &mut Vec<Issue>,
 ) {
@@ -78,28 +78,46 @@ fn check_block_for_unreachable(
     ];
 
     for (i, child) in children.iter().enumerate() {
-        let kind = child.kind();
-        if terminal_kinds.contains(&kind) {
-            for unreachable in &children[i + 1..] {
-                let uk = unreachable.kind();
-                if uk == "}" || uk == "comment" || uk == "{" {
-                    continue;
-                }
-                issues.push(Issue {
-                    rule: "dead-code-path".to_string(),
-                    message: format!(
-                        "Unreachable code after {} statement.",
-                        kind.replace("_statement", "").replace("_expression", "")
-                    ),
-                    severity: Severity::Warning,
-                    file: file.to_path_buf(),
-                    line: unreachable.start_position().row + 1,
-                    column: unreachable.start_position().column + 1,
-                });
-                break;
+        let kind = match child.kind() {
+            k if terminal_kinds.contains(&k) => k,
+            // The grammar wraps `throw x;` and `rethrow;` in an
+            // expression_statement rather than a dedicated statement kind.
+            "expression_statement" => match terminal_expression(*child, source) {
+                Some(k) => k,
+                None => continue,
+            },
+            _ => continue,
+        };
+        for unreachable in &children[i + 1..] {
+            let uk = unreachable.kind();
+            if uk == "}" || uk == "comment" || uk == "{" {
+                continue;
             }
+            issues.push(Issue {
+                rule: "dead-code-path".to_string(),
+                message: format!(
+                    "Unreachable code after {} statement.",
+                    kind.replace("_statement", "").replace("_expression", "")
+                ),
+                severity: Severity::Warning,
+                file: file.to_path_buf(),
+                line: unreachable.start_position().row + 1,
+                column: unreachable.start_position().column + 1,
+            });
+            break;
         }
     }
+}
+
+/// `throw_statement` / `rethrow_statement` when an expression statement
+/// unconditionally leaves the block (`throw e;` or `rethrow;`).
+fn terminal_expression(stmt: tree_sitter::Node, source: &str) -> Option<&'static str> {
+    let first = stmt.named_child(0)?;
+    if first.kind() == "throw_expression" {
+        return Some("throw_statement");
+    }
+    let text = source.get(stmt.byte_range())?.trim();
+    (text == "rethrow;").then_some("rethrow_statement")
 }
 
 fn detect_trivial_conditions(
