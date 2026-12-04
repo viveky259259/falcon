@@ -209,6 +209,8 @@ pub struct MigrationResult {
     pub mapped_rules: Vec<(String, String)>,
     pub unmapped_rules: Vec<String>,
     pub mapped_metrics: Vec<String>,
+    /// DCM metrics Falcon has no threshold for; they are not carried over.
+    pub unmapped_metrics: Vec<String>,
     pub excludes: Vec<String>,
     pub falcon_yaml_content: String,
 }
@@ -249,6 +251,7 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
     let mut mapped_rules = Vec::new();
     let mut unmapped_rules = Vec::new();
     let mut mapped_metrics = Vec::new();
+    let mut unmapped_metrics = Vec::new();
     let mut excludes = Vec::new();
 
     if let Some(ref section) = dcm.dart_code_metrics {
@@ -283,6 +286,8 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
             for metric_name in names {
                 if apply_dcm_metric(&mut metrics_config, metric_name, &metrics[metric_name]) {
                     mapped_metrics.push(metric_name.clone());
+                } else {
+                    unmapped_metrics.push(metric_name.clone());
                 }
             }
         }
@@ -321,6 +326,7 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
         mapped_rules,
         unmapped_rules,
         mapped_metrics,
+        unmapped_metrics,
         excludes,
         falcon_yaml_content: yaml,
     })
@@ -386,6 +392,18 @@ pub fn print_migration_result(result: &MigrationResult) {
             "✓".green().bold(),
             result.mapped_metrics.len()
         );
+    }
+
+    if !result.unmapped_metrics.is_empty() {
+        println!();
+        println!(
+            "  {} {} metrics not carried over (no Falcon equivalent, or not a whole number):",
+            "⚠".yellow(),
+            result.unmapped_metrics.len()
+        );
+        for metric in &result.unmapped_metrics {
+            println!("    {} {}", "✗".red(), metric);
+        }
     }
 
     println!();
@@ -458,5 +476,6 @@ mod tests {
             result.mapped_metrics,
             vec!["cyclomatic-complexity", "number-of-parameters"]
         );
+        assert_eq!(result.unmapped_metrics, vec!["halstead-volume"]);
     }
 }
