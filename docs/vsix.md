@@ -39,7 +39,9 @@ and returns the local rule explanation as text.
 ## Requirements
 
 - `falcon-lsp` must be available on `PATH`, or configured with
-  `falcon.executablePath`.
+  `falcon.executablePath`. The install script, Cargo and the Windows release
+  zip provide it; the npm package does not. See
+  [Installation → VS Code extension](getting-started.md#vs-code-extension).
 - `falcon` must be available on `PATH`, or next to the configured
   `falcon-lsp` binary.
 - VS Code must provide the Chat Participant API.

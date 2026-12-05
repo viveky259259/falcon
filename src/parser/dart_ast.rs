@@ -393,6 +393,33 @@ mod tests {
     }
 
     #[test]
+    fn get_declaration_name_handles_generics_getters_and_methods() {
+        let src = "Future<void> main() async {}\n\
+                   int add(int a) => a;\n\
+                   class W {\n\
+                     Widget build(BuildContext c) { return c; }\n\
+                     List<int> get items => [];\n\
+                     static Stream<T> s<T>() => x;\n\
+                     void plain() {}\n\
+                   }";
+        let tree = parse(src);
+        let root = tree.root_node();
+        let names = |kind: &str| -> Vec<&str> {
+            find_descendants_by_kind(root, kind)
+                .into_iter()
+                .filter_map(|n| get_declaration_name(n, src))
+                .collect()
+        };
+
+        assert_eq!(
+            names("function_signature"),
+            ["main", "add", "build", "s", "plain"]
+        );
+        assert_eq!(names("method_signature"), ["build", "items", "s", "plain"]);
+        assert_eq!(names("getter_signature"), ["items"]);
+    }
+
+    #[test]
     fn get_declaration_name_skips_return_types() {
         let src =
             "dynamic fetch() => null;\nString greet() => 'hi';\nclass C { dynamic m() => 1; }";

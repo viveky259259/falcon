@@ -140,4 +140,17 @@ mod tests {
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert!(issues[0].message.contains("'m'"));
     }
+
+    #[test]
+    fn generic_return_type_is_not_reported_as_the_name() {
+        let body: String = (0..55).map(|i| format!("  print({i});\n")).collect();
+        let src = format!("Future<void> main() async {{\n{body}}}\n");
+        let issues = run(&src, 50);
+        assert_eq!(issues.len(), 1);
+        assert!(
+            issues[0].message.contains("'main' has 57 lines"),
+            "{}",
+            issues[0].message
+        );
+    }
 }

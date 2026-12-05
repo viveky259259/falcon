@@ -15,6 +15,9 @@ Falcon is the only Flutter linter specifically designed to catch the bugs AI too
 # Install (macOS/Linux, no Rust toolchain needed)
 curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/install.sh | sh
 
+# Windows, macOS or Linux with Node.js 18+ — no Rust toolchain needed
+npm install -g falcon-flutter
+
 # Or with Rust installed — cargo binstall fetches a prebuilt binary,
 # cargo install builds from source
 cargo binstall falcon-flutter
@@ -30,7 +33,7 @@ falcon review . --base-ref origin/main --format gh
 falcon check .
 ```
 
-See [Installation](docs/getting-started.md#installation) for platform notes and other package managers.
+See [Installation](docs/getting-started.md#installation) for Windows, platform notes and other package managers.
 
 ## Semantic Analysis
 

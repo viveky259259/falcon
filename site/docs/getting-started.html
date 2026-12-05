@@ -71,13 +71,40 @@
             <h3>With Rust installed</h3>
             <pre><code>cargo binstall falcon-flutter   # prebuilt binary, seconds
 cargo install falcon-flutter    # builds from source, a few minutes</code></pre>
+            <p>Both install <code>falcon</code>, <code>falcon-lsp</code> and <code>falcon-mcp</code> on macOS, Linux and Windows.</p>
+
+            <h3 id="npm">npm (Windows, macOS, Linux)</h3>
+            <pre><code>npm install -g falcon-flutter
+npx falcon-flutter@latest score .   # or run once without installing</code></pre>
+            <p>Needs Node.js 18 or later. Downloads the release for your platform (macOS Apple Silicon and Intel, Linux x64, Windows x64) and verifies it against <code>SHA256SUMS</code>. It installs only the <code>falcon</code> command; for <code>falcon-lsp</code> (used by the VS Code extension) or <code>falcon-mcp</code>, use another method.</p>
+
+            <h3 id="windows">Windows</h3>
+            <p>Falcon ships prebuilt binaries for Windows x64; there is no ARM64 build yet. The install script is macOS and Linux only, so on Windows use one of these:</p>
+            <ul>
+                <li><strong>npm</strong>: <code>npm install -g falcon-flutter</code>. Installs <code>falcon</code> only.</li>
+                <li><strong>Cargo</strong>: <code>cargo binstall falcon-flutter</code> installs all three binaries to <code>%USERPROFILE%\.cargo\bin</code>. <code>cargo install</code> builds from source and needs the MSVC build tools.</li>
+                <li><strong>Release zip</strong>: download <code>falcon-&lt;version&gt;-windows-x64.zip</code> from <a href="https://github.com/viveky259259/falcon/releases/latest">GitHub Releases</a>, extract it, and add the folder with the <code>.exe</code> files to your PATH. The <a href="https://github.com/viveky259259/falcon/blob/master/docs/getting-started.md#windows">full guide</a> has a PowerShell script that also checks the checksum.</li>
+                <li><strong>WSL</strong>: inside WSL, use the install script above. It installs the Linux binary, for projects you work on inside WSL.</li>
+            </ul>
+
+            <h3 id="vscode">VS Code extension</h3>
+            <p>The extension shows Falcon diagnostics as you type, offers quick fixes and Fix All, adds a score lens at the top of each Dart file, and answers <code>@falcon</code> in VS Code Chat. It is not on the VS Code Marketplace or Open VSX yet, so you install it from a <code>.vsix</code> file you build yourself. The same file installs in Cursor, Windsurf and VSCodium, though <code>@falcon</code> chat needs VS Code's Chat view.</p>
+            <p><strong>1. Install the language server.</strong> The extension runs <code>falcon-lsp</code>, which the install script, Cargo and the Windows release zip provide. The npm package does not.</p>
+            <p><strong>2. Build and install the extension</strong> (needs Node.js 18 or later):</p>
+            <pre><code>git clone https://github.com/viveky259259/falcon
+cd falcon/editors/vscode
+npm install
+npx vsce package
+code --install-extension falcon-vscode-0.1.0.vsix</code></pre>
+            <p>In Cursor, run <code>cursor --install-extension</code> instead; in any editor you can also open the Extensions view, choose <strong>…</strong> → <strong>Install from VSIX…</strong>, and pick the file.</p>
+            <p><strong>3. Check it is running.</strong> Open a Flutter or Dart project and run <strong>Falcon: Show Output</strong> from the Command Palette. It should say <code>Falcon LSP server running.</code></p>
 
             <h3>Verify installation</h3>
             <pre><code>falcon --version</code></pre>
 
             <div class="callout">
                 <div class="callout-title">Tip</div>
-                <p>Make sure your <code>PATH</code> includes <code>~/.local/bin</code> (install script) or <code>~/.cargo/bin</code> (Cargo) so the <code>falcon</code> command is available. The install script prints the exact line to add if it is missing.</p>
+                <p>Make sure your <code>PATH</code> includes <code>~/.local/bin</code> (install script) or <code>~/.cargo/bin</code> (Cargo) so the <code>falcon</code> command is available. The install script prints the exact line to add if it is missing. If the VS Code extension can't find <code>falcon-lsp</code>, set <code>falcon.executablePath</code> to its full path and run <strong>Falcon: Restart Language Server</strong>.</p>
             </div>
 
             <h2>Your First Analysis</h2>

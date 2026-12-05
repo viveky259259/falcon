@@ -231,22 +231,27 @@ println!(<span class="str">"{}"</span>, json);</code></pre>
             <p>Falcon provides an LSP (Language Server Protocol) server (<code>falcon-lsp</code>) for real-time diagnostics and code actions in your editor.</p>
 
             <h3>VS Code extension setup</h3>
-            <p>Install the Falcon VS Code extension from the marketplace, or build from source. The extension automatically discovers <code>falcon-lsp</code> on your PATH.</p>
+            <p>The extension is not on the VS Code Marketplace or Open VSX yet: build it from source and install the <code>.vsix</code>, as described in <a href="getting-started.html#vscode">Getting Started → VS Code extension</a>. It runs <code>falcon-lsp</code> from <code>falcon.executablePath</code> if set, otherwise from your PATH.</p>
 
             <h3>Features</h3>
             <ul>
                 <li><strong>Diagnostics</strong> — Inline squiggles for rule violations as you type</li>
-                <li><strong>Code actions</strong> — Quick fixes for auto-fixable rules</li>
-                <li><strong>AI provenance hints</strong> — Inlay hints showing which rules flagged AI-generated code</li>
+                <li><strong>Quick fixes</strong> — Code actions for auto-fixable rules, plus <strong>Falcon: Fix All Auto-fixable Issues</strong></li>
+                <li><strong>Score lens</strong> — The Falcon score at the top of each Dart file, with the change since the last save</li>
+                <li><strong>Chat</strong> — Ask <code>@falcon</code> in VS Code Chat why your score dropped or what a rule means</li>
             </ul>
 
             <h3>Configuration</h3>
-            <p>Add to your <code>settings.json</code>:</p>
+            <p>Add to your <code>settings.json</code> (all optional; defaults shown):</p>
             <pre><code>{
-  <span class="str">"falcon.enabled"</span>: <span class="keyword">true</span>,
-  <span class="str">"falcon.lspPath"</span>: <span class="str">"falcon-lsp"</span>,
-  <span class="str">"falcon.rules"</span>: [<span class="str">"prefer_const"</span>, <span class="str">"avoid_print"</span>]
+  <span class="str">"falcon.enable"</span>: <span class="keyword">true</span>,
+  <span class="str">"falcon.executablePath"</span>: <span class="str">""</span>,
+  <span class="str">"falcon.autoFixOnSave"</span>: <span class="keyword">false</span>,
+  <span class="str">"falcon.deferToAnalyzer"</span>: <span class="keyword">true</span>,
+  <span class="str">"falcon.quietMode"</span>: <span class="keyword">false</span>,
+  <span class="str">"falcon.scoreLens.enabled"</span>: <span class="keyword">true</span>
 }</code></pre>
+            <p><code>deferToAnalyzer</code> hides Falcon findings on lines the Dart analyzer already flagged; <code>quietMode</code> hides info- and hint-level findings.</p>
 
             <h2>5. Partner Integrations</h2>
             <table>
