@@ -99,6 +99,47 @@ fn scanners_still_scan_a_project_that_lives_in_a_test_folder() {
     assert_eq!(stubs[0].test_file, "test/home_test.dart");
 }
 
+/// AppFlowy keeps device tests and their helpers in `integration_test/`;
+/// `test_driver/` is the older flutter_driver harness. Both are test code: an
+/// http URL there is not an app vulnerability, and their helpers must not get
+/// unit-test stubs.
+#[test]
+fn integration_test_and_test_driver_are_not_app_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_app(root);
+    let helper = "import 'package:flutter/material.dart';\n\nclass TestHarness {\n  final url = 'http://localhost:8000';\n  Future<void> pumpApp() async {}\n  Future<void> tapButton() async {}\n}\n\nWidget wrap() => WillPopScope(onWillPop: () async => true, child: FlatButton());\n";
+    for dir in ["integration_test/shared", "test_driver"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("base.dart"), helper).unwrap();
+    }
+
+    let in_tests = |file: &Path| {
+        let rel = file.strip_prefix(root).unwrap();
+        rel.starts_with("integration_test") || rel.starts_with("test_driver")
+    };
+
+    let vulns = falcon::analysis::vuln_radar::scan_vulnerabilities(root);
+    assert!(!vulns.is_empty(), "lib/home.dart still has an http URL");
+    assert!(!vulns.iter().any(|v| in_tests(&v.issue.file)), "{vulns:?}");
+
+    let compat = falcon::analysis::upgrade_check::check_upgrade_compatibility(root);
+    assert!(!compat.is_empty(), "lib/home.dart still uses FlatButton");
+    assert!(
+        !compat.iter().any(|f| in_tests(&f.issue.file)),
+        "{compat:?}"
+    );
+
+    let stubs = falcon::analysis::test_gen::generate_test_stubs(root);
+    let targets: Vec<&str> = stubs.iter().map(|s| s.target_file.as_str()).collect();
+    assert_eq!(targets, vec!["lib/home.dart"]);
+
+    let output = run(&["x", "test-gen", root.to_str().unwrap(), "--write"]);
+    assert!(output.status.success(), "stderr:\n{}", stderr(&output));
+    assert!(!root.join("test/integration_test").exists());
+    assert!(!root.join("test/test_driver").exists());
+}
+
 #[test]
 fn test_gen_write_renders_the_widget_not_its_state_class() {
     let tmp = tempfile::tempdir().unwrap();

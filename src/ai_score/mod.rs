@@ -11,3 +11,4 @@ pub mod report;
 pub mod score;
 pub mod score_trends;
 pub mod self_tune;
+pub mod state_management;

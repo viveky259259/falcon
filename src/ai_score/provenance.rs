@@ -1,6 +1,6 @@
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum CodeOrigin {
@@ -42,35 +42,35 @@ const AI_SIGNALS: &[(&str, f64)] = &[
     ("print('TODO", 0.4),
 ];
 
-/// Heuristic signals for build_runner / code generation.
-const CODEGEN_SIGNALS: &[(&str, f64)] = &[
-    (".g.dart", 0.95),
-    (".freezed.dart", 0.95),
-    (".gr.dart", 0.9),
-    ("part of", 0.1),
-    ("// GENERATED CODE - DO NOT MODIFY BY HAND", 0.99),
-    ("// JsonSerializable", 0.5),
-];
+/// Markers that a code generator wrote the file: a generator's file-name
+/// suffix (`.g.dart`, `.freezed.dart`, `.mocks.dart`...) or the
+/// `GENERATED CODE - DO NOT MODIFY` banner. A hand-written file that only
+/// declares `part 'x.g.dart';` has neither.
+fn codegen_signals(file_path: &Path, source: &str) -> (f64, Vec<String>) {
+    let mut confidence: f64 = 0.0;
+    let mut signals = Vec::new();
+    if crate::paths::has_generated_suffix(file_path) {
+        confidence = 0.95;
+        signals.push("code-gen: generated file-name suffix".to_string());
+    }
+    if crate::paths::has_generated_header(source) {
+        confidence = 0.99;
+        signals.push("code-gen: 'GENERATED CODE - DO NOT MODIFY' header".to_string());
+    }
+    (confidence, signals)
+}
 
 /// Analyze a single file for likely code origin.
 pub fn analyze_provenance(file_path: &Path, source: &str) -> ProvenanceResult {
     let file_str = file_path.to_string_lossy().to_string();
     let mut ai_score: f64 = 0.0;
-    let mut codegen_score: f64 = 0.0;
-    let mut signals = Vec::new();
+    let (codegen_score, mut signals) = codegen_signals(file_path, source);
 
-    for (pattern, weight) in CODEGEN_SIGNALS {
-        if file_str.contains(pattern) || source.contains(pattern) {
-            codegen_score += weight;
-            signals.push(format!("code-gen: contains '{}'", pattern));
-        }
-    }
-
-    if codegen_score > 0.8 {
+    if codegen_score > 0.0 {
         return ProvenanceResult {
             file: file_str,
             origin: CodeOrigin::LikelyGenerated,
-            confidence: codegen_score.min(1.0),
+            confidence: codegen_score,
             signals,
         };
     }
@@ -132,12 +132,16 @@ pub fn analyze_provenance(file_path: &Path, source: &str) -> ProvenanceResult {
     }
 }
 
-/// Analyze all Dart files in a project for provenance using parallel processing.
-pub fn analyze_project_provenance(root: &Path) -> anyhow::Result<Vec<ProvenanceResult>> {
-    use rayon::prelude::*;
-
-    let files: Vec<_> = walkdir::WalkDir::new(root)
+/// Dart files of the project at `root` that Falcon analyzes, and how many
+/// more were skipped by its exclude patterns (`falcon.yaml` `exclude`, or the
+/// defaults: `build/`, `.dart_tool/`, `*.g.dart`, `*.freezed.dart`). These
+/// are the files `falcon analyze` counts, so totals agree between commands.
+pub fn project_dart_files(root: &Path) -> (Vec<PathBuf>, usize) {
+    let patterns = crate::paths::exclude_patterns(root);
+    let mut excluded = 0;
+    let files = walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| !crate::paths::is_vcs_dir(e))
         .filter_map(|e| match e {
             Ok(entry) => Some(entry),
             Err(err) => {
@@ -147,10 +151,27 @@ pub fn analyze_project_provenance(root: &Path) -> anyhow::Result<Vec<ProvenanceR
         })
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
+        .filter(|e| {
+            let skip = crate::paths::is_excluded(root, e.path(), &patterns);
+            excluded += usize::from(skip);
+            !skip
+        })
         .map(|e| e.path().to_path_buf())
         .collect();
+    (files, excluded)
+}
 
-    let results: Vec<ProvenanceResult> = files
+/// Analyze all Dart files in a project for provenance using parallel processing.
+pub fn analyze_project_provenance(root: &Path) -> anyhow::Result<Vec<ProvenanceResult>> {
+    let (files, _) = project_dart_files(root);
+    Ok(analyze_files(&files))
+}
+
+/// Analyze `files` for provenance in parallel; unreadable files are skipped.
+pub fn analyze_files(files: &[PathBuf]) -> Vec<ProvenanceResult> {
+    use rayon::prelude::*;
+
+    files
         .par_iter()
         .filter_map(|path| match std::fs::read_to_string(path) {
             Ok(source) => Some(analyze_provenance(path, &source)),
@@ -159,9 +180,7 @@ pub fn analyze_project_provenance(root: &Path) -> anyhow::Result<Vec<ProvenanceR
                 None
             }
         })
-        .collect();
-
-    Ok(results)
+        .collect()
 }
 
 #[derive(Debug)]
@@ -209,6 +228,18 @@ pub fn summarize_provenance(results: &[ProvenanceResult]) -> ProvenanceSummary {
     }
 }
 
+/// Say how many Dart files the exclude patterns skipped, so the total is not
+/// mistaken for every Dart file on disk.
+pub fn print_excluded_note(excluded: usize) {
+    if excluded > 0 {
+        println!(
+            "  {} more files skipped by exclude patterns (falcon.yaml `exclude`, default: build/, .dart_tool/, *.g.dart, *.freezed.dart)",
+            excluded
+        );
+        println!();
+    }
+}
+
 pub fn print_provenance_summary(summary: &ProvenanceSummary) {
     println!();
     println!(
@@ -240,4 +271,57 @@ pub fn print_provenance_summary(summary: &ProvenanceSummary) {
         summary.unknown_files.to_string().bright_white()
     );
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// A model that declares `part 'user.g.dart';` is hand-written; only the
+    /// part file itself (suffix) or a file with the generator banner is
+    /// generated.
+    #[test]
+    fn part_directives_do_not_make_a_file_generated() {
+        let model = "import 'package:json_annotation/json_annotation.dart';\npart 'user.g.dart';\npart 'user.freezed.dart';\n\nclass User {}\n";
+        let r = analyze_provenance(Path::new("lib/user.dart"), model);
+        assert_eq!(r.origin, CodeOrigin::LikelyHuman, "{:?}", r.signals);
+
+        let mapper = "part of 'user.dart';\nmixin UserMappable {}\n";
+        let r = analyze_provenance(Path::new("lib/user.mapper.dart"), mapper);
+        assert_eq!(r.origin, CodeOrigin::LikelyGenerated);
+
+        let banner = "// GENERATED CODE - DO NOT MODIFY BY HAND\n\nclass Assets {}\n";
+        let r = analyze_provenance(Path::new("lib/gen/assets.dart"), banner);
+        assert_eq!(r.origin, CodeOrigin::LikelyGenerated);
+    }
+
+    #[test]
+    fn project_files_use_falcon_exclude_patterns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "lib/user.dart",
+            "part 'user.g.dart';\nclass User {}\n",
+        );
+        write(root, "lib/user.g.dart", "part of 'user.dart';\n");
+        write(root, "lib/user.mapper.dart", "part of 'user.dart';\n");
+        write(root, "build/gen/a.dart", "class A {}\n");
+        write(root, ".dart_tool/x/b.dart", "class B {}\n");
+
+        let (files, excluded) = project_dart_files(root);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(excluded, 3);
+
+        let summary = summarize_provenance(&analyze_files(&files));
+        assert_eq!(summary.total_files, 2);
+        assert_eq!(summary.codegen_files, 1);
+        assert_eq!(summary.human_files, 1);
+    }
 }
