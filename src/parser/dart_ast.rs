@@ -107,16 +107,9 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
             return name;
         }
     }
-    // An operator has no identifier: name it `operator ==`, from the keyword
-    // through the symbol, rather than by its return type.
     if node.kind() == "operator_signature" {
-        if let Some(symbol) = node.child_by_field_name("operator") {
-            let mut cursor = node.walk();
-            let start = node
-                .children(&mut cursor)
-                .find(|c| c.kind() == "operator")
-                .map_or(symbol.start_byte(), |keyword| keyword.start_byte());
-            return Some(&source[start..symbol.end_byte()]);
+        if let Some(name) = operator_name(node, source) {
+            return Some(name);
         }
     }
     if node.kind() == "method_signature" {
@@ -124,10 +117,7 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
         let inner = node.children(&mut cursor).find(|c| {
             matches!(
                 c.kind(),
-                "function_signature"
-                    | "getter_signature"
-                    | "setter_signature"
-                    | "operator_signature"
+                "function_signature" | "getter_signature" | "setter_signature"
             )
         });
         if let Some(inner) = inner {
@@ -155,19 +145,8 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
                 return Some(&source[first.start_byte()..last.end_byte()]);
             }
             if child.kind() == "operator_signature" {
-                // `bool operator ==(Object other)` → "operator ==".
-                let mut start = None;
-                let mut end = child.end_byte();
-                let mut c = child.walk();
-                for part in child.children(&mut c) {
-                    match part.kind() {
-                        "operator" => start = Some(part.start_byte()),
-                        "formal_parameter_list" => end = part.start_byte(),
-                        _ => {}
-                    }
-                }
-                if let Some(start) = start {
-                    return Some(source[start..end].trim());
+                if let Some(name) = operator_name(child, source) {
+                    return Some(name);
                 }
             }
             let mut inner = child.walk();
@@ -179,6 +158,23 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
         }
     }
     None
+}
+
+/// `bool operator ==(Object other)` → `"operator =="`: an operator has no
+/// identifier, so name it from the keyword up to its parameters rather than
+/// by its return type.
+fn operator_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    let mut start = None;
+    let mut end = node.end_byte();
+    let mut cursor = node.walk();
+    for part in node.children(&mut cursor) {
+        match part.kind() {
+            "operator" => start = Some(part.start_byte()),
+            "formal_parameter_list" => end = part.start_byte(),
+            _ => {}
+        }
+    }
+    start.map(|start| source[start..end].trim())
 }
 
 /// The signature node that owns a function's parameters: the nested
