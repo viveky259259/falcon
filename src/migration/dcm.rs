@@ -177,8 +177,18 @@ pub fn unmapped_dcm_rules() -> Vec<&'static str> {
 pub struct DcmConfig {
     #[serde(default, rename = "dart_code_metrics")]
     pub dart_code_metrics: Option<DcmSection>,
+    /// DCM 1.x renamed the top-level key from `dart_code_metrics` to `dcm`.
+    #[serde(default)]
+    pub dcm: Option<DcmSection>,
     #[serde(default)]
     pub analyzer: Option<AnalyzerSection>,
+}
+
+impl DcmConfig {
+    /// The DCM section, under either its legacy or current key.
+    pub fn section(&self) -> Option<&DcmSection> {
+        self.dart_code_metrics.as_ref().or(self.dcm.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,14 +249,78 @@ fn apply_dcm_metric(
     true
 }
 
+/// Outcome of looking for a DCM configuration to migrate.
+#[derive(Debug)]
+pub enum DcmMigration {
+    /// A DCM configuration was found and translated.
+    Migrated(MigrationResult),
+    /// There is no DCM configuration to migrate; `reason` says why.
+    NoConfig { reason: String },
+}
+
+/// Find and migrate the DCM configuration at `path`, which may be an
+/// analysis_options.yaml file or a project directory containing one.
+///
+/// A project without analysis_options.yaml, or one without a DCM section,
+/// yields [`DcmMigration::NoConfig`]. A path that doesn't exist, an
+/// unreadable file, or invalid YAML is an error.
+pub fn plan_dcm_migration(path: &Path) -> anyhow::Result<DcmMigration> {
+    let config_path = if path.is_dir() {
+        path.join("analysis_options.yaml")
+    } else {
+        path.to_path_buf()
+    };
+    if !config_path.exists() {
+        let dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let is_options_file = config_path.file_name() == Some("analysis_options.yaml".as_ref());
+        if is_options_file && dir.is_dir() {
+            return Ok(DcmMigration::NoConfig {
+                reason: format!("no analysis_options.yaml in {}", dir.display()),
+            });
+        }
+        anyhow::bail!("path does not exist: {}", path.display());
+    }
+
+    let shown = config_path.display();
+    let content = std::fs::read_to_string(&config_path)
+        .map_err(|e| anyhow::anyhow!("Cannot read {}: {}", shown, e))?;
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid YAML in {}: {}", shown, e))?;
+    let dcm: DcmConfig = if yaml.is_null() {
+        DcmConfig {
+            dart_code_metrics: None,
+            dcm: None,
+            analyzer: None,
+        }
+    } else {
+        serde_yaml::from_value(yaml)
+            .map_err(|e| anyhow::anyhow!("Unexpected DCM settings in {}: {}", shown, e))?
+    };
+    if dcm.section().is_none() {
+        return Ok(DcmMigration::NoConfig {
+            reason: format!(
+                "{} has no dart_code_metrics or dcm section",
+                config_path.display()
+            ),
+        });
+    }
+    migrate_config(&dcm).map(DcmMigration::Migrated)
+}
+
 /// Migrate a DCM analysis_options.yaml to falcon.yaml.
 pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResult> {
     let content = std::fs::read_to_string(dcm_config_path)
         .map_err(|e| anyhow::anyhow!("Cannot read {}: {}", dcm_config_path.display(), e))?;
     let dcm: DcmConfig = serde_yaml::from_str(&content)
         .map_err(|e| anyhow::anyhow!("Invalid YAML in {}: {}", dcm_config_path.display(), e))?;
-    let mut metrics_config = crate::config::MetricsConfig::default();
+    migrate_config(&dcm)
+}
 
+fn migrate_config(dcm: &DcmConfig) -> anyhow::Result<MigrationResult> {
+    let mut metrics_config = crate::config::MetricsConfig::default();
     let mapping = rule_mapping();
     let mut mapped_rules = Vec::new();
     let mut unmapped_rules = Vec::new();
@@ -254,7 +328,7 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
     let mut unmapped_metrics = Vec::new();
     let mut excludes = Vec::new();
 
-    if let Some(ref section) = dcm.dart_code_metrics {
+    if let Some(section) = dcm.section() {
         if let Some(ref rules) = section.rules {
             let rule_names: Vec<String> = match rules {
                 DcmRules::List(list) => list
