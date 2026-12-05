@@ -16,6 +16,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const IMAGES_KEY: &str = crate::mcp::runtime_tools::MCP_IMAGES_KEY;
+/// Calls kept in memory while the project is unknown; older ones are dropped.
+const MAX_PENDING: usize = 200;
+/// Argument names that carry a project or file path.
+const PATH_KEYS: [&str; 2] = ["path", "file_path"];
 
 struct Pending {
     event: SessionEvent,
@@ -87,6 +91,9 @@ pub fn record(
     s.seq += 1;
     let (event, images) = build_event(s.seq, tool, args, outcome, started, duration);
     s.pending.push(Pending { event, images });
+    if s.pending.len() > MAX_PENDING {
+        s.pending.remove(0);
+    }
     if s.dir.is_none() {
         if let Some((parent, project)) = sessions_parent(args) {
             s.dir = Some(parent.join(&s.id));
@@ -115,10 +122,10 @@ pub fn finish() {
 
 /// Where sessions go and which project they belong to.
 fn sessions_parent(args: &Value) -> Option<(PathBuf, PathBuf)> {
-    let from_args = args
-        .get("path")
-        .and_then(Value::as_str)
-        .and_then(|p| project_root_for(Path::new(p)));
+    let from_args = PATH_KEYS
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str))
+        .find_map(|p| project_root_for(Path::new(p)));
     let from_cwd = || {
         std::env::current_dir()
             .ok()
@@ -140,7 +147,7 @@ fn start_server(sessions_dir: &Path, id: &str) -> Option<String> {
     ) {
         return None;
     }
-    match super::server::spawn(vec![sessions_dir.to_path_buf()]) {
+    match super::server::spawn(vec![sessions_dir.to_path_buf()], Some(id.to_string())) {
         Ok(url) => {
             log::info!("Falcon session view: {url}/sessions/{id}/");
             Some(url)
@@ -215,6 +222,7 @@ fn meta_for(s: &State) -> SessionMeta {
         project: s.project.clone(),
         server_url: s.server_url.clone(),
         app_theme: s.app_theme.clone(),
+        theme_checked: true,
     }
 }
 
@@ -226,6 +234,7 @@ fn write_meta(dir: &Path, meta: &SessionMeta) -> std::io::Result<()> {
 fn flush(s: &mut State, dir: &Path) -> std::io::Result<()> {
     if !dir.join(META_FILE).is_file() {
         std::fs::create_dir_all(dir.join(IMAGES_DIR))?;
+        ignore_in_git(dir)?;
         write_meta(dir, &meta_for(s))?;
     }
     let mut events = std::fs::OpenOptions::new()
@@ -240,6 +249,19 @@ fn flush(s: &mut State, dir: &Path) -> std::io::Result<()> {
         }
         let line = serde_json::to_string(&event).unwrap_or_default();
         writeln!(events, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Recordings hold screenshots, logs and paths: keep them out of commits
+/// (an agent's `git add -A` would otherwise pick them up).
+fn ignore_in_git(session_dir: &Path) -> std::io::Result<()> {
+    let Some(sessions) = session_dir.parent() else {
+        return Ok(());
+    };
+    let ignore = sessions.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(ignore, "# Falcon session recordings (falcon-mcp)\n*\n")?;
     }
     Ok(())
 }
@@ -321,5 +343,18 @@ mod tests {
         assert_eq!(session.events.len(), 1);
         assert_eq!(session.events[0].images, vec!["images/0001-0.png"]);
         assert!(dir.join("images/0001-0.png").is_file());
+        let ignore = std::fs::read_to_string(dir.parent().unwrap().join(".gitignore")).unwrap();
+        assert!(ignore.lines().any(|l| l == "*"));
+    }
+
+    #[test]
+    fn project_is_found_from_file_path_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("pubspec.yaml"), "name: x\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("lib")).unwrap();
+        let file = tmp.path().join("lib/main.dart");
+        std::fs::write(&file, "").unwrap();
+        let (_, project) = sessions_parent(&json!({"file_path": file})).unwrap();
+        assert_eq!(project, tmp.path().canonicalize().unwrap());
     }
 }

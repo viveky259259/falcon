@@ -15,21 +15,32 @@
 //! never joins request text into a path (ids are matched against folder
 //! names, image names against a fixed pattern).
 
-use super::{list_session_dirs, report, Session, IMAGES_DIR};
+use super::{list_session_dirs, read_meta, report, Session, IMAGES_DIR};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 9187;
 /// Ports tried after the default, so several servers can run at once.
 pub const PORT_SPAN: u16 = 10;
 pub const SERVER_ID: &str = "falcon-session";
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
+/// Whole-request read deadline (not per read), as in `falcon x api`.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Connections handled at once; more are closed straight away.
+const MAX_CONNECTIONS: usize = 32;
+
+/// What a server serves: session folders, and the session its own process is
+/// recording (the only one it reports as live).
+struct Served {
+    dirs: Vec<PathBuf>,
+    live: Option<String>,
+}
 
 /// Bind `port`, or the first free port in the default range when `None`.
 pub fn bind(port: Option<u16>) -> Result<TcpListener> {
@@ -43,13 +54,14 @@ pub fn bind(port: Option<u16>) -> Result<TcpListener> {
         .with_context(|| format!("no free port in {ports:?} on 127.0.0.1"))
 }
 
-/// Serve the sessions in `sessions_dirs` from a background thread; returns the base URL.
-pub fn spawn(dirs: Vec<PathBuf>) -> Result<String> {
+/// Serve the sessions in `dirs` from a background thread; `live` is the id
+/// being recorded by this process. Returns the base URL.
+pub fn spawn(dirs: Vec<PathBuf>, live: Option<String>) -> Result<String> {
     let listener = bind(None)?;
     let url = base_url(&listener)?;
     std::thread::Builder::new()
         .name("falcon-session-server".into())
-        .spawn(move || serve(listener, dirs))?;
+        .spawn(move || serve(listener, dirs, live))?;
     Ok(url)
 }
 
@@ -61,12 +73,23 @@ pub fn base_url(listener: &TcpListener) -> Result<String> {
 }
 
 /// Answer requests until the process exits.
-pub fn serve(listener: TcpListener, dirs: Vec<PathBuf>) {
-    let dirs = Arc::new(dirs);
+pub fn serve(listener: TcpListener, dirs: Vec<PathBuf>, live: Option<String>) {
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    let served = Arc::new(Served { dirs, live });
     for stream in listener.incoming().flatten() {
-        let dirs = Arc::clone(&dirs);
+        if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+            continue; // Dropping the stream closes it.
+        }
+        let served = Arc::clone(&served);
         // One short-lived thread per request: everything here is local and read-only.
-        let _ = std::thread::Builder::new().spawn(move || handle(stream, &dirs));
+        let spawned = std::thread::Builder::new().spawn(move || {
+            handle(stream, &served);
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -107,13 +130,12 @@ impl Response {
     }
 }
 
-fn handle(mut stream: TcpStream, dirs: &[PathBuf]) {
-    let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+fn handle(mut stream: TcpStream, served: &Served) {
     let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
     let Some(head) = read_head(&mut stream) else {
         return;
     };
-    let (response, origin) = respond(&head, dirs);
+    let (response, origin) = respond(&head, served);
     let head_only = head.starts_with("HEAD ");
     let _ = stream.write_all(response_head(&response, origin.as_deref()).as_bytes());
     if !head_only {
@@ -123,12 +145,17 @@ fn handle(mut stream: TcpStream, dirs: &[PathBuf]) {
 }
 
 fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let deadline = Instant::now() + CLIENT_TIMEOUT;
     let mut bytes = Vec::new();
     let mut buf = [0u8; 2048];
     while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
         if bytes.len() > MAX_REQUEST_BYTES {
             return None;
         }
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
         let n = stream.read(&mut buf).ok()?;
         if n == 0 {
             return None;
@@ -170,7 +197,7 @@ fn allowed_origin(head: &str) -> Option<String> {
     is_loopback_host(host_name(rest)).then(|| origin.to_string())
 }
 
-fn respond(head: &str, dirs: &[PathBuf]) -> (Response, Option<String>) {
+fn respond(head: &str, served: &Served) -> (Response, Option<String>) {
     let mut parts = head.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let host_ok = header(head, "host").is_some_and(|h| is_loopback_host(host_name(h)));
@@ -188,27 +215,31 @@ fn respond(head: &str, dirs: &[PathBuf]) -> (Response, Option<String>) {
         );
     }
     let path = target.split(['?', '#']).next().unwrap_or("");
-    (route(path, dirs), origin)
+    (route(path, served), origin)
 }
 
+/// Session folders, newest first; reads only each `session.json`.
 fn sessions(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut all: Vec<Session> = dirs
+    let mut all: Vec<(u128, PathBuf)> = dirs
         .iter()
         .flat_map(|d| list_session_dirs(d))
-        .filter_map(|dir| Session::load(&dir).ok())
+        .map(|dir| (read_meta(&dir).map_or(0, |m| m.started_unix_ms), dir))
         .collect();
-    all.sort_by_key(|s| std::cmp::Reverse(s.meta.started_unix_ms));
-    all.into_iter().map(|s| s.dir).collect()
+    all.sort_by_key(|(started, _)| std::cmp::Reverse(*started));
+    all.into_iter().map(|(_, dir)| dir).collect()
 }
 
+/// Load one session, matching `id` against folder names (never joined as a path).
 fn find_session(dirs: &[PathBuf], id: &str) -> Option<Session> {
-    sessions(dirs)
-        .into_iter()
+    dirs.iter()
+        .flat_map(|d| list_session_dirs(d))
         .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some(id))
         .and_then(|dir| Session::load(&dir).ok())
 }
 
-fn route(path: &str, dirs: &[PathBuf]) -> Response {
+fn route(path: &str, served: &Served) -> Response {
+    let dirs = served.dirs.as_slice();
+    let is_live = |id: &str| served.live.as_deref() == Some(id);
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match segments.as_slice() {
         ["api", "info"] => Response::json(&json!({
@@ -216,9 +247,15 @@ fn route(path: &str, dirs: &[PathBuf]) -> Response {
             "falcon_version": env!("CARGO_PKG_VERSION"),
             "sessions_dirs": dirs,
         })),
-        ["api", "sessions"] => Response::json(&session_list(dirs)),
+        ["api", "sessions"] => Response::json(&session_list(served)),
         ["api", "sessions", id] => match find_session(dirs, id) {
-            Some(s) => match report::report_data(&s, &report::ReportOptions::default()) {
+            Some(s) => match report::report_data(
+                &s,
+                &report::ReportOptions {
+                    session_live: is_live(id),
+                    ..Default::default()
+                },
+            ) {
                 Ok(data) => Response::json(&data),
                 Err(e) => Response::error("500 Internal Server Error", &e.to_string()),
             },
@@ -226,7 +263,7 @@ fn route(path: &str, dirs: &[PathBuf]) -> Response {
         },
         ["sessions", id] if !path.ends_with('/') => Response::redirect(format!("/sessions/{id}/")),
         ["sessions", id] => match find_session(dirs, id) {
-            Some(s) => page(&s),
+            Some(s) => page(&s, is_live(id)),
             None => Response::error("404 Not Found", "no such session"),
         },
         ["sessions", id, dir, name] if *dir == IMAGES_DIR && is_image_name(name) => {
@@ -248,10 +285,11 @@ fn route(path: &str, dirs: &[PathBuf]) -> Response {
     }
 }
 
-fn page(session: &Session) -> Response {
+fn page(session: &Session, session_live: bool) -> Response {
     let options = report::ReportOptions {
         embed_images: false,
         live: true,
+        session_live,
     };
     match report::render_html(session, &options) {
         Ok(html) => Response::ok("text/html; charset=utf-8", html),
@@ -259,12 +297,13 @@ fn page(session: &Session) -> Response {
     }
 }
 
-fn session_list(dirs: &[PathBuf]) -> serde_json::Value {
-    let rows: Vec<_> = sessions(dirs)
+fn session_list(served: &Served) -> serde_json::Value {
+    let rows: Vec<_> = sessions(&served.dirs)
         .iter()
         .filter_map(|dir| Session::load(dir).ok())
         .map(|s| {
             json!({
+                "live": served.live.as_deref() == Some(s.meta.id.as_str()),
                 "id": s.meta.id,
                 "project": s.meta.project,
                 "started_unix_ms": s.meta.started_unix_ms,
@@ -321,6 +360,20 @@ fn response_head(r: &Response, origin: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    fn none() -> Served {
+        Served {
+            dirs: Vec::new(),
+            live: None,
+        }
+    }
+
+    fn served(dirs: &[PathBuf], live: Option<&str>) -> Served {
+        Served {
+            dirs: dirs.to_vec(),
+            live: live.map(String::from),
+        }
+    }
+
     fn req(path: &str, host: &str, origin: Option<&str>) -> String {
         let mut s = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
         if let Some(o) = origin {
@@ -331,11 +384,11 @@ mod tests {
 
     #[test]
     fn non_loopback_host_is_refused() {
-        let (r, _) = respond(&req("/api/info", "evil.example:9187", None), &[]);
+        let (r, _) = respond(&req("/api/info", "evil.example:9187", None), &none());
         assert_eq!(r.status, "403 Forbidden");
-        let (r, _) = respond(&req("/api/info", "127.0.0.1:9187", None), &[]);
+        let (r, _) = respond(&req("/api/info", "127.0.0.1:9187", None), &none());
         assert_eq!(r.status, "200 OK");
-        let (r, _) = respond(&req("/api/info", "[::1]:9187", None), &[]);
+        let (r, _) = respond(&req("/api/info", "[::1]:9187", None), &none());
         assert_eq!(r.status, "200 OK");
     }
 
@@ -343,12 +396,12 @@ mod tests {
     fn cors_is_only_granted_to_loopback_origins() {
         let (_, o) = respond(
             &req("/api/info", "localhost:9187", Some("http://localhost:9100")),
-            &[],
+            &none(),
         );
         assert_eq!(o.as_deref(), Some("http://localhost:9100"));
         let (_, o) = respond(
             &req("/api/info", "localhost:9187", Some("https://evil.example")),
-            &[],
+            &none(),
         );
         assert_eq!(o, None);
         let (_, o) = respond(
@@ -357,7 +410,7 @@ mod tests {
                 "localhost:9187",
                 Some("http://localhost.evil.example"),
             ),
-            &[],
+            &none(),
         );
         assert_eq!(o, None);
     }
@@ -375,14 +428,14 @@ mod tests {
     #[test]
     fn writes_are_refused_and_paths_cannot_escape() {
         let post = "POST /api/sessions HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        assert_eq!(respond(post, &[]).0.status, "405 Method Not Allowed");
+        assert_eq!(respond(post, &none()).0.status, "405 Method Not Allowed");
         assert!(!is_image_name("../../etc/passwd"));
         assert!(!is_image_name("0001-0.png.exe"));
         assert!(is_image_name("0012-0.png"));
         let tmp = tempfile::tempdir().unwrap();
         let r = route(
             "/sessions/../../x/images/0001-0.png",
-            &[tmp.path().to_path_buf()],
+            &served(&[tmp.path().to_path_buf()], None),
         );
         assert_eq!(r.status, "404 Not Found");
     }
@@ -403,12 +456,13 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("images/0001-0.png"), b"png").unwrap();
-        let dirs = [tmp.path().join(".falcon-data/sessions")];
+        let dirs = served(&[tmp.path().join(".falcon-data/sessions")], None);
 
         let list: serde_json::Value =
             serde_json::from_slice(&route("/api/sessions", &dirs).body).unwrap();
         assert_eq!(list[0]["id"], "9-9");
         assert_eq!(list[0]["calls"], 1);
+        assert_eq!(list[0]["live"], false);
         let data: serde_json::Value =
             serde_json::from_slice(&route("/api/sessions/9-9", &dirs).body).unwrap();
         assert_eq!(data["events"][0]["result"]["overall"], 90);
@@ -421,5 +475,21 @@ mod tests {
             route("/", &dirs).location.as_deref(),
             Some("/sessions/9-9/")
         );
+
+        // Only the session this process is recording is live, whatever
+        // session.json says (a crashed recorder never writes its end time).
+        let recording = served(&[tmp.path().join(".falcon-data/sessions")], Some("9-9"));
+        let list: serde_json::Value =
+            serde_json::from_slice(&route("/api/sessions", &recording).body).unwrap();
+        assert_eq!(list[0]["live"], true);
+        let data: serde_json::Value =
+            serde_json::from_slice(&route("/api/sessions/9-9", &recording).body).unwrap();
+        assert_eq!(data["live"], true);
+        assert!(!data_live(&dirs));
+    }
+
+    fn data_live(s: &Served) -> bool {
+        let body = route("/api/sessions/9-9", s).body;
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["live"] == true
     }
 }

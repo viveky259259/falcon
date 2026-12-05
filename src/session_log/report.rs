@@ -19,6 +19,8 @@ pub struct ReportOptions {
     pub embed_images: bool,
     /// The page is served by the session server and polls it for new calls.
     pub live: bool,
+    /// This session is being recorded right now by the serving process.
+    pub session_live: bool,
 }
 
 /// Every tool the MCP server offers, so the page can show which were never used.
@@ -44,18 +46,21 @@ pub fn report_data(session: &Session, options: &ReportOptions) -> Result<Value> 
         }
     }
     // Sessions recorded before themes were stored: read the project now.
-    let app_theme = session.meta.app_theme.clone().or_else(|| {
+    let app_theme = if session.meta.theme_checked {
+        session.meta.app_theme.clone()
+    } else {
         let project = Path::new(&session.meta.project);
         project
             .is_dir()
             .then(|| super::app_theme::detect(project))
             .flatten()
-    });
+    };
     Ok(json!({
         "meta": session.meta,
         "events": events,
         "tools": known_tools(),
         "app_theme": app_theme,
+        "live": options.session_live,
     }))
 }
 
@@ -89,7 +94,7 @@ pub fn write_report(session: &Session, out: Option<&Path>, embed: bool) -> Resul
         .is_none_or(|p| p.canonicalize().ok() != session.dir.canonicalize().ok());
     let options = ReportOptions {
         embed_images: embed || outside,
-        live: false,
+        ..Default::default()
     };
     std::fs::write(&out, render_html(session, &options)?)
         .with_context(|| format!("could not write {}", out.display()))?;
@@ -114,6 +119,7 @@ mod tests {
                 project: "/p".into(),
                 server_url: None,
                 app_theme: None,
+                theme_checked: false,
             },
             events: vec![SessionEvent {
                 seq: 1,

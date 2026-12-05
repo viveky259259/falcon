@@ -173,7 +173,7 @@ fn handle_session(action: SessionAction) -> Result<()> {
             if json {
                 let options = report::ReportOptions {
                     embed_images: embed,
-                    live: false,
+                    ..Default::default()
                 };
                 println!(
                     "{}",
@@ -201,7 +201,7 @@ fn handle_session(action: SessionAction) -> Result<()> {
             println!(
                 "Open the Falcon tab in Flutter DevTools, or {url}/ in a browser. Ctrl-C to stop."
             );
-            session_log::server::serve(listener, vec![path.join(session_log::SESSIONS_DIR)]);
+            session_log::server::serve(listener, vec![path.join(session_log::SESSIONS_DIR)], None);
         }
     }
     Ok(())

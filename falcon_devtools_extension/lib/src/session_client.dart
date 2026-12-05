@@ -20,6 +20,7 @@ class SessionSummary {
     required this.calls,
     required this.failed,
     required this.clientName,
+    required this.live,
   });
 
   factory SessionSummary.fromJson(Uri server, Map<String, Object?> json) {
@@ -33,6 +34,7 @@ class SessionSummary {
       calls: (json['calls'] as num?)?.toInt() ?? 0,
       failed: (json['failed'] as num?)?.toInt() ?? 0,
       clientName: client is Map ? client['name'] as String? : null,
+      live: json['live'] == true,
     );
   }
 
@@ -45,8 +47,9 @@ class SessionSummary {
   final int failed;
   final String? clientName;
 
-  /// Still recording: the falcon-mcp process has not exited.
-  bool get live => endedMs == null;
+  /// Being recorded right now by the falcon-mcp that serves it. (A missing
+  /// end time is not enough: a killed recorder never writes one.)
+  final bool live;
 
   String get projectName {
     final parts = project.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty);
@@ -116,11 +119,18 @@ class SessionClient {
     );
     final all = lists.expand((l) => l).toList()
       ..sort((a, b) => b.startedMs.compareTo(a.startedMs));
-    // The same session can be served by two servers; keep the first.
-    final seen = <String>{};
+    // The same session can be served by two servers; keep one, preferring the
+    // server that is recording it (only that one reports it live).
+    final byKey = <String, SessionSummary>{};
+    for (final s in all) {
+      final kept = byKey['${s.project}|${s.id}'];
+      if (kept == null || (!kept.live && s.live)) {
+        byKey['${s.project}|${s.id}'] = s;
+      }
+    }
     return [
       for (final s in all)
-        if (seen.add('${s.project}|${s.id}')) s,
+        if (identical(byKey['${s.project}|${s.id}'], s)) s,
     ];
   }
 }

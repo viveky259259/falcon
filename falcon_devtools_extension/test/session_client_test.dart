@@ -14,6 +14,7 @@ SessionSummary session(String id, String project, int started, {int? ended}) =>
       'calls': 3,
       'failed': 0,
       'client': {'name': 'claude-code'},
+      'live': ended == null,
     });
 
 void main() {
@@ -63,7 +64,13 @@ void main() {
           return http.Response(
             jsonEncode([
               {'id': 'old', 'project': '/p', 'started_unix_ms': 1, 'calls': 1},
-              {'id': 'new', 'project': '/p', 'started_unix_ms': 2, 'calls': 2},
+              {
+                'id': 'new',
+                'project': '/p',
+                'started_unix_ms': 2,
+                'calls': 2,
+                'live': true,
+              },
             ]),
             200,
           );
@@ -76,6 +83,7 @@ void main() {
     final sessions = await client.sessions(servers);
     expect(sessions.map((s) => s.id), ['new', 'old']);
     expect(sessions.first.live, isTrue);
+    expect(sessions.last.live, isFalse); // no end time, but not live
     expect(sessions.first.projectName, 'p');
   });
 }

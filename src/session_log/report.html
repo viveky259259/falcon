@@ -218,13 +218,16 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const t0 = D.meta.started_unix_ms;
-const isLive = () => LIVE && !D.meta.ended_unix_ms;
+const isLive = () => LIVE && D.live === true;
 const endOf = () => Math.max(D.meta.ended_unix_ms || 0, isLive() ? Date.now() : 0, ...E.map(e => e.started_unix_ms + e.duration_ms), t0 + 1);
 let tEnd = endOf();
 const fmtDur = ms => ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s` : `${Math.floor(ms / 60000)}m ${Math.round(ms % 60000 / 1000)}s`;
 const fmtOff = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `+${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const base = p => typeof p === 'string' ? p.split('/').filter(Boolean).pop() : '';
 const R = e => (e.result && typeof e.result === 'object') ? e.result : null;
+/* Only the recorder's own image paths, or embedded PNGs, are used as src/href. */
+const safeImage = src => typeof src === 'string' && (/^images\/\d{4}-\d+\.png$/.test(src) || /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(src));
+const imagesOf = e => (e.images || []).filter(safeImage);
 
 function summary(e) {
   const a = e.args || {};
@@ -264,7 +267,7 @@ function overview() {
   const used = known.filter(t => counts[t]);
   const failed = E.filter(e => !e.ok);
   const busy = E.reduce((s, e) => s + e.duration_ms, 0);
-  const images = E.reduce((s, e) => s + (e.images || []).length, 0);
+  const images = E.reduce((s, e) => s + imagesOf(e).length, 0);
   const logErrors = E.filter(e => e.tool === 'logs').reduce((s, e) => s + ((R(e) || {}).lines || []).length, 0);
 
   ov.append(h('h2', {}, 'Summary'), h('div', { class: 'cards' },
@@ -394,7 +397,7 @@ function renderRows() {
   rows.replaceChildren(...visible.map(e => h('div', { class: `r${e.seq === sel ? ' sel' : ''}`, 'data-seq': e.seq, onclick: () => select(e.seq) },
     h('span', { class: 'n' }, e.seq), h('span', { class: `dot${e.ok ? '' : ' fail'}`, style: `--c:${color(e.tool)}` }),
     h('span', { class: 'tool', title: summary(e) }, e.tool, h('small', {}, summary(e))),
-    h('span', { class: 'ms' }, fmtDur(e.duration_ms), (e.images || []).length ? h('span', { class: 'img', title: 'has screenshots' }, '◧') : null))));
+    h('span', { class: 'ms' }, fmtDur(e.duration_ms), imagesOf(e).length ? h('span', { class: 'img', title: 'has screenshots' }, '◧') : null))));
   if (!visible.length) rows.append(h('div', { class: 'empty' }, 'No calls match.'));
   if (!visible.some(e => e.seq === sel) && visible.length) select(visible[0].seq);
 }
@@ -416,7 +419,7 @@ function renderDetail(e) {
       h('span', { class: 'm' }, `call ${prev + 1} of ${E.filter(x => x.tool === e.tool).length} to ${e.tool}`)),
     h('div', { class: 'body' },
       desc && h('p', { class: 'desc' }, desc),
-      (e.images || []).length ? [h('h2', {}, 'Screenshots'), h('div', { class: 'shots' }, e.images.map(src => h('a', { href: src, target: '_blank' }, h('img', { src, alt: `${e.tool} #${e.seq}`, loading: 'lazy' }))))] : null,
+      imagesOf(e).length ? [h('h2', {}, 'Screenshots'), h('div', { class: 'shots' }, imagesOf(e).map(src => h('a', { href: src, target: '_blank' }, h('img', { src, alt: `${e.tool} #${e.seq}`, loading: 'lazy' }))))] : null,
       jsonBlock('Arguments', e.args, 3),
       e.result_truncated ? h('div', { class: 'warnbox' }, 'Result was larger than the recording limit and is stored as truncated text.') : null,
       jsonBlock(e.ok ? 'Result' : 'Error', e.result, 2)));
@@ -444,7 +447,7 @@ function tree(v, openDepth, depth) {
 
 /* ---------- Gallery ---------- */
 function gallery() {
-  const shots = E.flatMap(e => (e.images || []).map(src => ({ e, src })));
+  const shots = E.flatMap(e => imagesOf(e).map(src => ({ e, src })));
   const g = $('#gal');
   g.replaceChildren();
   if (!shots.length) { g.append(h('div', { class: 'empty' }, 'No screenshots in this session.')); return; }
@@ -500,9 +503,12 @@ if (LIVE) {
       const r = await fetch(`/api/sessions/${encodeURIComponent(D.meta.id)}`, { cache: 'no-store' });
       if (!r.ok) return;
       const next = await r.json();
-      if ((next.events || []).length !== E.length || next.meta.ended_unix_ms !== D.meta.ended_unix_ms) refresh(next);
+      if ((next.events || []).length !== E.length || next.live !== D.live || next.meta.ended_unix_ms !== D.meta.ended_unix_ms) refresh(next);
       else if (isLive()) { tEnd = endOf(); header(); }
-    } catch (_) { /* server gone: keep showing what we have */ }
+    } catch (_) {
+      // Server gone (falcon-mcp exited): keep what we have, but stop calling it live.
+      if (D.live) { D.live = false; tEnd = endOf(); header(); overview(); }
+    }
   }, 2000);
 }
 function route() {

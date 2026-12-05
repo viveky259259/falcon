@@ -53,6 +53,9 @@ pub struct SessionMeta {
     /// The app's theme colour, read from its source when the session started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme: Option<app_theme::AppTheme>,
+    /// The recorder looked for a theme (so `None` means the app has none).
+    #[serde(default)]
+    pub theme_checked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -106,6 +109,11 @@ impl Session {
     }
 }
 
+/// A session folder's `session.json`, without its events.
+pub fn read_meta(dir: &Path) -> Option<SessionMeta> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(META_FILE)).ok()?).ok()
+}
+
 /// Session folders under `project`, newest first.
 pub fn list_sessions(project: &Path) -> Vec<PathBuf> {
     list_session_dirs(&project.join(SESSIONS_DIR))
@@ -119,13 +127,7 @@ pub fn list_session_dirs(sessions_dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.join(META_FILE).is_file())
-        .map(|p| {
-            let started = std::fs::read_to_string(p.join(META_FILE))
-                .ok()
-                .and_then(|t| serde_json::from_str::<SessionMeta>(&t).ok())
-                .map_or(0, |m| m.started_unix_ms);
-            (started, p)
-        })
+        .map(|p| (read_meta(&p).map_or(0, |m| m.started_unix_ms), p))
         .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     dirs.into_iter().map(|(_, p)| p).collect()
@@ -158,7 +160,10 @@ pub fn project_root_for(path: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|dir| dir.join("pubspec.yaml").is_file())
         .map(Path::to_path_buf);
-    found.or_else(|| start.is_dir().then_some(start))
+    // Absolute, so sessions match the app's project however the path was given.
+    found
+        .or_else(|| start.is_dir().then_some(start))
+        .map(|p| p.canonicalize().unwrap_or(p))
 }
 
 #[cfg(test)]
@@ -173,8 +178,9 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let file = lib.join("main.dart");
         std::fs::write(&file, "void main() {}\n").unwrap();
-        assert_eq!(project_root_for(&file).unwrap(), tmp.path());
-        assert_eq!(project_root_for(&lib).unwrap(), tmp.path());
+        let root = tmp.path().canonicalize().unwrap();
+        assert_eq!(project_root_for(&file).unwrap(), root);
+        assert_eq!(project_root_for(&lib).unwrap(), root);
     }
 
     #[test]
