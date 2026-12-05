@@ -104,6 +104,12 @@ impl FlutterRunReport {
 /// markdown files, and notify on completion.
 // LCOV_EXCL_START — spawns `flutter` subprocess; integration-tested via `falcon run` smoke; not unit-testable.
 pub fn run_flutter_app(config: &FlutterRunConfig) -> Result<FlutterRunReport> {
+    if !config.project_path.is_dir() {
+        anyhow::bail!(
+            "Flutter project directory does not exist: {}",
+            config.project_path.display()
+        );
+    }
     std::fs::create_dir_all(&config.output_dir)
         .context("Failed to create output directory for error reports")?;
 

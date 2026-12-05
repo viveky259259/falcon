@@ -21,7 +21,7 @@ use anyhow::Result;
 use colored::Colorize;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -284,9 +284,9 @@ fn collect_dart_files(project_path: &Path) -> Result<Vec<PathBuf>> {
             || path_str.contains("/build/")
             || path_str.contains("/.dart_tool/")
             || path_str.contains("/packages/")
-            || path.ends_with(".g.dart")
-            || path.ends_with(".freezed.dart")
-            || path.ends_with(".config.dart")
+            || path_str.ends_with(".g.dart")
+            || path_str.ends_with(".freezed.dart")
+            || path_str.ends_with(".config.dart")
         {
             continue;
         }
@@ -301,6 +301,7 @@ fn collect_dart_files(project_path: &Path) -> Result<Vec<PathBuf>> {
 
 /// Main audit function
 pub fn audit_theme(path: &Path) -> Result<ThemeAuditReport> {
+    crate::paths::require_existing(path)?;
     let patterns = ThemePatterns::new()?;
     let dart_files = collect_dart_files(path)?;
     let total_files_scanned = dart_files.len();
@@ -472,7 +473,7 @@ pub fn print_theme_report(report: &ThemeAuditReport) {
         println!();
 
         // Group issues by category
-        let mut categories: HashMap<String, Vec<&ThemeIssue>> = HashMap::new();
+        let mut categories: BTreeMap<String, Vec<&ThemeIssue>> = BTreeMap::new();
         for issue in &report.issues {
             categories
                 .entry(issue.category.clone())
@@ -1405,6 +1406,13 @@ class MyWidget extends StatelessWidget {
     }
 
     #[test]
+    fn audit_theme_rejects_missing_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let err = audit_theme(&dir.path().join("missing")).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[test]
     fn test_collect_dart_files_excludes_generated() {
         use std::fs;
         use tempfile::TempDir;
@@ -1414,13 +1422,12 @@ class MyWidget extends StatelessWidget {
         fs::create_dir_all(&lib_dir).unwrap();
 
         fs::write(lib_dir.join("main.dart"), "void main() {}").unwrap();
-        // Note: `path.ends_with(x)` on a PathBuf is path-component matching,
-        // NOT a string suffix match. So "model.g.dart" is NOT excluded by
-        // path.ends_with(".g.dart") since "model.g.dart" != ".g.dart" as a component.
-        // Only plain .dart files that don't hit the other exclusions are included.
+        fs::write(lib_dir.join("model.g.dart"), "final c = Color(0xFF000000);").unwrap();
+        fs::write(lib_dir.join("model.freezed.dart"), "// gen").unwrap();
+        fs::write(lib_dir.join("injection.config.dart"), "// gen").unwrap();
 
         let files = collect_dart_files(dir.path()).unwrap();
-        // main.dart should be included
+        // Only main.dart survives: generated files are skipped by suffix.
         assert_eq!(files.len(), 1);
         assert!(files[0].ends_with("main.dart"));
     }

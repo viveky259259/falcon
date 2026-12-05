@@ -2,8 +2,8 @@
 //! back and wait for widgets.
 //!
 //! Works on any debug-mode app reachable over the VM Service, with nothing
-//! added to the app: each step evaluates a small Dart expression inside the
-//! app (see [`dart`]). A finder that matches more than one widget is refused
+//! added to the app's code: the first step installs a small Dart helper in
+//! the running app, and every step after that calls it (see [`dart`]). A finder that matches more than one widget is refused
 //! with the candidates listed, unless the caller picks one with `index`.
 
 pub mod dart;
@@ -24,7 +24,11 @@ use std::time::{Duration, Instant};
 const EVAL_LIBRARY: &str = "package:flutter/src/widgets/binding.dart";
 /// How long to wait for the screen to stop changing after an action.
 const SETTLE_MAX: Duration = Duration::from_millis(2500);
-const SETTLE_POLL: Duration = Duration::from_millis(250);
+/// Two reads this far apart must agree for the screen to count as settled.
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+/// How often, and for how long, to check for the frame an action caused.
+const FRAME_POLL: Duration = Duration::from_millis(8);
+const FRAME_WAIT_MAX: Duration = Duration::from_millis(500);
 /// Pages to scroll in each direction while searching a lazy list.
 const MAX_SEARCH_PAGES: usize = 40;
 const LONG_PRESS: Duration = Duration::from_millis(700);
@@ -155,11 +159,11 @@ async fn eval_library(client: &VmServiceClient) -> Result<String> {
     Ok(library)
 }
 
-/// Evaluate `expression` in [`EVAL_LIBRARY`] and return the string result,
-/// retrying while the app is in the middle of a frame (see [`dart::BUSY`]).
-pub async fn evaluate(client: &VmServiceClient, expression: &str) -> Result<String> {
+/// Run one helper step (see [`dart`]) and return its string result, retrying
+/// while the app is in the middle of a frame (see [`dart::BUSY`]).
+pub async fn call(client: &VmServiceClient, params: dart::Params) -> Result<String> {
     for _ in 0..BUSY_RETRIES {
-        let value = evaluate_once(client, expression).await?;
+        let value = call_once(client, &params).await?;
         if value != dart::BUSY {
             return Ok(value);
         }
@@ -168,11 +172,67 @@ pub async fn evaluate(client: &VmServiceClient, expression: &str) -> Result<Stri
     bail!("The app stayed busy rendering frames; try again")
 }
 
-/// How often to retry an expression that ran mid-frame, and how long to wait.
+/// How often to retry a step that ran mid-frame, and how long to wait.
 const BUSY_RETRIES: usize = 100;
 const BUSY_RETRY_DELAY: Duration = Duration::from_millis(7);
 
-async fn evaluate_once(client: &VmServiceClient, expression: &str) -> Result<String> {
+/// Isolate the helper was last installed in. A hot restart makes a new
+/// isolate, which needs the helper again.
+static INSTALLED_IN: Mutex<Option<String>> = Mutex::new(None);
+
+async fn call_once(client: &VmServiceClient, params: &dart::Params) -> Result<String> {
+    let mut args = serde_json::Map::new();
+    args.insert("isolateId".into(), json!(client.isolate_id));
+    for (k, v) in params {
+        args.insert(k.clone(), json!(v));
+    }
+    let mut reinstalled = false;
+    loop {
+        ensure_helper(client, reinstalled).await?;
+        match client
+            .call(dart::EXTENSION, Value::Object(args.clone()))
+            .await
+        {
+            Ok(resp) => return Ok(resp["value"].as_str().unwrap_or_default().to_string()),
+            // The extension is gone (say the isolate was replaced under the
+            // same id): install the helper again, once.
+            Err(e) if !reinstalled && e.to_string().contains("-32601") => reinstalled = true,
+            Err(e) => {
+                return Err(e.context("The app did not answer Falcon's interact helper"));
+            }
+        }
+    }
+}
+
+/// Make sure the helper's extension is registered in the client's isolate.
+/// Costs nothing once installed; another Falcon process may already have
+/// installed it, which `extensionRPCs` shows.
+async fn ensure_helper(client: &VmServiceClient, force: bool) -> Result<()> {
+    let installed = INSTALLED_IN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if !force && installed.as_deref() == Some(client.isolate_id.as_str()) {
+        return Ok(());
+    }
+    let isolate = client.get_isolate().await?;
+    let registered = isolate["extensionRPCs"]
+        .as_array()
+        .is_some_and(|exts| exts.iter().any(|e| e.as_str() == Some(dart::EXTENSION)));
+    if !registered || force {
+        let ready = evaluate(client, &dart::install_expression()).await?;
+        if ready != "READY" {
+            bail!("Falcon's interact helper did not install in the app: {ready}");
+        }
+    }
+    *INSTALLED_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.isolate_id.clone());
+    Ok(())
+}
+
+/// Evaluate `expression` in [`EVAL_LIBRARY`] and return the string result.
+/// Each evaluation compiles code the app keeps for the life of its isolate,
+/// so this is only used to install the helper.
+async fn evaluate(client: &VmServiceClient, expression: &str) -> Result<String> {
     let library = eval_library(client).await?;
     let resp = client
         .call(
@@ -214,7 +274,7 @@ async fn evaluate_once(client: &VmServiceClient, expression: &str) -> Result<Str
 
 /// What is on screen right now.
 pub async fn describe(client: &VmServiceClient, limit: usize) -> Result<Value> {
-    let recs = records(&evaluate(client, &dart::describe_expression(limit)).await?)?;
+    let recs = records(&call(client, dart::describe(limit)).await?)?;
     let head = &recs[0];
     let all: Vec<Candidate> = recs
         .iter()
@@ -240,7 +300,7 @@ pub async fn describe(client: &VmServiceClient, limit: usize) -> Result<Value> {
 }
 
 async fn find(client: &VmServiceClient, finder: &Finder, onscreen: bool) -> Result<Vec<Candidate>> {
-    let raw = evaluate(client, &dart::find_expression(finder, onscreen, None, "")).await?;
+    let raw = call(client, dart::find(finder, onscreen, None)).await?;
     Ok(parse_candidates(&records(&raw)?))
 }
 
@@ -249,7 +309,7 @@ async fn act_on(
     finder: &Finder,
     index: Option<usize>,
     onscreen: bool,
-    action: &str,
+    action: &dart::Act,
 ) -> Result<(Candidate, Vec<String>)> {
     let mut cands = find(client, finder, onscreen).await?;
     if !onscreen {
@@ -260,11 +320,7 @@ async fn act_on(
         }
     }
     let chosen = choose(&cands, index, finder)?;
-    let raw = evaluate(
-        client,
-        &dart::find_expression(finder, onscreen, Some(chosen), action),
-    )
-    .await?;
+    let raw = call(client, dart::find(finder, onscreen, Some((chosen, action)))).await?;
     let recs = records(&raw)?;
     Ok((cands[chosen].clone(), recs[0].clone()))
 }
@@ -304,7 +360,11 @@ async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
                 finder,
                 *index,
                 true,
-                &dart::pointer_action(pid, true, true),
+                &dart::Act::Pointer {
+                    pid,
+                    down: true,
+                    up: true,
+                },
             )
             .await?
         }
@@ -314,15 +374,18 @@ async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
                 finder,
                 *index,
                 true,
-                &dart::pointer_action(pid, true, false),
+                &dart::Act::Pointer {
+                    pid,
+                    down: true,
+                    up: false,
+                },
             )
             .await?;
             tokio::time::sleep(LONG_PRESS).await;
             // Lift at the press position: the callback may have moved or
             // removed the widget, and the pointer must never stay down.
-            let release =
-                dart::pointer_at_expression(pid, num(&done, 1), num(&done, 2), false, true);
-            records(&evaluate(client, &release).await?)?;
+            let release = dart::pointer_at(pid, num(&done, 1), num(&done, 2), false, true);
+            records(&call(client, release).await?)?;
             (cand, done)
         }
         Action::Type {
@@ -336,7 +399,11 @@ async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
                 finder,
                 *index,
                 true,
-                &dart::type_action(pid, text, *submit),
+                &dart::Act::Type {
+                    pid,
+                    text: text.clone(),
+                    submit: *submit,
+                },
             )
             .await?
         }
@@ -344,45 +411,32 @@ async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
             if find(client, finder, false).await?.is_empty() {
                 search_by_paging(client, finder).await?;
             }
-            act_on(client, finder, *index, false, dart::SHOW_ACTION).await?
+            act_on(client, finder, *index, false, &dart::Act::Show).await?
         }
         Action::TapAt { x, y } => {
-            records(
-                &evaluate(
-                    client,
-                    &dart::pointer_at_expression(pid, *x, *y, true, true),
-                )
-                .await?,
-            )?;
+            records(&call(client, dart::pointer_at(pid, *x, *y, true, true)).await?)?;
             return Ok(json!({ "position": [x, y] }));
         }
         Action::TapElement { index, long } => {
             let screen = describe(client, ELEMENT_LIMIT).await?;
             let (widget, [x, y]) = element_at(&screen, *index)?;
-            let press = dart::pointer_at_expression(pid, x, y, true, !*long);
-            records(&evaluate(client, &press).await?)?;
+            records(&call(client, dart::pointer_at(pid, x, y, true, !*long)).await?)?;
             if *long {
                 tokio::time::sleep(LONG_PRESS).await;
-                let release = dart::pointer_at_expression(pid, x, y, false, true);
-                records(&evaluate(client, &release).await?)?;
+                records(&call(client, dart::pointer_at(pid, x, y, false, true)).await?)?;
             }
             return Ok(json!({ "widget": widget, "position": [x, y] }));
         }
         Action::ScrollBy { within, dx, dy } => {
-            let recs = records(
-                &evaluate(
-                    client,
-                    &dart::scroll_by_expression(within.as_ref(), *dx, *dy, false),
-                )
-                .await?,
-            )?;
+            let recs =
+                records(&call(client, dart::scroll_by(within.as_ref(), *dx, *dy, false)).await?)?;
             let f = &recs[0];
             return Ok(
                 json!({ "scroll_offset_before": num(f, 1), "scroll_offset_after": num(f, 2) }),
             );
         }
         Action::Back => {
-            records(&evaluate(client, &dart::back_expression()).await?)?;
+            records(&call(client, dart::back()).await?)?;
             return Ok(json!({ "action": "back" }));
         }
         Action::Describe { .. } | Action::Wait { .. } => unreachable!("handled in perform"),
@@ -413,11 +467,15 @@ pub fn element_at(screen: &Value, index: usize) -> Result<(Value, [f64; 2])> {
     Ok((element.clone(), centre))
 }
 
-/// Wait until two reads of the screen agree (animations and route
-/// transitions done), up to [`SETTLE_MAX`]. Returns the last read.
+/// Wait for the screen to settle after an action, up to [`SETTLE_MAX`], and
+/// return the last read. First wait for the frame the action caused, so the
+/// reads see its result; then until two reads [`SETTLE_POLL`] apart agree.
+/// Reads include positions, so route transitions and other animations that
+/// move or change widgets keep them apart; ink ripples don't. A result that
+/// arrives later, such as a network reply, needs the `wait` action.
 async fn settle(client: &VmServiceClient) -> Result<Value> {
     let started = Instant::now();
-    tokio::time::sleep(SETTLE_POLL).await;
+    wait_for_frame(client).await?;
     let mut last = describe(client, 300).await?;
     while started.elapsed() < SETTLE_MAX {
         tokio::time::sleep(SETTLE_POLL).await;
@@ -431,16 +489,63 @@ async fn settle(client: &VmServiceClient) -> Result<Value> {
     Ok(last)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameState {
+    stamp: i64,
+    scheduled: bool,
+}
+
+/// Parse [`dart::frame_state`]'s `stamp scheduled`.
+fn parse_frame_state(raw: &str) -> Option<FrameState> {
+    let mut parts = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .split_whitespace();
+    let stamp = parts.next()?.parse().ok()?;
+    let scheduled = parts.next()?.parse().ok()?;
+    Some(FrameState { stamp, scheduled })
+}
+
+/// Whether the app has drawn a frame since `before`, or has none to draw.
+fn frame_done(before: FrameState, now: FrameState) -> bool {
+    now.stamp != before.stamp || !now.scheduled
+}
+
+async fn frame_state(client: &VmServiceClient) -> Result<Option<FrameState>> {
+    Ok(parse_frame_state(&call(client, dart::frame_state()).await?))
+}
+
+/// Wait until the app has drawn a frame since this call, or has nothing left
+/// to draw. Gives up after [`FRAME_WAIT_MAX`], since an app in the background
+/// draws no frames, and leaves the rest to the reads in [`settle`].
+async fn wait_for_frame(client: &VmServiceClient) -> Result<()> {
+    let Some(before) = frame_state(client).await? else {
+        return Ok(());
+    };
+    if !before.scheduled {
+        return Ok(());
+    }
+    let started = Instant::now();
+    while started.elapsed() < FRAME_WAIT_MAX {
+        tokio::time::sleep(FRAME_POLL).await;
+        match frame_state(client).await? {
+            Some(now) if !frame_done(before, now) => {}
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
 /// Scroll page by page until `finder` matches a built widget: forward from
 /// here to the end, then forward again from the top. Lazy lists only build
 /// the rows near the viewport, so this is how far-away rows are found.
 async fn search_by_paging(client: &VmServiceClient, finder: &Finder) -> Result<()> {
     for from_top in [false, true] {
         if from_top {
-            evaluate(client, &dart::scroll_by_expression(None, -1e9, -1e9, false)).await?;
+            call(client, dart::scroll_by(None, -1e9, -1e9, false)).await?;
         }
         for _ in 0..MAX_SEARCH_PAGES {
-            let raw = evaluate(client, &dart::scroll_by_expression(None, 0.8, 0.8, true)).await?;
+            let raw = call(client, dart::scroll_by(None, 0.8, 0.8, true)).await?;
             let moved = records(&raw)?
                 .first()
                 .map(|f| num(f, 1) != num(f, 2))
@@ -491,6 +596,65 @@ async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_state_parses_the_stamp_and_whether_a_frame_is_pending() {
+        assert_eq!(
+            parse_frame_state("123456 true"),
+            Some(FrameState {
+                stamp: 123456,
+                scheduled: true
+            })
+        );
+        assert_eq!(
+            parse_frame_state("'0 false'"),
+            Some(FrameState {
+                stamp: 0,
+                scheduled: false
+            })
+        );
+        assert_eq!(parse_frame_state("BUSY"), None);
+        assert_eq!(parse_frame_state("12 maybe"), None);
+        assert_eq!(parse_frame_state(""), None);
+    }
+
+    #[test]
+    fn a_frame_is_done_once_a_new_one_is_drawn_or_none_is_pending() {
+        let pending = FrameState {
+            stamp: 10,
+            scheduled: true,
+        };
+        // Same frame, another still pending: keep waiting.
+        assert!(!frame_done(pending, pending));
+        // A new frame started (and, between frames, finished).
+        assert!(frame_done(
+            pending,
+            FrameState {
+                stamp: 26,
+                scheduled: true
+            }
+        ));
+        // Nothing left to draw.
+        assert!(frame_done(
+            pending,
+            FrameState {
+                stamp: 10,
+                scheduled: false
+            }
+        ));
+    }
+
+    #[test]
+    fn the_helper_reports_the_frame_clock() {
+        assert_eq!(
+            dart::frame_state(),
+            vec![("op".to_string(), "frame".to_string())]
+        );
+        let helper = dart::install_expression();
+        assert!(helper.contains("p['op'] == 'frame'"));
+        assert!(helper.contains("currentSystemFrameTimeStamp.inMicroseconds"));
+        assert!(helper.contains("hasScheduledFrame"));
+    }
+
     #[test]
     fn one_line_joins_and_trims() {
         assert_eq!(

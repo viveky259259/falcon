@@ -165,28 +165,31 @@ fn max_widget_nesting(node: Node, source: &str) -> usize {
     max_depth
 }
 
+/// Constructor calls are a capitalised name followed by sibling nodes that
+/// hold the arguments (`Center` + `selector(...)`, or `const Text` +
+/// `arguments`). The arguments, not the name, contain the nested widgets, so
+/// they are the nodes visited one level deeper.
 fn count_nesting(node: Node, source: &str, depth: usize, max: &mut usize) {
-    let kind = node.kind();
-    let is_widget_call = kind == "selector" || kind == "identifier";
-    let text = node.utf8_text(source.as_bytes()).unwrap_or("");
-
-    let new_depth = if is_widget_call
-        && text.len() > 1
-        && text.chars().next().is_some_and(|c| c.is_uppercase())
-        && (text.contains('(') || node.next_sibling().is_some_and(|n| n.kind() == "selector"))
-    {
-        depth + 1
-    } else {
-        depth
-    };
-
-    if new_depth > *max {
-        *max = new_depth;
-    }
-
     let mut cursor = node.walk();
+    let mut after_constructor = false;
     for child in node.children(&mut cursor) {
-        count_nesting(child, source, new_depth, max);
+        let child_depth = match child.kind() {
+            "identifier" | "type_identifier" => {
+                let text = &source[child.byte_range()];
+                after_constructor =
+                    text.len() > 1 && text.chars().next().is_some_and(|c| c.is_uppercase());
+                depth
+            }
+            "selector" | "arguments" if after_constructor => {
+                *max = (*max).max(depth + 1);
+                depth + 1
+            }
+            _ => {
+                after_constructor = false;
+                depth
+            }
+        };
+        count_nesting(child, source, child_depth, max);
     }
 }
 
@@ -219,6 +222,43 @@ mod tests {
         let issues = set_state_issues(src);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].line, 3);
+    }
+
+    fn nesting_of(expr: &str) -> usize {
+        let src = format!("Widget b() {{ return {expr}; }}");
+        let mut parser = DartParser::new().unwrap();
+        let tree = parser.parse(&src).unwrap();
+        let body = find_descendants_by_kind(tree.root_node(), "function_body")[0];
+        max_widget_nesting(body, &src)
+    }
+
+    #[test]
+    fn widget_nesting_counts_each_constructor_level() {
+        // Regression: the depth was only raised inside the name node, which
+        // has no children, so nesting never exceeded 1 and was never flagged.
+        assert_eq!(nesting_of("Text('x')"), 1);
+        assert_eq!(
+            nesting_of("Center(child: Padding(child: const Text('x')))"),
+            3
+        );
+        assert_eq!(nesting_of("items.map((i) => Text(i))"), 1);
+
+        let mut deep = String::from("Text('x')");
+        for _ in 0..9 {
+            deep = format!("Box(child: {deep})");
+        }
+        let src = format!(
+            "class W extends StatelessWidget {{\n  Widget build(BuildContext c) {{\n    return {deep};\n  }}\n}}"
+        );
+        let mut parser = DartParser::new().unwrap();
+        let tree = parser.parse(&src).unwrap();
+        let issues = detect_widget_issues(tree.root_node(), &src, &PathBuf::from("lib/a.dart"));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("nesting depth is 10")),
+            "{issues:?}"
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ use url::Url;
 use super::vm_events::{
     self, FrameAccumulator, FrameTiming, RebuildTracker, MAX_BUFFERED_NOTIFICATIONS,
 };
+use super::vm_message;
 
 type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const VM_SERVICE_MAX_MESSAGE_SIZE: usize = 256 << 20;
@@ -56,6 +57,15 @@ fn base64_png_dimensions(base64_png: &str) -> Option<(u32, u32)> {
 /// Inspector object group for the references Falcon asks the app to hold.
 const INSPECTOR_GROUP: &str = "falcon";
 
+/// How long Falcon waits for the VM service to answer one request. A request
+/// the app never answers (a wedged isolate, an engine RPC the embedder
+/// ignores) fails after this instead of hanging the command.
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a hot reload may take: large apps recompile for a while.
+pub const RELOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the websocket handshake with the VM service may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 // ──────────────────────────────────────────────────────────────────────
 // Launch helpers
 // ──────────────────────────────────────────────────────────────────────
@@ -63,9 +73,15 @@ const INSPECTOR_GROUP: &str = "falcon";
 /// Launch `flutter run` in the given project directory and return the
 /// Observatory / VM Service URI once it becomes available.
 pub async fn launch_flutter_run(project_path: &Path) -> Result<String> {
+    if !project_path.is_dir() {
+        bail!(
+            "Flutter project directory does not exist: {}",
+            project_path.display()
+        );
+    }
+
     let mut child = Command::new(crate::program::flutter())
-        .arg("run")
-        .arg("--observatory-port=0")
+        .args(flutter_run_args())
         .current_dir(project_path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -74,19 +90,68 @@ pub async fn launch_flutter_run(project_path: &Path) -> Result<String> {
 
     let stdout = child.stdout.take().context("No stdout from flutter run")?;
     let mut reader = BufReader::new(stdout).lines();
+    // Drain stderr so a chatty build can't fill the pipe, and keep its tail
+    // for the error message when flutter run fails before the app starts.
+    let stderr_tail = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut tail = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                push_tail(&mut tail, line);
+            }
+            tail
+        })
+    });
 
-    let uri = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+    let mut stdout_tail = Vec::new();
+    let found = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         while let Some(line) = reader.next_line().await? {
             if let Some(uri) = extract_vm_service_uri(&line) {
-                return Ok(uri);
+                return Ok::<_, anyhow::Error>(Some(uri));
             }
+            push_tail(&mut stdout_tail, line);
         }
-        anyhow::bail!("flutter run exited without printing a VM Service URI")
+        Ok(None)
     })
     .await
     .context("Timed out waiting for flutter run to start (120s)")??;
 
-    Ok(uri)
+    if let Some(uri) = found {
+        return Ok(uri);
+    }
+    let mut output = stdout_tail;
+    if let Some(task) = stderr_tail {
+        output.extend(task.await.unwrap_or_default());
+    }
+    bail!("{}", launch_failure_message(&output))
+}
+
+/// Arguments for the `flutter run` launch. The VM Service port is left to
+/// Flutter: `--observatory-port` no longer exists in current Flutter releases,
+/// and port 0 (any free port) is already the default.
+fn flutter_run_args() -> Vec<&'static str> {
+    vec!["run"]
+}
+
+const LAUNCH_OUTPUT_TAIL_LINES: usize = 15;
+
+fn push_tail(tail: &mut Vec<String>, line: String) {
+    if line.trim().is_empty() {
+        return;
+    }
+    if tail.len() == LAUNCH_OUTPUT_TAIL_LINES {
+        tail.remove(0);
+    }
+    tail.push(line);
+}
+
+fn launch_failure_message(output: &[String]) -> String {
+    let mut message = String::from("flutter run exited without printing a VM Service URI");
+    if !output.is_empty() {
+        message.push_str("; flutter output:\n");
+        message.push_str(&output.join("\n"));
+    }
+    message
 }
 
 fn extract_vm_service_uri(line: &str) -> Option<String> {
@@ -176,6 +241,8 @@ pub struct VmServiceClient {
     next_id: AtomicU64,
     /// Stream subscriptions and the frame/rebuild/service state built from them.
     events: Mutex<EventState>,
+    /// Deadline for each request; see [`DEFAULT_RPC_TIMEOUT`].
+    rpc_timeout: Duration,
     /// The main isolate ID discovered at connect time.
     pub isolate_id: String,
 }
@@ -195,6 +262,12 @@ impl VmServiceClient {
     /// Connect to the Dart VM Service at the given URI (http://, ws://, or a
     /// DevTools-prefixed URL containing `?uri=`).
     pub async fn connect(uri: &str) -> Result<Self> {
+        Self::connect_with_timeout(uri, DEFAULT_RPC_TIMEOUT).await
+    }
+
+    /// [`connect`](Self::connect), failing any request the VM service doesn't
+    /// answer within `rpc_timeout`.
+    pub async fn connect_with_timeout(uri: &str, rpc_timeout: Duration) -> Result<Self> {
         let normalized_uri = normalize_vm_service_uri(uri)?;
         let websocket_uri = convert_to_websocket_url(&normalized_uri);
 
@@ -204,8 +277,16 @@ impl VmServiceClient {
             ..WebSocketConfig::default()
         };
 
-        let (socket, _) = connect_async_with_config(websocket_uri.as_str(), Some(config), false)
+        let handshake = connect_async_with_config(websocket_uri.as_str(), Some(config), false);
+        let connect_timeout = CONNECT_TIMEOUT.min(rpc_timeout);
+        let (socket, _) = tokio::time::timeout(connect_timeout, handshake)
             .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "VM Service at {websocket_uri} did not accept a connection within {}",
+                    seconds(connect_timeout)
+                )
+            })?
             .with_context(|| format!("Cannot connect to VM Service at {}", websocket_uri))?;
 
         let client = Self {
@@ -213,13 +294,14 @@ impl VmServiceClient {
             notification_buffer: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             events: Mutex::new(EventState::default()),
+            rpc_timeout,
             isolate_id: String::new(),
         };
 
-        client
-            .call("getVersion", json!({}))
-            .await
-            .context("Connected transport but VM service did not respond to getVersion")?;
+        client.call("getVersion", json!({})).await.map_err(|err| {
+            // Inline the cause: the CLI prints only the outermost message.
+            anyhow::anyhow!("Connected to the VM Service, but `getVersion` failed: {err:#}")
+        })?;
 
         let vm_info = client.call("getVM", json!({})).await?;
         let isolate_id = client.detect_main_isolate(&vm_info).await?;
@@ -229,6 +311,7 @@ impl VmServiceClient {
             notification_buffer: client.notification_buffer,
             next_id: client.next_id,
             events: client.events,
+            rpc_timeout,
             isolate_id,
         })
     }
@@ -281,12 +364,22 @@ impl VmServiceClient {
 
     /// Enable Flutter-specific service extensions required for diagnostics.
     pub async fn enable_extensions(&self) -> Result<()> {
-        let _ = self
-            .call(
-                "ext.flutter.debugAllowBanner",
-                json!({"isolateId": self.isolate_id, "enabled": "false"}),
-            )
-            .await;
+        // A paused isolate does not answer service extensions until it is
+        // resumed, so calling one would hang every command, including
+        // `devtools debugger --action resume`.
+        let paused = self
+            .get_isolate()
+            .await
+            .map(|isolate| isolate_is_paused(&isolate))
+            .unwrap_or(false);
+        if !paused {
+            let _ = self
+                .call(
+                    "ext.flutter.debugAllowBanner",
+                    json!({"isolateId": self.isolate_id, "enabled": "false"}),
+                )
+                .await;
+        }
 
         let _ = self
             .call(
@@ -454,6 +547,17 @@ impl VmServiceClient {
     /// Tries the new `getRootWidgetTree` first, falling back to `getRootWidgetSummaryTree`
     /// for older Flutter SDKs.
     pub async fn get_root_widget_tree(&self) -> Result<Value> {
+        self.root_widget_tree(false).await
+    }
+
+    /// Like [`Self::get_root_widget_tree`], but asks Flutter to attach a
+    /// `textPreview` (the rendered text) to each text widget, so text changes
+    /// show up in diffs. Older SDKs fall back to the summary tree without text.
+    pub async fn get_root_widget_tree_with_text(&self) -> Result<Value> {
+        self.root_widget_tree(true).await
+    }
+
+    async fn root_widget_tree(&self, with_previews: bool) -> Result<Value> {
         if let Ok(value) = self
             .call(
                 "ext.flutter.inspector.getRootWidgetTree",
@@ -461,7 +565,7 @@ impl VmServiceClient {
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
                     "isSummaryTree": true,
-                    "withPreviews": false,
+                    "withPreviews": with_previews,
                 }),
             )
             .await
@@ -507,9 +611,7 @@ impl VmServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        tokio::time::timeout(timeout, self.call(method, params))
-            .await
-            .with_context(|| format!("`{method}` did not answer within {}s", timeout.as_secs()))?
+        self.call_with_timeout(method, params, timeout).await
     }
 
     /// Fetch the currently-selected widget node from the inspector, if any.
@@ -529,13 +631,14 @@ impl VmServiceClient {
     /// Trigger a hot reload via `reloadSources`. When `force` is true, the VM reloads
     /// even if no source changes are detected; `pause` keeps execution paused after reload.
     pub async fn reload_sources(&self, force: bool, pause: bool) -> Result<Value> {
-        self.call(
+        self.call_with_timeout(
             "reloadSources",
             json!({
                 "isolateId": self.isolate_id,
                 "force": force,
                 "pause": pause,
             }),
+            RELOAD_TIMEOUT,
         )
         .await
     }
@@ -800,26 +903,43 @@ impl VmServiceClient {
             .await
     }
 
+    /// Collect notifications from `stream_ids` for `duration`, keeping only
+    /// events that match `keep` and stopping early once `max_events` match.
     pub async fn collect_stream_events(
         &self,
         stream_ids: &[&str],
         duration: Duration,
         max_events: usize,
+        keep: impl Fn(&Value) -> bool,
     ) -> Result<Vec<Value>> {
         let deadline = Instant::now() + duration;
         let mut socket = self.socket.lock().await;
 
+        let mut newly_subscribed = Vec::new();
         for stream_id in stream_ids {
-            let _ = self
+            let listened = self
                 .call_with_socket(
                     &mut socket,
                     "streamListen",
                     json!({ "streamId": stream_id }),
+                    self.rpc_timeout,
                 )
                 .await;
+            if listened.is_ok() {
+                newly_subscribed.push(*stream_id);
+            }
         }
 
-        let mut events = self.drain_buffered_notifications(max_events).await;
+        // DDS replays its stored history (up to thousands of old Stdout,
+        // Logging and Extension events) to a new subscriber before it replies
+        // to `streamListen`. Drop it so the window only holds events from now
+        // on; otherwise stale history fills `max_events` and the window ends
+        // at once.
+        self.take_buffered(|event| is_replayed_history(event, &newly_subscribed))
+            .await;
+
+        let mut events = self.take_buffered(&keep).await;
+        events.truncate(max_events);
         while Instant::now() < deadline && events.len() < max_events {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let next = match tokio::time::timeout(remaining, socket.next()).await {
@@ -831,40 +951,28 @@ impl VmServiceClient {
                 break;
             };
 
-            match message.context("Failed to read from VM Service websocket")? {
-                Message::Text(text) => {
-                    if let Some(event) = parse_stream_notification(&text)? {
-                        events.push(event);
-                    }
-                }
-                Message::Binary(bytes) => {
-                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                        if let Some(event) = parse_stream_notification(&text)? {
-                            events.push(event);
-                        }
-                    }
-                }
+            let text = match message.context("Failed to read from VM Service websocket")? {
+                Message::Text(text) => text,
+                Message::Binary(bytes) => match String::from_utf8(bytes.to_vec()) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
                 Message::Close(frame) => {
                     if let Some(frame) = frame {
                         bail!("VM Service connection closed: {}", frame.reason);
                     }
                     bail!("VM Service connection closed");
                 }
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            };
+            if let Some(event) = parse_stream_notification(&text)? {
+                if keep(&event) {
+                    events.push(event);
+                }
             }
         }
 
         Ok(events)
-    }
-
-    async fn drain_buffered_notifications(&self, max_events: usize) -> Vec<Value> {
-        let mut buffered = self.notification_buffer.lock().await;
-        if max_events == 0 || buffered.is_empty() {
-            return Vec::new();
-        }
-
-        let take_count = buffered.len().min(max_events);
-        buffered.drain(..take_count).collect()
     }
 
     // ── Low-level RPC ───────────────────────────────────────────────
@@ -883,16 +991,34 @@ impl VmServiceClient {
         buffered.push(event);
     }
 
+    /// Send one request and wait for its answer, for at most the client's
+    /// request timeout.
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let mut socket = self.socket.lock().await;
-        self.call_with_socket(&mut socket, method, params).await
+        self.call_with_timeout(method, params, self.rpc_timeout)
+            .await
     }
 
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let mut socket = self.socket.lock().await;
+        self.call_with_socket(&mut socket, method, params, timeout)
+            .await
+    }
+
+    /// Send one request on `socket` and wait up to `timeout` for its answer,
+    /// buffering the stream notifications that arrive meanwhile. An answer
+    /// that comes after the timeout is skipped by later calls, which each wait
+    /// for their own id.
     async fn call_with_socket(
         &self,
         socket: &mut WsStream,
         method: &str,
         params: Value,
+        timeout: Duration,
     ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = json!({
@@ -902,39 +1028,65 @@ impl VmServiceClient {
             "params": params,
         });
         let payload = serde_json::to_string(&request)?;
+        let mut unreadable = None;
+        let exchange = self.exchange(socket, payload, id, &mut unreadable);
+        let Ok(answer) = tokio::time::timeout(timeout, exchange).await else {
+            let mut message = format!(
+                "VM Service did not answer `{method}` within {}",
+                seconds(timeout)
+            );
+            if let Some(err) = unreadable {
+                message.push_str(&format!(
+                    "; it sent a message Falcon could not read ({err})"
+                ));
+            }
+            bail!(message);
+        };
+        answer
+    }
 
+    /// Write `payload`, then read messages until the answer to `id` arrives.
+    /// The last message that could not be parsed is kept in `unreadable`, so a
+    /// timeout can say why no answer was recognized.
+    async fn exchange(
+        &self,
+        socket: &mut WsStream,
+        payload: String,
+        id: u64,
+        unreadable: &mut Option<String>,
+    ) -> Result<Value> {
         socket
             .send(Message::Text(payload))
             .await
             .context("Failed to write to VM Service websocket")?;
 
         while let Some(message) = socket.next().await {
-            match message.context("Failed to read from VM Service websocket")? {
-                Message::Text(text) => {
-                    if let Some(result) = parse_response(&text, id)? {
-                        return Ok(result);
-                    }
-                    if let Some(event) = parse_stream_notification(&text)? {
-                        self.buffer_notification(event).await;
-                    }
-                }
-                Message::Binary(bytes) => {
-                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                        if let Some(result) = parse_response(&text, id)? {
-                            return Ok(result);
-                        }
-                        if let Some(event) = parse_stream_notification(&text)? {
-                            self.buffer_notification(event).await;
-                        }
-                    }
-                }
+            let text = match message.context("Failed to read from VM Service websocket")? {
+                Message::Text(text) => text.to_string(),
+                Message::Binary(bytes) => match String::from_utf8(bytes.to_vec()) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
                 Message::Close(frame) => {
                     if let Some(frame) = frame {
                         bail!("VM Service connection closed: {}", frame.reason);
                     }
                     bail!("VM Service connection closed");
                 }
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            };
+            let value = match vm_message::parse(&text) {
+                Ok(value) => value,
+                Err(err) => {
+                    *unreadable = Some(err);
+                    continue;
+                }
+            };
+            if let Some(result) = response_to(&value, id)? {
+                return Ok(result);
+            }
+            if let Some(event) = stream_notification(&value) {
+                self.buffer_notification(event).await;
             }
         }
 
@@ -942,11 +1094,24 @@ impl VmServiceClient {
     }
 }
 
-fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
-    let Ok(resp) = serde_json::from_str::<Value>(message) else {
-        return Ok(None);
-    };
+/// A duration in whole seconds, or in milliseconds when under a second.
+fn seconds(duration: Duration) -> String {
+    if duration >= Duration::from_secs(1) {
+        format!("{}s", duration.as_secs())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
+}
 
+fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
+    match vm_message::parse(message) {
+        Ok(resp) => response_to(&resp, expected_id),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The result carried by `resp` if it answers request `expected_id`.
+fn response_to(resp: &Value, expected_id: u64) -> Result<Option<Value>> {
     if resp.get("id").and_then(|id| id.as_u64()) != Some(expected_id) {
         return Ok(None);
     }
@@ -959,15 +1124,34 @@ fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
 }
 
 fn parse_stream_notification(message: &str) -> Result<Option<Value>> {
-    let Ok(resp) = serde_json::from_str::<Value>(message) else {
-        return Ok(None);
-    };
+    Ok(vm_message::parse(message)
+        .ok()
+        .and_then(|resp| stream_notification(&resp)))
+}
 
+/// The event carried by `resp` if it is a stream notification.
+fn stream_notification(resp: &Value) -> Option<Value> {
     if resp.get("method").and_then(|method| method.as_str()) != Some("streamNotify") {
-        return Ok(None);
+        return None;
     }
+    resp.get("params").cloned()
+}
 
-    Ok(resp.get("params").cloned())
+/// Whether a `getIsolate` response reports the isolate as paused
+/// (`PauseInterrupted`, `PauseBreakpoint`, `PauseStart`, …).
+fn isolate_is_paused(isolate: &Value) -> bool {
+    isolate["pauseEvent"]["kind"]
+        .as_str()
+        .is_some_and(|kind| kind.starts_with("Pause"))
+}
+
+/// Whether a buffered notification belongs to a stream this client subscribed
+/// to just now. Such events arrived with the `streamListen` reply, so they are
+/// DDS history, not events from the collection window.
+fn is_replayed_history(event: &Value, newly_subscribed: &[&str]) -> bool {
+    event["streamId"]
+        .as_str()
+        .is_some_and(|stream| newly_subscribed.contains(&stream))
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -1016,6 +1200,118 @@ impl RenderingStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flutter_run_args_avoid_removed_observatory_flag() {
+        // Flutter 3.x rejects `--observatory-port` ("Could not find an option
+        // named"), which broke every launch-mode runtime command.
+        let args = flutter_run_args();
+        assert_eq!(args.first(), Some(&"run"));
+        assert!(!args.iter().any(|arg| arg.contains("observatory")));
+    }
+
+    #[test]
+    fn launch_failure_message_includes_flutter_output() {
+        let mut tail = Vec::new();
+        for i in 0..20 {
+            push_tail(&mut tail, format!("line {i}"));
+        }
+        push_tail(&mut tail, "   ".to_string());
+        assert_eq!(tail.len(), LAUNCH_OUTPUT_TAIL_LINES);
+        assert_eq!(tail.last().map(String::as_str), Some("line 19"));
+
+        let message = launch_failure_message(&["Error: No pubspec.yaml file found.".into()]);
+        assert!(message.contains("without printing a VM Service URI"));
+        assert!(message.contains("No pubspec.yaml file found"));
+        assert_eq!(
+            launch_failure_message(&[]),
+            "flutter run exited without printing a VM Service URI"
+        );
+    }
+
+    #[test]
+    fn isolate_is_paused_recognises_pause_events() {
+        let isolate = |kind: &str| json!({ "pauseEvent": { "kind": kind } });
+        assert!(isolate_is_paused(&isolate("PauseInterrupted")));
+        assert!(isolate_is_paused(&isolate("PauseBreakpoint")));
+        assert!(!isolate_is_paused(&isolate("Resume")));
+        assert!(!isolate_is_paused(&json!({})));
+    }
+
+    #[test]
+    fn replayed_history_is_limited_to_newly_subscribed_streams() {
+        let stdout = json!({ "streamId": "Stdout", "event": { "kind": "WriteEvent" } });
+        let extension = json!({ "streamId": "Extension", "event": { "kind": "Extension" } });
+        let subscribed = ["Stdout", "Logging"];
+        assert!(is_replayed_history(&stdout, &subscribed));
+        // Extension was already subscribed earlier, so its buffered events are live.
+        assert!(!is_replayed_history(&extension, &subscribed));
+        assert!(!is_replayed_history(&json!({}), &subscribed));
+    }
+
+    /// A minimal VM service that, like DDS, replays stream history before it
+    /// replies to `streamListen`, then sends one live event.
+    async fn spawn_replaying_vm_service() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let notify = |n: u32| {
+                Message::Text(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "streamNotify",
+                        "params": { "streamId": "Stdout", "event": { "n": n } }
+                    })
+                    .to_string(),
+                )
+            };
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let result = match request["method"].as_str() {
+                    Some("getVM") => {
+                        json!({ "isolates": [{ "id": "isolates/1", "name": "main" }] })
+                    }
+                    Some("streamListen") => {
+                        for n in 0..3 {
+                            ws.send(notify(n)).await.unwrap();
+                        }
+                        json!({ "type": "Success" })
+                    }
+                    _ => json!({ "type": "Success" }),
+                };
+                let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+                ws.send(Message::Text(reply.to_string())).await.unwrap();
+                if request["method"] == "streamListen" {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    ws.send(notify(99)).await.unwrap();
+                }
+            }
+        });
+        format!("ws://{addr}/ws")
+    }
+
+    #[tokio::test]
+    async fn collect_stream_events_skips_replayed_history() {
+        let uri = spawn_replaying_vm_service().await;
+        let client = VmServiceClient::connect(&uri).await.unwrap();
+        let events = client
+            .collect_stream_events(&["Stdout"], Duration::from_millis(400), 2, |_| true)
+            .await
+            .unwrap();
+        let ns: Vec<_> = events.iter().map(|e| e["event"]["n"].clone()).collect();
+        assert_eq!(ns, vec![json!(99)]);
+    }
+
+    #[tokio::test]
+    async fn launch_flutter_run_rejects_missing_project_directory() {
+        let err = launch_flutter_run(Path::new("/nonexistent/falcon-flutter-project"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not exist"), "{err}");
+    }
 
     #[test]
     fn scale_to_fit_keeps_a_tall_painted_area_under_the_limit() {

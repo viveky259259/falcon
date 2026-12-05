@@ -59,7 +59,10 @@ pub fn export_prometheus(snapshot: &AnalysisSnapshot) -> String {
 
     output.push_str("# HELP falcon_rule_violations Violations per rule\n");
     output.push_str("# TYPE falcon_rule_violations gauge\n");
-    for (rule, count) in &snapshot.rule_counts {
+    // Sorted, so repeated exports produce identical, diffable output.
+    let mut rules: Vec<_> = snapshot.rule_counts.iter().collect();
+    rules.sort();
+    for (rule, count) in rules {
         output.push_str(&format!(
             "falcon_rule_violations{{rule=\"{}\"}} {}\n",
             rule, count

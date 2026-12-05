@@ -50,17 +50,21 @@ pub fn load_learning_db(root: &Path) -> anyhow::Result<LearningDatabase> {
     if !path.exists() {
         return Ok(LearningDatabase::default());
     }
-    let content = std::fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&content)?)
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", path.display(), e))?;
+    serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid JSON in {}: {}", path.display(), e))
 }
 
 /// Save the learning database.
 pub fn save_learning_db(root: &Path, db: &LearningDatabase) -> anyhow::Result<()> {
     let data_dir = root.join(".falcon-data");
-    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| anyhow::anyhow!("Failed to create {}: {}", data_dir.display(), e))?;
     let path = root.join(LEARNING_DB_FILE);
     let json = serde_json::to_string_pretty(db)?;
-    std::fs::write(&path, json)?;
+    std::fs::write(&path, json)
+        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", path.display(), e))?;
     Ok(())
 }
 
@@ -111,7 +115,7 @@ pub fn record_project(db_root: &Path, project_root: &Path) -> anyhow::Result<Pro
         .iter()
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    top_violations.sort_by_key(|e| std::cmp::Reverse(e.1));
+    top_violations.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let profile = ProjectProfile {
         project_id,
@@ -169,14 +173,14 @@ pub fn derive_insights(db: &LearningDatabase) -> CrossProjectInsights {
     let most_arch = db
         .architecture_distribution
         .iter()
-        .max_by_key(|(_, v)| *v)
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "unknown".to_string());
 
     let most_sm = db
         .state_mgmt_distribution
         .iter()
-        .max_by_key(|(_, v)| *v)
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "unknown".to_string());
 
@@ -185,7 +189,7 @@ pub fn derive_insights(db: &LearningDatabase) -> CrossProjectInsights {
         .iter()
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    top_rules.sort_by_key(|e| std::cmp::Reverse(e.1));
+    top_rules.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_rules.truncate(10);
 
     let scores: Vec<f64> = db
@@ -235,7 +239,7 @@ pub fn print_insights(insights: &CrossProjectInsights) {
     println!();
 
     if insights.total_projects == 0 {
-        println!("  No project data yet. Record with: falcon learn --project /path/to/project");
+        println!("  No project data yet. Record one with: falcon x learn <project> --db <db>");
         println!();
         return;
     }

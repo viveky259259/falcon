@@ -1,4 +1,5 @@
 mod defaults;
+pub mod lint;
 pub mod validator;
 
 pub use defaults::*;
@@ -58,22 +59,56 @@ impl FalconConfig {
         };
         let contents = std::fs::read_to_string(&file)
             .map_err(|e| anyhow::anyhow!("Cannot read config {}: {}", file.display(), e))?;
-        Ok(serde_yaml::from_str(&contents)?)
+        Self::parse_checked(&contents, &file)
     }
 
+    /// Load the configuration that applies to `path`.
+    ///
+    /// - A directory uses its own `falcon.yaml`.
+    /// - A `.yaml`/`.yml` file is read as the config itself.
+    /// - Any other file (e.g. `lib/main.dart`) uses the nearest `falcon.yaml`
+    ///   in its parent directories.
+    ///
+    /// Falls back to the defaults when no config file is found.
     pub fn load(path: &Path) -> Result<Self> {
-        let config_path = if path.is_file() {
-            path.to_path_buf()
-        } else {
-            path.join("falcon.yaml")
-        };
-        if config_path.exists() {
-            let contents = std::fs::read_to_string(&config_path)?;
-            let config: FalconConfig = serde_yaml::from_str(&contents)?;
-            Ok(config)
-        } else {
-            Ok(FalconConfig::default())
+        match Self::config_path_for(path) {
+            Some(config_path) => {
+                let contents = std::fs::read_to_string(&config_path)?;
+                Self::parse_checked(&contents, &config_path)
+            }
+            None => Ok(FalconConfig::default()),
         }
+    }
+
+    fn config_path_for(path: &Path) -> Option<std::path::PathBuf> {
+        if !path.is_file() {
+            let candidate = path.join("falcon.yaml");
+            return candidate.is_file().then_some(candidate);
+        }
+        let is_yaml = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("yaml" | "yml")
+        );
+        if is_yaml {
+            return Some(path.to_path_buf());
+        }
+        // Walk up from the absolute path, so `main.dart` given inside `lib/`
+        // still reaches the project's `falcon.yaml` one level up.
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        absolute
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join("falcon.yaml"))
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// Parse config text, then report unknown keys and rule names (warnings,
+    /// or an error when `FALCON_STRICT_CONFIG` is set).
+    fn parse_checked(contents: &str, source: &Path) -> Result<Self> {
+        let config: FalconConfig = serde_yaml::from_str(contents)?;
+        let raw: serde_yaml::Value = serde_yaml::from_str(contents)?;
+        lint::report(source, &lint::lint(&raw, &config))?;
+        Ok(config)
     }
 }
 
@@ -304,6 +339,60 @@ mod tests {
     }
 
     use super::*;
+
+    const CUSTOM_CONFIG: &str = "metrics:\n  cyclomatic_complexity: 7\n";
+
+    fn write(path: &Path, contents: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn load_dart_file_uses_nearest_ancestor_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("falcon.yaml"), CUSTOM_CONFIG);
+        let dart = tmp.path().join("lib/src/main.dart");
+        write(
+            &dart,
+            "import 'package:flutter/material.dart';\nvoid main() {}\n",
+        );
+
+        let cfg = FalconConfig::load(&dart).unwrap();
+        assert_eq!(cfg.metrics.cyclomatic_complexity, 7);
+    }
+
+    #[test]
+    fn load_dart_file_without_config_uses_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dart = tmp.path().join("lib/main.dart");
+        write(&dart, "class Bad {}\n");
+
+        let cfg = FalconConfig::load(&dart).unwrap();
+        let defaults = FalconConfig::default();
+        assert_eq!(
+            cfg.metrics.cyclomatic_complexity,
+            defaults.metrics.cyclomatic_complexity
+        );
+    }
+
+    #[test]
+    fn load_yaml_file_reads_it_as_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let yaml = tmp.path().join("custom.yaml");
+        write(&yaml, CUSTOM_CONFIG);
+
+        let cfg = FalconConfig::load(&yaml).unwrap();
+        assert_eq!(cfg.metrics.cyclomatic_complexity, 7);
+    }
+
+    #[test]
+    fn load_directory_reads_its_falcon_yaml() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("falcon.yaml"), CUSTOM_CONFIG);
+
+        let cfg = FalconConfig::load(tmp.path()).unwrap();
+        assert_eq!(cfg.metrics.cyclomatic_complexity, 7);
+    }
 
     #[test]
     fn preflight_config_default_is_empty() {
