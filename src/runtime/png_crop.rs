@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 /// `None` when the image already fits, so the caller can keep the original
 /// bytes.
 pub fn crop_top_left(png_bytes: &[u8], max_width: u32, max_height: u32) -> Result<Option<Vec<u8>>> {
-    let mut reader = png::Decoder::new(png_bytes)
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
         .read_info()
         .context("The screenshot is not a readable PNG")?;
     let (width, height) = {
@@ -17,7 +17,10 @@ pub fn crop_top_left(png_bytes: &[u8], max_width: u32, max_height: u32) -> Resul
     if max_width == 0 || max_height == 0 || (width <= max_width && height <= max_height) {
         return Ok(None);
     }
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .context("The screenshot PNG is too large to decode")?;
+    let mut pixels = vec![0; buffer_size];
     let frame = reader
         .next_frame(&mut pixels)
         .context("The screenshot PNG could not be decoded")?;
@@ -96,8 +99,10 @@ mod tests {
     }
 
     fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-        let mut reader = png::Decoder::new(bytes).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size()];
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let frame = reader.next_frame(&mut pixels).unwrap();
         pixels.truncate(frame.buffer_size());
         (frame.width, frame.height, pixels)

@@ -147,6 +147,31 @@ fn test_cpu_no_samples() {
     assert!(summary.top_functions.is_empty());
 }
 
+#[test]
+fn test_cpu_resolves_function_table_indices() {
+    // `getCpuSamples` reports stack frames as indices into `functions`;
+    // runtime-check used to read them as objects and print `<unknown>`.
+    let mut snapshot = make_snapshot(0.0, mb(50.0), 8.0, 0);
+    snapshot.cpu_samples = json!({
+        "sampleCount": 3,
+        "functions": [
+            { "function": { "name": "main" } },
+            { "function": { "name": "layout" } }
+        ],
+        "samples": [
+            { "stack": [1, 0], "vmTag": "Dart" },
+            { "stack": [1, 0], "vmTag": "Dart" },
+            { "stack": [0], "vmTag": "Dart" }
+        ]
+    });
+    let summary = analyze_cpu(&[snapshot]);
+    assert_eq!(summary.total_samples, 3);
+    assert_eq!(
+        summary.top_functions,
+        vec![("layout".to_string(), 2), ("main".to_string(), 1)]
+    );
+}
+
 // ── Full report tests ────────────────────────────────────────────────
 
 #[test]

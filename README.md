@@ -5,9 +5,9 @@
 ![Falcon AI Score](https://img.shields.io/badge/Falcon_AI_Score-72/100-yellow)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Rules](https://img.shields.io/badge/rules-61%2B-brightgreen)
-![Tests](https://img.shields.io/badge/tests-2827-brightgreen)
+![Tests](https://img.shields.io/badge/tests-3201-brightgreen)
 
-Falcon is the only Flutter linter specifically designed to catch the bugs AI tools leave behind — missing dispose() calls, empty catch blocks, unawaited futures, hardcoded credentials, and 60 other rules. It's 10-100x faster than alternatives, scores your code 0-100, and integrates with AI tools via MCP for real-time self-correction.
+Falcon is the only Flutter linter specifically designed to catch the bugs AI tools leave behind — missing dispose() calls, empty catch blocks, unawaited futures, hardcoded credentials, and 60 other rules. It checks a 2,000-file app in about 6 seconds on an 18-core Mac, scores your code 0-100, and integrates with AI tools via MCP for real-time self-correction.
 
 ## Quick Start
 
@@ -23,7 +23,7 @@ npm install -g falcon-flutter
 cargo binstall falcon-flutter
 cargo install falcon-flutter
 
-# Score your project (2 seconds)
+# Score your project
 falcon score .
 
 # Review changed Dart files for a PR
@@ -159,6 +159,8 @@ What the running-app tools have been run on:
 | Flutter web | `screenshot` is not supported; the other tools are not tested |
 | Profile and release builds | `widget_tree` and `interact` do not work; they need a debug build |
 
+Every MCP call is recorded under `.falcon-data/sessions/`. `falcon x session report .` turns the newest session into a page: each step Falcon took, with its arguments, results, timing and screenshots. The same view runs inside Flutter DevTools as a **Falcon** tab, live while the agent works, when the app has `falcon_cli` as a dev dependency. See [docs/mcp.md](docs/mcp.md#session-recording-and-report).
+
 Falcon runs the app, sends taps and text, returns the logs, reloads and runs tests. It does not write the fix: the agent does, with its own editing tools. The evidence page lists what one recorded run does and does not show.
 
 ## CI/CD Integration
@@ -195,15 +197,20 @@ requirement.
 
 ## Performance
 
-Falcon is written in Rust with rayon parallelism and tree-sitter parsing:
+Falcon is written in Rust with rayon parallelism and tree-sitter parsing. Times on
+open-source Flutter apps, measured with a release build on an Apple M5 Max (18
+cores), median of 3 runs:
 
-| Project Size | Analysis Time |
-|---|---|
-| 50 files | ~0.5s |
-| 200 files | ~1.5s |
-| 500 files | ~3s |
+| Project | Dart files | Lines | `falcon check` | `falcon score` | Peak memory (`check`) |
+|---|---:|---:|---:|---:|---:|
+| [provider_shopper](https://github.com/flutter/samples/tree/main/provider_shopper) | 11 | 691 | 0.05 s | 0.02 s | 17 MB |
+| [flutter_todos](https://github.com/felangel/bloc/tree/master/examples/flutter_todos) | 75 | 5,178 | 0.14 s | 0.11 s | 25 MB |
+| [LocalSend](https://github.com/localsend/localsend) | 250 | 29,874 | 0.76 s | 0.69 s | 60 MB |
+| [AppFlowy](https://github.com/AppFlowy-IO/AppFlowy) | 1,974 | 305,635 | 6.4 s | 6.0 s | 303 MB |
 
-Compare: `dart analyze` takes 30-70 seconds on the same projects.
+`falcon check` includes saving the project graph (`.falcon-data/project-graph.json`);
+`falcon graph` alone takes 0.5 s on AppFlowy. Expect slower times on machines with
+fewer cores.
 
 ## Documentation
 

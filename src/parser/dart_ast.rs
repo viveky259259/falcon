@@ -86,32 +86,109 @@ pub fn is_control_flow(node: Node) -> bool {
     )
 }
 
-/// Name of a declaration (class, function, method, getter, ...).
-///
-/// Prefers the grammar's `name` field: the return type comes first in a
-/// signature, so a positional scan would report `Future` for
-/// `Future<void> main()`.
 pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    // Prefer the grammar's `name` field: the first identifier child can be a
+    // return type (`dynamic f()`, `String g()`), not the declared name.
     if let Some(name) = node.child_by_field_name("name") {
         return Some(&source[name.byte_range()]);
     }
-    let mut cursor = node.walk();
-    let children: Vec<Node<'a>> = node.children(&mut cursor).collect();
-    // A method_signature wraps a function/getter/setter signature that holds the name.
-    if let Some(inner) = children.iter().find_map(|child| {
-        matches!(
-            child.kind(),
-            "function_signature" | "getter_signature" | "setter_signature"
-        )
-        .then(|| child.child_by_field_name("name"))
-        .flatten()
-    }) {
-        return Some(&source[inner.byte_range()]);
+    // In a signature the return type comes first as a `type_identifier`
+    // (`Future<void> _press(...)`), so the name is the first `identifier`.
+    if matches!(
+        node.kind(),
+        "function_signature" | "getter_signature" | "setter_signature"
+    ) {
+        let mut cursor = node.walk();
+        let name = node
+            .children(&mut cursor)
+            .find(|c| c.kind() == "identifier")
+            .map(|c| &source[c.byte_range()]);
+        if name.is_some() {
+            return name;
+        }
     }
-    children
-        .iter()
-        .find(|child| child.kind() == "identifier" || child.kind() == "type_identifier")
-        .map(|child| &source[child.byte_range()])
+    if node.kind() == "operator_signature" {
+        if let Some(name) = operator_name(node, source) {
+            return Some(name);
+        }
+    }
+    if node.kind() == "method_signature" {
+        let mut cursor = node.walk();
+        let inner = node.children(&mut cursor).find(|c| {
+            matches!(
+                c.kind(),
+                "function_signature" | "getter_signature" | "setter_signature"
+            )
+        });
+        if let Some(inner) = inner {
+            if let Some(name) = get_declaration_name(inner, source) {
+                return Some(name);
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "identifier" || child.kind() == "type_identifier" {
+            return Some(&source[child.byte_range()]);
+        }
+    }
+    // For method_signature, the name lives inside a nested signature
+    // (function, getter, setter, operator or constructor).
+    let mut cursor2 = node.walk();
+    for child in node.children(&mut cursor2) {
+        if child.kind().ends_with("_signature") {
+            // A named constructor's `name` field spans several nodes
+            // (`Q`, `.`, `named`); take them all so it reads `Q.named`.
+            let mut c = child.walk();
+            let parts: Vec<Node> = child.children_by_field_name("name", &mut c).collect();
+            if let (Some(first), Some(last)) = (parts.first(), parts.last()) {
+                return Some(&source[first.start_byte()..last.end_byte()]);
+            }
+            if child.kind() == "operator_signature" {
+                if let Some(name) = operator_name(child, source) {
+                    return Some(name);
+                }
+            }
+            let mut inner = child.walk();
+            for inner_child in child.children(&mut inner) {
+                if inner_child.kind() == "identifier" {
+                    return Some(&source[inner_child.byte_range()]);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `bool operator ==(Object other)` → `"operator =="`: an operator has no
+/// identifier, so name it from the keyword up to its parameters rather than
+/// by its return type.
+fn operator_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    let mut start = None;
+    let mut end = node.end_byte();
+    let mut cursor = node.walk();
+    for part in node.children(&mut cursor) {
+        match part.kind() {
+            "operator" => start = Some(part.start_byte()),
+            "formal_parameter_list" => end = part.start_byte(),
+            _ => {}
+        }
+    }
+    start.map(|start| source[start..end].trim())
+}
+
+/// The signature node that owns a function's parameters: the nested
+/// signature for a `method_signature`, otherwise the node itself.
+pub fn inner_signature(node: Node) -> Node {
+    if node.kind() == "method_signature" {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind().ends_with("_signature") {
+                return child;
+            }
+        }
+    }
+    node
 }
 
 pub fn get_function_parameters(node: Node) -> Vec<Node> {
@@ -133,15 +210,21 @@ pub fn get_function_parameters(node: Node) -> Vec<Node> {
     params
 }
 
+/// The `function_body` that belongs to a signature node.
+///
+/// The body is the signature's next sibling. Top-level functions are
+/// siblings in `program`, so searching the parent for any body would return
+/// the first function's body for all of them. Pass a method's
+/// `method_signature`, not the `function_signature` nested inside it: the
+/// nested one has no sibling body, so callers that walk both kinds see each
+/// method once.
 pub fn get_function_body(node: Node) -> Option<Node> {
-    let parent = node.parent()?;
-    let mut cursor = parent.walk();
-    // `.find()` cannot be used: the yielded `Node` borrows from `cursor`,
-    // so returning it from a closure outlives the cursor (E0597).
-    #[allow(clippy::manual_find)]
-    for child in parent.children(&mut cursor) {
-        if child.kind() == "function_body" {
-            return Some(child);
+    let mut sibling = node.next_named_sibling();
+    while let Some(candidate) = sibling {
+        match candidate.kind() {
+            "function_body" => return Some(candidate),
+            "comment" | "documentation_comment" => sibling = candidate.next_named_sibling(),
+            _ => return None,
         }
     }
     None
@@ -269,6 +352,27 @@ mod tests {
     }
 
     #[test]
+    fn get_declaration_name_names_operators_not_their_return_type() {
+        let src = "class V {\n\
+                     bool operator ==(Object o) => true;\n\
+                     int operator [](int i) => i;\n\
+                     operator []=(int i, int v) {}\n\
+                     V operator -() => this;\n\
+                   }";
+        let tree = parse(src);
+        let root = tree.root_node();
+        let names = |kind: &str| -> Vec<&str> {
+            find_descendants_by_kind(root, kind)
+                .into_iter()
+                .filter_map(|n| get_declaration_name(n, src))
+                .collect()
+        };
+        let expected = ["operator ==", "operator []", "operator []=", "operator -"];
+        assert_eq!(names("operator_signature"), expected);
+        assert_eq!(names("method_signature"), expected);
+    }
+
+    #[test]
     fn get_declaration_name_extracts_class_name_and_handles_anonymous() {
         let src = "class Widget {} void main() { { } }";
         let tree = parse(src);
@@ -289,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn get_declaration_name_skips_return_types() {
+    fn get_declaration_name_handles_generics_getters_and_methods() {
         let src = "Future<void> main() async {}\n\
                    int add(int a) => a;\n\
                    class W {\n\
@@ -316,6 +420,26 @@ mod tests {
     }
 
     #[test]
+    fn get_declaration_name_skips_return_types() {
+        let src =
+            "dynamic fetch() => null;\nString greet() => 'hi';\nclass C { dynamic m() => 1; }";
+        let tree = parse(src);
+        let root = tree.root_node();
+
+        let names: Vec<_> = find_descendants_by_kind(root, "function_signature")
+            .into_iter()
+            .filter_map(|n| get_declaration_name(n, src))
+            .collect();
+        assert_eq!(names, vec!["fetch", "greet", "m"]);
+
+        let method = find_descendants_by_kind(root, "method_signature")
+            .into_iter()
+            .next()
+            .expect("method_signature");
+        assert_eq!(get_declaration_name(method, src), Some("m"));
+    }
+
+    #[test]
     fn function_param_and_class_method_helpers_agree_with_grammar() {
         // Two-arg function → two formal parameters.
         let src1 = "int add(int a, int b) => a + b;";
@@ -338,5 +462,51 @@ mod tests {
         for m in methods {
             assert!(is_function_like(m));
         }
+    }
+
+    #[test]
+    fn signature_names_skip_return_types_and_bodies_are_per_function() {
+        let src = "int first() { return 1; }\nString second() { return 'b'; }\n\
+                   class C { Widget build(int x) { return x; } }";
+        let tree = parse(src);
+        let root = tree.root_node();
+
+        let sigs = find_descendants_by_kind(root, "function_signature");
+        let names: Vec<_> = sigs
+            .iter()
+            .map(|s| get_declaration_name(*s, src).unwrap())
+            .collect();
+        assert_eq!(names, vec!["first", "second", "build"]);
+
+        // Each top-level function finds its own body, not the first one.
+        let body = get_function_body(sigs[1]).expect("second body");
+        assert_eq!(&src[body.byte_range()], "{ return 'b'; }");
+
+        // A method is named and bodied through its method_signature; the
+        // nested function_signature has no body of its own.
+        let method = find_descendants_by_kind(root, "method_signature")[0];
+        assert_eq!(get_declaration_name(method, src), Some("build"));
+        assert!(get_function_body(method).is_some());
+        assert!(get_function_body(sigs[2]).is_none());
+        assert_eq!(get_function_parameters(inner_signature(method)).len(), 1);
+    }
+
+    #[test]
+    fn operator_methods_are_named_after_the_operator() {
+        let src = "class P { @override bool operator ==(Object other) => true; }";
+        let tree = parse(src);
+        let method = find_descendants_by_kind(tree.root_node(), "method_signature")[0];
+        assert_eq!(get_declaration_name(method, src), Some("operator =="));
+    }
+
+    #[test]
+    fn constructors_are_named_with_their_constructor_name() {
+        let src = "class Q { Q(int a) {} Q.named(int n) {} factory Q.make() { return Q(1); } }";
+        let tree = parse(src);
+        let names: Vec<_> = find_descendants_by_kind(tree.root_node(), "method_signature")
+            .into_iter()
+            .map(|m| get_declaration_name(m, src))
+            .collect();
+        assert_eq!(names, vec![Some("Q"), Some("Q.named"), Some("Q.make")]);
     }
 }

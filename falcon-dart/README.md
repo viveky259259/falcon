@@ -38,6 +38,16 @@ falcon x codebase-intel .
 falcon x update
 ```
 
+## Flutter DevTools: the Falcon tab
+
+`falcon-mcp` records every tool call an agent makes. This package ships a DevTools extension that shows those sessions as a **Falcon** tab: each step with its arguments, result, timing and screenshots, and the workflow stages the agent used or skipped.
+
+```bash
+dart pub add dev:falcon_cli
+```
+
+Open DevTools for your running app, enable `package:falcon_cli` under the extensions (puzzle) icon, then open the **Falcon** tab. While an agent is using `falcon-mcp`, the tab updates live. For earlier sessions, run `falcon x session serve .` in your project.
+
 ## What Falcon Detects
 
 - **Security**: Hardcoded credentials, insecure storage, certificate bypass

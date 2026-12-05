@@ -97,7 +97,7 @@ fn golden(project: &Path, output_dir: Option<&str>, write: bool) -> Result<Value
                 "widget": g.widget_name,
                 "source_file": g.source_file.display().to_string(),
                 "test_file": g.test_file.display().to_string(),
-                "content": if write { Value::Null } else { inline(&g.test_content, i) },
+                "content": inline(&g.test_content, i),
             })
         })
         .collect();
@@ -114,7 +114,7 @@ fn golden(project: &Path, output_dir: Option<&str>, write: bool) -> Result<Value
 
 fn unit(project: &Path, write: bool) -> Result<Value, String> {
     let stubs = crate::analysis::test_gen::generate_test_stubs(project);
-    let mut files = Vec::new();
+    let mut files: Vec<Value> = Vec::new();
     let mut written = 0;
     for (i, stub) in stubs
         .iter()
@@ -142,10 +142,18 @@ fn unit(project: &Path, write: bool) -> Result<Value, String> {
             "test_cases": stub.test_cases.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
             "already_exists": exists,
             "written": wrote,
-            "content": if write { Value::Null } else { inline(&content, i) },
+            "content": inline(&content, i),
         }));
     }
-    Ok(json!({ "kind": "unit", "written": written, "files": files }))
+    let mut out = json!({ "kind": "unit", "written": written, "files": files });
+    if files.is_empty() {
+        out["reason"] = json!(
+            "No public methods to stub. kind=unit covers public methods of classes; \
+             private (`_`) methods and widget lifecycle methods (build, initState, dispose) \
+             are skipped. Use kind=golden for widgets."
+        );
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -192,6 +200,79 @@ mod tests {
         let v = execute(&json!({"path": p, "kind": "unit"}), Trust::Local).unwrap();
         assert_eq!(v["written"], 0);
         assert!(!dir.path().join("test").exists());
+    }
+
+    fn calc_fixture() -> tempfile::TempDir {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/calc");
+        let dir = tempfile::tempdir().unwrap();
+        for rel in ["pubspec.yaml", "lib/main.dart"] {
+            let to = dir.path().join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(src.join(rel), to).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn golden_uses_pubspec_package_and_constructs_widgets() {
+        let dir = calc_fixture();
+        let p = dir.path().display().to_string();
+        let v = execute(
+            &json!({"path": p, "kind": "golden", "write": true}),
+            Trust::Local,
+        )
+        .unwrap();
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2, "{v}");
+        let page = dir
+            .path()
+            .join("test/golden_generated/calculatorpage_test.dart");
+        assert!(page.exists(), "{v}");
+        let written = std::fs::read_to_string(&page).unwrap();
+        assert!(
+            written.contains("import 'package:falcon_calc/main.dart';"),
+            "{written}"
+        );
+        assert!(written.contains("home: CalculatorPage(),"), "{written}");
+        assert!(!written.contains("const MaterialApp"), "{written}");
+        for f in files {
+            assert!(f["content"].is_string(), "content missing after write: {f}");
+        }
+    }
+
+    #[test]
+    fn golden_passes_required_params_and_skips_unbuildable_widgets() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pubspec.yaml"), "name: shop\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("lib/ui")).unwrap();
+        std::fs::write(
+            dir.path().join("lib/ui/tiles.dart"),
+            "class PriceTile extends StatelessWidget {\n  const PriceTile({super.key, required this.label, required this.onTap});\n  final String label;\n  final VoidCallback onTap;\n}\n\nclass CartTile extends StatelessWidget {\n  const CartTile({super.key, required this.cart});\n  final Cart cart;\n}\n",
+        )
+        .unwrap();
+        let p = dir.path().display().to_string();
+        let v = execute(&json!({"path": p, "kind": "golden"}), Trust::Local).unwrap();
+        let content = v["files"][0]["content"].as_str().unwrap();
+        assert!(
+            content.contains("import 'package:shop/ui/tiles.dart';"),
+            "{content}"
+        );
+        assert!(content.contains("label: 'Test String'"), "{content}");
+        assert!(content.contains("onTap: () {}"), "{content}");
+        let skipped = v["skipped"].to_string();
+        assert!(
+            skipped.contains("CartTile") && skipped.contains("`cart`"),
+            "{skipped}"
+        );
+    }
+
+    #[test]
+    fn unit_explains_empty_result() {
+        let dir = calc_fixture();
+        let p = dir.path().display().to_string();
+        let v = execute(&json!({"path": p, "kind": "unit"}), Trust::Local).unwrap();
+        assert_eq!(v["files"].as_array().unwrap().len(), 0);
+        assert!(v["reason"].as_str().unwrap().contains("kind=golden"), "{v}");
     }
 
     #[test]

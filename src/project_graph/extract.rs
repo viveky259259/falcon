@@ -3,14 +3,13 @@ use crate::parser::{dart_ast, find_descendants_by_kind, walk_tree};
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-pub(super) fn extract(file: &mut ParsedFile) {
-    collect_declarations(file);
-    file.directives = directives(file.tree.root_node(), &file.source);
-    extract_types(file);
-    extract_calls(file);
+pub(super) fn extract(file: &mut ParsedFile, source: &str, root: Node) {
+    collect_declarations(file, source, root);
+    file.directives = directives(root, source);
+    extract_types(file, source, root);
+    extract_calls(file, source, root);
 }
-fn collect_declarations(file: &mut ParsedFile) {
-    let root = file.tree.root_node();
+fn collect_declarations(file: &mut ParsedFile, source: &str, root: Node) {
     let file_id = identity(&["file", &file.path]);
     let mut declarations = Vec::new();
     walk_tree(root, &mut |node| {
@@ -36,14 +35,14 @@ fn collect_declarations(file: &mut ParsedFile) {
         let parameter_name = if kind == NodeKind::Parameter {
             find_descendants_by_kind(node, "identifier")
                 .last()
-                .map(|name| &file.source[name.byte_range()])
+                .map(|name| &source[name.byte_range()])
         } else {
             None
         };
         let name = parameter_name.or_else(|| {
             node.child_by_field_name("name")
-                .map(|name| &file.source[name.byte_range()])
-                .or_else(|| dart_ast::get_declaration_name(node, &file.source))
+                .map(|name| &source[name.byte_range()])
+                .or_else(|| dart_ast::get_declaration_name(node, source))
         });
         let Some(name) = name else {
             return;
@@ -89,8 +88,7 @@ fn collect_declarations(file: &mut ParsedFile) {
         });
     }
 }
-fn extract_types(file: &mut ParsedFile) {
-    let root = file.tree.root_node();
+fn extract_types(file: &mut ParsedFile, source: &str, root: Node) {
     for node in find_descendants_by_kind(root, "class_declaration") {
         let Some(class) = file
             .declarations
@@ -112,7 +110,7 @@ fn extract_types(file: &mut ParsedFile) {
                 {
                     continue;
                 }
-                for (target, span) in clause_types(clause, &file.source) {
+                for (target, span) in clause_types(clause, source) {
                     file.relations.push(Relation {
                         kind,
                         from: class.id.clone(),
@@ -124,8 +122,7 @@ fn extract_types(file: &mut ParsedFile) {
         }
     }
 }
-fn extract_calls(file: &mut ParsedFile) {
-    let root = file.tree.root_node();
+fn extract_calls(file: &mut ParsedFile, source: &str, root: Node) {
     for args in find_descendants_by_kind(root, "arguments") {
         let Some(selector) = args
             .parent()
@@ -137,7 +134,7 @@ fn extract_calls(file: &mut ParsedFile) {
         let Some(previous) = selector.prev_named_sibling() else {
             continue;
         };
-        let target = &file.source[previous.byte_range()];
+        let target = &source[previous.byte_range()];
         let Some(owner) = file.declarations.iter().rev().find(|d| {
             matches!(
                 d.kind,

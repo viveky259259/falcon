@@ -150,7 +150,7 @@ fn is_line_suppressed(source: &str, line: usize, rule_name: &str) -> bool {
 }
 
 /// Every rule Falcon ships, in registration order, with default options.
-fn all_rules() -> Vec<Box<dyn Rule>> {
+pub(crate) fn all_rules() -> Vec<Box<dyn Rule>> {
     vec![
         // v0.1 Dart rules
         Box::new(common::AvoidLongFunctions::default()),

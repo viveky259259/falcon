@@ -82,7 +82,8 @@ pub fn load_perf_history(root: &Path) -> anyhow::Result<PerfHistory> {
         return Ok(PerfHistory::default());
     }
     let content = std::fs::read_to_string(&history_path)?;
-    let history: PerfHistory = serde_json::from_str(&content)?;
+    let history: PerfHistory = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to parse {}: {}", history_path.display(), e))?;
     Ok(history)
 }
 
@@ -409,7 +410,7 @@ pub fn print_perf_history(history: &PerfHistory, last_n: usize) {
 
     if snapshots.is_empty() {
         println!("  No performance data recorded yet.");
-        println!("  Run: falcon perf-track <path>");
+        println!("  Run: falcon x perf-track <path>");
         println!();
         return;
     }

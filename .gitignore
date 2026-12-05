@@ -38,3 +38,5 @@ Thumbs.db
 # VS Code extension build output (compiled on vscode:prepublish)
 editors/vscode/out/
 editors/vscode/*.vsix
+# Built Falcon DevTools extension (scripts/build_devtools_extension.sh)
+falcon-dart/extension/devtools/build/

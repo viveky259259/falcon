@@ -98,9 +98,10 @@ impl FalconSdk {
         let mut config = crate::config::FalconConfig::load(&path)?;
 
         if let Some(ref preset_name) = opts.preset {
-            if let Some(p) = crate::plugins::presets::get_preset(preset_name) {
-                config.rules = p.rules;
-            }
+            let p = crate::plugins::presets::get_preset(preset_name).ok_or_else(|| {
+                anyhow::anyhow!(crate::plugins::presets::unknown_preset_message(preset_name))
+            })?;
+            config.rules = p.rules;
         }
 
         let falcon = crate::Falcon::new(config)?;

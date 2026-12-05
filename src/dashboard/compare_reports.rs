@@ -321,7 +321,8 @@ fn print_delta_row(label: &str, before: &str, after: &str, diff: f64, higher_is_
 
 pub fn generate_html_comparison(result: &ComparisonResult, output: &Path) -> anyhow::Result<()> {
     let html = build_comparison_html(result);
-    std::fs::write(output, &html)?;
+    std::fs::write(output, &html)
+        .map_err(|e| anyhow::anyhow!("Cannot write {}: {}", output.display(), e))?;
     println!("Comparison report written to: {}", output.display());
     Ok(())
 }
@@ -640,7 +641,7 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
     if history.is_empty() {
         println!(
             "  📭 No analysis history found. Run {} to start recording.",
-            "falcon analyze".bright_blue()
+            "falcon check".bright_blue()
         );
         return Ok(());
     }
@@ -667,11 +668,9 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
 
     for (i, snap) in history.iter().enumerate().rev() {
         let branch = snap.branch.as_deref().unwrap_or("—");
-        let branch_display = if branch.len() > 10 {
-            &branch[..10]
-        } else {
-            branch
-        };
+        // Truncate on a char boundary: byte slicing panicked on branch
+        // names with multi-byte characters (e.g. `feat/ab-日本語`).
+        let branch_display: String = branch.chars().take(10).collect();
         let commit = snap.commit_hash.as_deref().unwrap_or("—");
         let health_colored = if snap.health_score >= 80.0 {
             format!("{:.0}", snap.health_score).green().to_string()
@@ -696,12 +695,12 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
     println!(
         "  💡 {} Use {} to compare two runs.",
         "tip:".dimmed(),
-        "falcon compare-reports <path> --run1 N --run2 M".bright_blue()
+        "falcon x compare-reports <path> --run1 N --run2 M".bright_blue()
     );
     println!(
         "     {} Use {} to compare branches.",
         "   ".dimmed(),
-        "falcon compare-branches <path> --base main --branch dev".bright_blue()
+        "falcon x compare-branches <path> --base main --branch dev".bright_blue()
     );
     println!();
     Ok(())
@@ -723,6 +722,22 @@ fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// Resolve a user-supplied branch or revision to a commit id.
+/// Refuse a path that does not exist or is not inside a git work tree, so the
+/// user is not told their branch name is unknown.
+fn ensure_git_work_tree(root: &Path) -> anyhow::Result<()> {
+    if !root.is_dir() {
+        anyhow::bail!("project path {} is not a directory", root.display());
+    }
+    if git(root, &["rev-parse", "--is-inside-work-tree"])
+        .ok()
+        .as_deref()
+        != Some("true")
+    {
+        anyhow::bail!("{} is not inside a git repository", root.display());
+    }
+    Ok(())
+}
+
 fn resolve_commit(root: &Path, rev: &str) -> anyhow::Result<String> {
     let rev = crate::git_ref::validate(rev)?;
     git(
@@ -804,6 +819,11 @@ pub fn compare_branches(
     config: &FalconConfig,
     html_out: &Path,
 ) -> anyhow::Result<()> {
+    // Fail fast on a bad path or revision before spending time on analysis.
+    ensure_git_work_tree(root)?;
+    resolve_commit(root, base)?;
+    resolve_commit(root, branch)?;
+
     // Each side is analyzed in its own temporary worktree; the user's
     // checkout, index and stash are never touched.
     println!("  🔬 Analyzing {}...", base.bright_cyan());
@@ -840,7 +860,7 @@ pub fn compare_branches(
 
     println!(
         "  💾 Both snapshots saved to history. Use {} to view.",
-        "falcon history".bright_blue()
+        "falcon x history".bright_blue()
     );
     println!();
 
