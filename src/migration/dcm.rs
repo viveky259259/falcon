@@ -15,7 +15,7 @@ pub fn rule_mapping() -> HashMap<&'static str, &'static str> {
         "avoid-nested-conditionals",
     );
     m.insert("avoid-returning-widgets", "avoid-returning-widgets");
-    m.insert("avoid-unnecessary-setstate", "avoid-unnecessary-set-state");
+    m.insert("avoid-unnecessary-setstate", "avoid-unnecessary-setstate");
     m.insert("avoid-expanded-as-spacer", "avoid-expanded-as-spacer");
     m.insert("prefer-trailing-comma", "prefer-trailing-comma");
     m.insert("prefer-const-border-radius", "prefer-const-constructors");
@@ -31,7 +31,7 @@ pub fn rule_mapping() -> HashMap<&'static str, &'static str> {
     m.insert("avoid-cascade-after-if-null", "avoid-cascade-after-if-null");
     m.insert(
         "avoid-collection-methods-with-unrelated-types",
-        "avoid-collection-methods-unrelated-types",
+        "avoid-collection-methods-with-unrelated-types",
     );
     m.insert("avoid-duplicate-exports", "avoid-duplicate-exports");
     m.insert(
@@ -39,7 +39,7 @@ pub fn rule_mapping() -> HashMap<&'static str, &'static str> {
         "avoid-missing-enum-constant-in-map",
     );
     m.insert("avoid-non-ascii-symbols", "avoid-non-ascii-symbols");
-    m.insert("avoid-throw-in-catch-block", "avoid-throw-in-catch");
+    m.insert("avoid-throw-in-catch-block", "avoid-throw-in-catch-block");
     m.insert(
         "avoid-top-level-members-in-tests",
         "avoid-top-level-members-in-tests",
@@ -60,12 +60,6 @@ pub fn rule_mapping() -> HashMap<&'static str, &'static str> {
     m.insert("newline-before-return", "newline-before-return");
     m.insert("prefer-first", "prefer-first-last");
     m.insert("prefer-last", "prefer-first-last");
-    // Metrics
-    m.insert("cyclomatic-complexity", "cyclomatic-complexity");
-    m.insert("lines-of-code", "lines-of-code");
-    m.insert("number-of-parameters", "number-of-parameters");
-    m.insert("maximum-nesting-level", "maximum-nesting-level");
-    m.insert("maintainability-index", "maintainability-index");
     // Provider/Riverpod
     m.insert("avoid-ref-read-inside-build", "avoid-ref-read-inside-build");
     m.insert("avoid-watch-outside-build", "avoid-watch-outside-build");
@@ -76,7 +70,11 @@ pub fn rule_mapping() -> HashMap<&'static str, &'static str> {
     // Equatable
     m.insert(
         "always-override-equals-and-hashcode",
-        "always-override-equals-hashcode",
+        "always-override-equals-and-hashcode",
+    );
+    m.insert(
+        "prefer-named-boolean-parameters",
+        "prefer-named-boolean-parameters",
     );
     m
 }
@@ -154,7 +152,6 @@ pub fn unmapped_dcm_rules() -> Vec<&'static str> {
         "prefer-immediate-return",
         "prefer-iterable-of",
         "prefer-moving-to-variable",
-        "prefer-named-boolean-parameters",
         "prefer-overriding-parent-equality",
         "prefer-provide-intl-description",
         "prefer-public-exception-types",
@@ -180,8 +177,18 @@ pub fn unmapped_dcm_rules() -> Vec<&'static str> {
 pub struct DcmConfig {
     #[serde(default, rename = "dart_code_metrics")]
     pub dart_code_metrics: Option<DcmSection>,
+    /// DCM 1.x renamed the top-level key from `dart_code_metrics` to `dcm`.
+    #[serde(default)]
+    pub dcm: Option<DcmSection>,
     #[serde(default)]
     pub analyzer: Option<AnalyzerSection>,
+}
+
+impl DcmConfig {
+    /// The DCM section, under either its legacy or current key.
+    pub fn section(&self) -> Option<&DcmSection> {
+        self.dart_code_metrics.as_ref().or(self.dcm.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,22 +219,116 @@ pub struct MigrationResult {
     pub mapped_rules: Vec<(String, String)>,
     pub unmapped_rules: Vec<String>,
     pub mapped_metrics: Vec<String>,
+    /// DCM metrics Falcon has no threshold for; they are not carried over.
+    pub unmapped_metrics: Vec<String>,
     pub excludes: Vec<String>,
     pub falcon_yaml_content: String,
 }
 
+/// Set the Falcon metric threshold matching a DCM metric name. Returns false
+/// when Falcon has no such metric or the value is not a whole number.
+fn apply_dcm_metric(
+    metrics: &mut crate::config::MetricsConfig,
+    name: &str,
+    value: &serde_yaml::Value,
+) -> bool {
+    let Some(value) = value.as_u64().and_then(|v| u32::try_from(v).ok()) else {
+        return false;
+    };
+    let field = match name {
+        "cyclomatic-complexity" => &mut metrics.cyclomatic_complexity,
+        "lines-of-code" => &mut metrics.lines_of_code,
+        "number-of-parameters" => &mut metrics.number_of_parameters,
+        "maximum-nesting-level" => &mut metrics.maximum_nesting_level,
+        "number-of-methods" => &mut metrics.number_of_methods,
+        "maintainability-index" => &mut metrics.maintainability_index,
+        "source-lines-of-code" => &mut metrics.source_lines_of_code,
+        _ => return false,
+    };
+    *field = value;
+    true
+}
+
+/// Outcome of looking for a DCM configuration to migrate.
+#[derive(Debug)]
+pub enum DcmMigration {
+    /// A DCM configuration was found and translated.
+    Migrated(MigrationResult),
+    /// There is no DCM configuration to migrate; `reason` says why.
+    NoConfig { reason: String },
+}
+
+/// Find and migrate the DCM configuration at `path`, which may be an
+/// analysis_options.yaml file or a project directory containing one.
+///
+/// A project without analysis_options.yaml, or one without a DCM section,
+/// yields [`DcmMigration::NoConfig`]. A path that doesn't exist, an
+/// unreadable file, or invalid YAML is an error.
+pub fn plan_dcm_migration(path: &Path) -> anyhow::Result<DcmMigration> {
+    let config_path = if path.is_dir() {
+        path.join("analysis_options.yaml")
+    } else {
+        path.to_path_buf()
+    };
+    if !config_path.exists() {
+        let dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let is_options_file = config_path.file_name() == Some("analysis_options.yaml".as_ref());
+        if is_options_file && dir.is_dir() {
+            return Ok(DcmMigration::NoConfig {
+                reason: format!("no analysis_options.yaml in {}", dir.display()),
+            });
+        }
+        anyhow::bail!("path does not exist: {}", path.display());
+    }
+
+    let shown = config_path.display();
+    let content = std::fs::read_to_string(&config_path)
+        .map_err(|e| anyhow::anyhow!("Cannot read {}: {}", shown, e))?;
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid YAML in {}: {}", shown, e))?;
+    let dcm: DcmConfig = if yaml.is_null() {
+        DcmConfig {
+            dart_code_metrics: None,
+            dcm: None,
+            analyzer: None,
+        }
+    } else {
+        serde_yaml::from_value(yaml)
+            .map_err(|e| anyhow::anyhow!("Unexpected DCM settings in {}: {}", shown, e))?
+    };
+    if dcm.section().is_none() {
+        return Ok(DcmMigration::NoConfig {
+            reason: format!(
+                "{} has no dart_code_metrics or dcm section",
+                config_path.display()
+            ),
+        });
+    }
+    migrate_config(&dcm).map(DcmMigration::Migrated)
+}
+
 /// Migrate a DCM analysis_options.yaml to falcon.yaml.
 pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResult> {
-    let content = std::fs::read_to_string(dcm_config_path)?;
-    let dcm: DcmConfig = serde_yaml::from_str(&content)?;
+    let content = std::fs::read_to_string(dcm_config_path)
+        .map_err(|e| anyhow::anyhow!("Cannot read {}: {}", dcm_config_path.display(), e))?;
+    let dcm: DcmConfig = serde_yaml::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid YAML in {}: {}", dcm_config_path.display(), e))?;
+    migrate_config(&dcm)
+}
 
+fn migrate_config(dcm: &DcmConfig) -> anyhow::Result<MigrationResult> {
+    let mut metrics_config = crate::config::MetricsConfig::default();
     let mapping = rule_mapping();
     let mut mapped_rules = Vec::new();
     let mut unmapped_rules = Vec::new();
     let mut mapped_metrics = Vec::new();
+    let mut unmapped_metrics = Vec::new();
     let mut excludes = Vec::new();
 
-    if let Some(ref section) = dcm.dart_code_metrics {
+    if let Some(section) = dcm.section() {
         if let Some(ref rules) = section.rules {
             let rule_names: Vec<String> = match rules {
                 DcmRules::List(list) => list
@@ -254,8 +355,14 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
         }
 
         if let Some(ref metrics) = section.metrics {
-            for metric_name in metrics.keys() {
-                mapped_metrics.push(metric_name.clone());
+            let mut names: Vec<&String> = metrics.keys().collect();
+            names.sort();
+            for metric_name in names {
+                if apply_dcm_metric(&mut metrics_config, metric_name, &metrics[metric_name]) {
+                    mapped_metrics.push(metric_name.clone());
+                } else {
+                    unmapped_metrics.push(metric_name.clone());
+                }
             }
         }
     }
@@ -266,11 +373,19 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
         }
     }
 
+    // Several DCM rules can map to one Falcon rule (prefer-first, prefer-last).
+    let mut falcon_rules: Vec<String> = Vec::new();
+    for (_, falcon_name) in &mapped_rules {
+        if !falcon_rules.contains(falcon_name) {
+            falcon_rules.push(falcon_name.clone());
+        }
+    }
     let falcon_config = crate::config::FalconConfig {
-        rules: mapped_rules
-            .iter()
-            .map(|(_, falcon_name)| crate::config::RuleConfig::Simple(falcon_name.clone()))
+        rules: falcon_rules
+            .into_iter()
+            .map(crate::config::RuleConfig::Simple)
             .collect(),
+        metrics: metrics_config,
         exclude: if excludes.is_empty() {
             crate::config::default_excludes()
         } else {
@@ -285,6 +400,7 @@ pub fn migrate_from_dcm(dcm_config_path: &Path) -> anyhow::Result<MigrationResul
         mapped_rules,
         unmapped_rules,
         mapped_metrics,
+        unmapped_metrics,
         excludes,
         falcon_yaml_content: yaml,
     })
@@ -352,6 +468,18 @@ pub fn print_migration_result(result: &MigrationResult) {
         );
     }
 
+    if !result.unmapped_metrics.is_empty() {
+        println!();
+        println!(
+            "  {} {} metrics not carried over (no Falcon equivalent, or not a whole number):",
+            "⚠".yellow(),
+            result.unmapped_metrics.len()
+        );
+        for metric in &result.unmapped_metrics {
+            println!("    {} {}", "✗".red(), metric);
+        }
+    }
+
     println!();
     println!(
         "  Migration coverage: {:.0}%",
@@ -364,4 +492,64 @@ pub fn print_migration_result(result: &MigrationResult) {
         }
     );
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_mapping_target_is_a_falcon_rule() {
+        let names = crate::rules::all_rule_names();
+        for (dcm, falcon) in rule_mapping() {
+            assert!(
+                names.iter().any(|n| n == falcon),
+                "{dcm} maps to unknown Falcon rule {falcon}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_unmapped_rule_exists_in_falcon() {
+        let names = crate::rules::all_rule_names();
+        for rule in unmapped_dcm_rules() {
+            assert!(
+                !names.iter().any(|n| n == rule),
+                "{rule} is listed as unmapped but Falcon ships it"
+            );
+        }
+    }
+
+    #[test]
+    fn migrated_config_has_only_known_rules_and_carries_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("analysis_options.yaml");
+        std::fs::write(
+            &path,
+            "dart_code_metrics:\n  metrics:\n    cyclomatic-complexity: 12\n    number-of-parameters: 7\n    halstead-volume: 150\n  rules:\n    - avoid-unnecessary-setstate\n    - avoid-collection-methods-with-unrelated-types\n    - avoid-throw-in-catch-block\n    - always-override-equals-and-hashcode\n    - prefer-first\n    - prefer-last\n",
+        )
+        .unwrap();
+
+        let result = migrate_from_dcm(&path).unwrap();
+        let config: crate::config::FalconConfig =
+            serde_yaml::from_str(&result.falcon_yaml_content).unwrap();
+
+        let names = crate::rules::all_rule_names();
+        let rules: Vec<&str> = config.rules.iter().map(|r| r.name()).collect();
+        for rule in &rules {
+            assert!(names.iter().any(|n| n == rule), "unknown rule {rule}");
+        }
+        assert_eq!(
+            rules.iter().filter(|r| **r == "prefer-first-last").count(),
+            1,
+            "{rules:?}"
+        );
+        assert_eq!(config.metrics.cyclomatic_complexity, 12);
+        assert_eq!(config.metrics.number_of_parameters, 7);
+        assert_eq!(
+            result.mapped_metrics,
+            vec!["cyclomatic-complexity", "number-of-parameters"]
+        );
+        assert_eq!(result.unmapped_metrics, vec!["halstead-volume"]);
+    }
 }

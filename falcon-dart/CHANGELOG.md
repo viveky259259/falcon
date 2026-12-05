@@ -1,3 +1,7 @@
+## Unreleased
+
+- Ships a Flutter DevTools extension: add `falcon_cli` as a dev dependency and enable it in DevTools to get a **Falcon** tab. It shows each step an agent took through `falcon-mcp` (arguments, results, timing, screenshots), live while the agent works, and past sessions via `falcon x session serve`.
+
 ## 0.7.0
 
 - Updated the CLI wrapper to Falcon 0.7.0.

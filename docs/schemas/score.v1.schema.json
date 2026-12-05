@@ -1,0 +1,185 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://falcon.vivekyadav.online/docs/schemas/score.v1.schema.json",
+  "title": "Falcon AI Code Quality Score (v1)",
+  "description": "Output of `falcon score --json`.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "falcon_version",
+    "overall",
+    "grade",
+    "file_count",
+    "total_issues",
+    "resource_safety",
+    "error_handling",
+    "type_safety",
+    "security",
+    "convention_match",
+    "complexity"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Bumped only when a field is removed or changes meaning. New fields keep the version."
+    },
+    "falcon_version": {
+      "type": "string",
+      "description": "Version of the falcon binary that wrote this document."
+    },
+    "kind": {
+      "const": "score"
+    },
+    "overall": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "grade": {
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "F"
+      ]
+    },
+    "file_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_issues": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "hardcoded_credentials": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "badge": {
+      "type": "string",
+      "description": "shields.io badge markdown; present only with `--badge`."
+    },
+    "resource_safety": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "error_handling": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "type_safety": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "convention_match": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "complexity": {
+      "type": "object",
+      "required": [
+        "score",
+        "findings"
+      ],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

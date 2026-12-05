@@ -27,7 +27,7 @@ pub fn discover_patterns(root: &Path) -> Vec<ProposedRule> {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
-        .filter(|e| !crate::paths::slash(e.path()).contains("/test/"))
+        .filter(|e| !crate::paths::in_test_dir(root, e.path()))
     {
         let source = match std::fs::read_to_string(entry.path()) {
             Ok(s) => s,
@@ -45,7 +45,12 @@ pub fn discover_patterns(root: &Path) -> Vec<ProposedRule> {
         }
     }
 
-    proposed.sort_by_key(|e| std::cmp::Reverse(e.occurrences));
+    // Ties break by name so the order is the same on every run.
+    proposed.sort_by(|a, b| {
+        b.occurrences
+            .cmp(&a.occurrences)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     proposed
 }
 
@@ -193,5 +198,42 @@ pub fn print_proposed_rules(rules: &[ProposedRule]) {
             rule.occurrences, rule.files_affected, rule.category
         );
         println!();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATTERNS: &str = "class P {\n  String a(int x) => 'v ${x.toString()}';\n  String b(int x) => 'v ${x.toString()}';\n  String c(int x) => 'v ${x.toString()}';\n  int g(List<int?> l) => l.first!;\n  int h(List<int?> l) => l.last!;\n  int i(List<int?> l) => l[0]!;\n}\n";
+
+    #[test]
+    fn tied_rules_are_listed_in_the_same_order_every_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("lib")).unwrap();
+        std::fs::write(tmp.path().join("lib/p.dart"), PATTERNS).unwrap();
+
+        let first: Vec<String> = discover_patterns(tmp.path())
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert!(first.len() >= 2, "{first:?}");
+        for _ in 0..20 {
+            let again: Vec<String> = discover_patterns(tmp.path())
+                .into_iter()
+                .map(|r| r.name)
+                .collect();
+            assert_eq!(again, first);
+        }
+    }
+
+    #[test]
+    fn project_inside_a_test_folder_is_still_scanned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("test").join("app");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/p.dart"), PATTERNS).unwrap();
+
+        assert!(!discover_patterns(&root).is_empty());
     }
 }

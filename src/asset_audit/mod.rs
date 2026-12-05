@@ -267,35 +267,40 @@ fn extract_asset_references(line: &str, referenced: &mut HashSet<PathBuf>) {
     }
 }
 
-/// Compute hash of first 4KB of file for duplicate detection
+/// Hash a file's whole content for duplicate detection.
+///
+/// Hashing only a prefix made files that share a header (PNG/JPEG headers,
+/// padding) look identical.
 fn compute_file_hash(path: &Path) -> Result<u64> {
-    let file = fs::File::open(path)?;
-    let mut hash: u64 = 0;
-    let mut buffer = [0u8; 4096];
-
-    let bytes_read = std::io::Read::read(&mut &file, &mut buffer)?;
-    for &byte in &buffer[..bytes_read] {
-        hash = hash.wrapping_mul(31).wrapping_add(byte as u64);
-    }
-
-    Ok(hash)
+    let bytes = fs::read(path)?;
+    Ok(bytes.iter().fold(0u64, |hash, &byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as u64)
+    }))
 }
 
 /// Find duplicate assets by content hash
 fn find_duplicates(project_path: &Path, assets: &[(PathBuf, u64)]) -> Result<Vec<Vec<PathBuf>>> {
-    let mut hash_map: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let mut hash_map: HashMap<(u64, u64), Vec<PathBuf>> = HashMap::new();
 
-    for (path, _) in assets {
+    for (path, size) in assets {
         let full_path = project_path.join(path);
         if let Ok(hash) = compute_file_hash(&full_path) {
-            hash_map.entry(hash).or_default().push(path.clone());
+            hash_map
+                .entry((*size, hash))
+                .or_default()
+                .push(path.clone());
         }
     }
 
-    let duplicates = hash_map
+    let mut duplicates: Vec<Vec<PathBuf>> = hash_map
         .into_values()
         .filter(|group| group.len() > 1)
+        .map(|mut group| {
+            group.sort();
+            group
+        })
         .collect();
+    duplicates.sort();
 
     Ok(duplicates)
 }
@@ -333,6 +338,43 @@ fn check_svg_optimization(
     Ok(unoptimized)
 }
 
+/// Files directly inside a declared asset directory (`- assets/images/`) that no
+/// Dart string references. Flutter bundles only the directory's own files, not
+/// its subdirectories, so nested files are left alone.
+fn unused_in_declared_dirs(
+    project_path: &Path,
+    declared: &HashSet<PathBuf>,
+    assets: &[(PathBuf, u64)],
+    referenced: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    // A directory whose paths are built at runtime may use any of its files, so
+    // it is never reported: through interpolation ('assets/img/$name.png') or
+    // concatenation of a partial path ('assets/img/' + name, 'assets/img/icon_'
+    // + name), i.e. any string under it that is not an existing file.
+    let dynamic = |dir: &Path| {
+        referenced.iter().any(|r| {
+            r.starts_with(dir)
+                && (r.to_string_lossy().contains('$') || !project_path.join(r).is_file())
+        })
+    };
+    let dirs: Vec<&PathBuf> = declared
+        .iter()
+        .filter(|d| project_path.join(d).is_dir() && !dynamic(d))
+        .collect();
+    let mut unused: Vec<PathBuf> = assets
+        .iter()
+        .map(|(file, _)| file)
+        .filter(|file| {
+            file.parent()
+                .is_some_and(|parent| dirs.iter().any(|d| parent == d.as_path()))
+        })
+        .filter(|file| !declared.contains(*file) && !referenced.contains(*file))
+        .cloned()
+        .collect();
+    unused.sort();
+    unused
+}
+
 /// Main audit function with default configuration.
 pub fn audit_assets(path: &Path) -> Result<AssetAuditReport> {
     audit_assets_with_threshold(
@@ -346,6 +388,7 @@ pub fn audit_assets_with_threshold(
     path: &Path,
     size_threshold_kb: u64,
 ) -> Result<AssetAuditReport> {
+    crate::paths::require_dir(path)?;
     let config = AuditConfig {
         oversized_threshold_bytes: size_threshold_kb * 1024,
         ..Default::default()
@@ -417,6 +460,12 @@ pub fn audit_assets_with_threshold(
             }
         }
     }
+    unused.extend(unused_in_declared_dirs(
+        path,
+        &declared_assets,
+        &assets,
+        &referenced_assets,
+    ));
 
     // Find duplicates
     let duplicates = find_duplicates(path, &assets)?;
@@ -484,15 +533,17 @@ pub fn audit_assets_with_threshold(
                 potential_savings += savings;
 
                 for dup_file in &duplicate_group {
+                    let others = duplicate_group
+                        .iter()
+                        .filter(|f| *f != dup_file)
+                        .map(|f| f.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     issues.push(AssetIssue {
                         severity: AssetSeverity::Info,
                         category: "Duplicate Asset".to_string(),
                         file: dup_file.clone(),
-                        detail: format!(
-                            "Duplicate of {} ({} bytes)",
-                            duplicate_group[0].display(),
-                            size
-                        ),
+                        detail: format!("Same content as {} ({} bytes)", others, size),
                         suggestion: "Remove duplicates and use symlinks or shared reference"
                             .to_string(),
                         savings_bytes: size,
@@ -551,9 +602,9 @@ pub fn print_asset_report(report: &AssetAuditReport) {
 
     // Summary cards
     println!(
-        "  📦 {} assets  │  {} MB total",
+        "  📦 {} assets  │  {} total",
         report.total_assets.to_string().bold(),
-        (report.total_size_bytes / 1024 / 1024).to_string().bold()
+        format_bytes(report.total_size_bytes).bold()
     );
     println!(
         "  💾 {} potential savings  │  {} issues found",
@@ -570,7 +621,8 @@ pub fn print_asset_report(report: &AssetAuditReport) {
     }
 
     // Group issues by category
-    let mut by_category: HashMap<String, Vec<&AssetIssue>> = HashMap::new();
+    let mut by_category: std::collections::BTreeMap<String, Vec<&AssetIssue>> =
+        std::collections::BTreeMap::new();
     for issue in &report.issues {
         by_category
             .entry(issue.category.clone())
@@ -621,12 +673,6 @@ pub fn print_asset_report(report: &AssetAuditReport) {
         }
         println!();
     }
-
-    println!(
-        "  {} Run with --html to generate detailed report",
-        "→".dimmed()
-    );
-    println!();
 }
 
 /// Format bytes to human-readable string
@@ -1469,6 +1515,98 @@ mod tests {
         ];
         let dups = find_duplicates(dir.path(), &assets).unwrap();
         assert!(dups.is_empty());
+    }
+
+    #[test]
+    fn find_duplicates_ignores_files_sharing_only_a_prefix() {
+        // Same first 4 KB, different tails and sizes: not duplicates.
+        let dir = TempDir::new().unwrap();
+        let head = vec![b'A'; 5000];
+        let mut a = head.clone();
+        a.extend_from_slice(b"tail-a");
+        let mut b = head;
+        b.extend_from_slice(&[b'B'; 3000]);
+        make_file(dir.path(), "assets/a.png", &a);
+        make_file(dir.path(), "assets/b.png", &b);
+        let assets = vec![
+            (PathBuf::from("assets/a.png"), a.len() as u64),
+            (PathBuf::from("assets/b.png"), b.len() as u64),
+        ];
+        assert!(find_duplicates(dir.path(), &assets).unwrap().is_empty());
+    }
+
+    #[test]
+    fn audit_reports_unreferenced_file_in_declared_directory() {
+        let dir = TempDir::new().unwrap();
+        make_file(
+            dir.path(),
+            "pubspec.yaml",
+            b"name: app\nflutter:\n  assets:\n    - assets/images/\n",
+        );
+        make_file(dir.path(), "assets/images/used.png", b"used");
+        make_file(dir.path(), "assets/images/orphan.png", b"orphan");
+        make_file(dir.path(), "assets/images/nested/deep.png", b"deep");
+        make_file(
+            dir.path(),
+            "lib/main.dart",
+            b"final a = Image.asset('assets/images/used.png');\n",
+        );
+        let report = audit_assets(dir.path()).unwrap();
+        let unused: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.category == "Unused")
+            .map(|i| crate::paths::slash(&i.file))
+            .collect();
+        assert_eq!(unused, vec!["assets/images/orphan.png".to_string()]);
+    }
+
+    #[test]
+    fn audit_skips_directory_used_through_interpolation() {
+        let dir = TempDir::new().unwrap();
+        make_file(
+            dir.path(),
+            "pubspec.yaml",
+            b"name: app\nflutter:\n  assets:\n    - assets/flags/\n",
+        );
+        make_file(dir.path(), "assets/flags/de.png", b"de");
+        make_file(
+            dir.path(),
+            "lib/main.dart",
+            b"final a = Image.asset('assets/flags/$code.png');\n",
+        );
+        let report = audit_assets(dir.path()).unwrap();
+        assert!(report.issues.iter().all(|i| i.category != "Unused"));
+    }
+
+    #[test]
+    fn audit_skips_directory_used_through_concatenation() {
+        for code in [
+            "const base = 'assets/icons/';\nfinal a = Image.asset(base + name);\n",
+            "final a = Image.asset('assets/icons/icon_' + name + '.png');\n",
+        ] {
+            let dir = TempDir::new().unwrap();
+            make_file(
+                dir.path(),
+                "pubspec.yaml",
+                b"name: app\nflutter:\n  assets:\n    - assets/icons/\n",
+            );
+            make_file(dir.path(), "assets/icons/icon_home.png", b"home");
+            make_file(dir.path(), "lib/main.dart", code.as_bytes());
+            let report = audit_assets(dir.path()).unwrap();
+            assert!(
+                report.issues.iter().all(|i| i.category != "Unused"),
+                "{code}: {:?}",
+                report.issues
+            );
+        }
+    }
+
+    #[test]
+    fn audit_rejects_missing_path() {
+        let dir = TempDir::new().unwrap();
+        let err = audit_assets(&dir.path().join("missing")).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
     }
 
     #[test]

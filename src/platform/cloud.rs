@@ -119,12 +119,15 @@ pub fn save_cloud_config(root: &Path, config: &CloudConfig) -> anyhow::Result<()
     Ok(())
 }
 
-/// Initialize a cloud config with a team name.
+/// Initialize a cloud config with a team name. Running it again on an
+/// existing config renames the team and keeps the registered projects.
 pub fn init_cloud(root: &Path, team_name: &str) -> anyhow::Result<()> {
-    let config = CloudConfig {
-        team_name: team_name.to_string(),
-        ..Default::default()
-    };
+    let team_name = team_name.trim();
+    if team_name.is_empty() {
+        anyhow::bail!("Team name must not be empty");
+    }
+    let mut config = load_cloud_config(root)?;
+    config.team_name = team_name.to_string();
     save_cloud_config(root, &config)?;
     Ok(())
 }
@@ -137,12 +140,27 @@ pub fn register_project(root: &Path, name: &str, project_path: &str) -> anyhow::
     }
     config.projects.push(ProjectEntry {
         name: name.to_string(),
-        path: project_path.to_string(),
+        path: stored_project_path(project_path)?,
         last_score: None,
         last_analyzed: None,
     });
     save_cloud_config(root, &config)?;
     Ok(())
+}
+
+/// The path to record for a project. A relative path is made absolute against
+/// the current directory, where the user typed it; stored as is, it would later
+/// be read against whatever directory `dashboard` runs from.
+fn stored_project_path(project_path: &str) -> anyhow::Result<String> {
+    let path = Path::new(project_path);
+    if path.has_root() {
+        return Ok(project_path.to_string());
+    }
+    let absolute = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => std::path::absolute(path)?,
+    };
+    Ok(absolute.to_string_lossy().into_owned())
 }
 
 /// Generate a team dashboard by analyzing all registered projects.
@@ -153,7 +171,9 @@ pub fn generate_dashboard(root: &Path) -> anyhow::Result<TeamDashboard> {
     let mut alerts = Vec::new();
 
     for project in &mut config.projects {
-        let project_path = std::path::PathBuf::from(&project.path);
+        // Older configs may hold relative paths; read them against the config
+        // root rather than the current directory.
+        let project_path = root.join(&project.path);
         if !project_path.exists() {
             summaries.push(ProjectSummary {
                 name: project.name.clone(),
@@ -533,6 +553,55 @@ mod tests {
 
         let cfg = load_cloud_config(tmp.path()).unwrap();
         assert_eq!(cfg.team_name, "NewTeam");
+    }
+
+    #[test]
+    fn test_init_cloud_again_keeps_registered_projects() {
+        let tmp = TempDir::new().unwrap();
+        init_cloud(tmp.path(), "OldTeam").unwrap();
+        register_project(tmp.path(), "app", "/projects/app").unwrap();
+        init_cloud(tmp.path(), "NewTeam").unwrap();
+
+        let cfg = load_cloud_config(tmp.path()).unwrap();
+        assert_eq!(cfg.team_name, "NewTeam");
+        assert_eq!(cfg.projects.len(), 1, "re-init must not drop projects");
+    }
+
+    #[test]
+    fn test_init_cloud_rejects_blank_team_name() {
+        let tmp = TempDir::new().unwrap();
+        assert!(init_cloud(tmp.path(), "  ").is_err());
+        assert!(!tmp.path().join(CLOUD_CONFIG_FILE).exists());
+    }
+
+    #[test]
+    fn test_register_relative_project_path_is_stored_absolute() {
+        let tmp = TempDir::new().unwrap();
+        register_project(tmp.path(), "app", "some/relative/app").unwrap();
+
+        let cfg = load_cloud_config(tmp.path()).unwrap();
+        assert!(
+            Path::new(&cfg.projects[0].path).is_absolute(),
+            "stored path: {}",
+            cfg.projects[0].path
+        );
+    }
+
+    #[test]
+    fn test_dashboard_reads_relative_entry_against_config_root() {
+        let root = TempDir::new().unwrap();
+        write_minimal_dart_project(&root.path().join("app"));
+        let mut cfg = CloudConfig::default();
+        cfg.projects.push(ProjectEntry {
+            name: "app".to_string(),
+            path: "app".to_string(),
+            last_score: None,
+            last_analyzed: None,
+        });
+        save_cloud_config(root.path(), &cfg).unwrap();
+
+        let dashboard = generate_dashboard(root.path()).unwrap();
+        assert_ne!(dashboard.projects[0].trend, "unavailable");
     }
 
     // ── register_project ─────────────────────────────────────────────────────

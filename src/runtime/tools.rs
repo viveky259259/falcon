@@ -18,6 +18,8 @@ const DEFAULT_TOP_TIMELINE_DURATIONS_LIMIT: usize = 10;
 const DEFAULT_TOP_HOT_FUNCTIONS_LIMIT: usize = 10;
 const DEFAULT_STACK_FRAME_LIMIT: usize = 20;
 const DEFAULT_LOG_EVENT_LIMIT: usize = 200;
+/// How long the `flutter screenshot` fallback may run, tool startup included.
+const FLUTTER_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AllocationEntry {
@@ -103,7 +105,13 @@ pub struct PerformanceToolReport {
     pub timeline_event_count: usize,
     pub top_event_counts: Vec<TimelineCount>,
     pub top_duration_events: Vec<TimelineDuration>,
+    /// Frame build/raster timings from `Flutter.Frame` events in the window;
+    /// `None` when the app does not emit them (non-Flutter or release mode).
+    pub frames: Option<FrameTraceSummary>,
 }
+
+/// Frame time that counts as jank in the performance report (60 Hz budget).
+const PERFORMANCE_JANK_MS: f64 = 16.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HotFunction {
@@ -203,7 +211,11 @@ pub struct InspectorToolReport {
     pub total_nodes: usize,
     pub max_depth: usize,
     pub root: Option<InspectorNode>,
+    /// Most frequent widget types in the tree (count = instances).
     pub top_widgets: Vec<RebuildEntry>,
+    /// Widgets rebuilt most since rebuild tracking started; empty until the
+    /// app rebuilds something after tracking is on.
+    pub top_rebuilders: Vec<RebuildEntry>,
     pub selected: Option<InspectorNode>,
 }
 
@@ -334,12 +346,14 @@ pub async fn capture_screenshot_file(
                 Err(e) => e,
             };
             // 3. Device-native capture via the Flutter CLI.
-            capture_via_flutter_cli(output_path, project_path, device).map_err(|cli_err| {
-                anyhow::anyhow!(
-                    "Screenshot capture failed on all paths.\n  - rasterizer (VM Service): {rpc_err}\n  - inspector (ext.flutter.inspector.screenshot): {inspector_err:#}\n  - device (flutter screenshot): {cli_err}\n\
-                     Note: Flutter web targets cannot be captured this way — run on a mobile or desktop device."
-                )
-            })?;
+            capture_via_flutter_cli(output_path, project_path, device)
+                .await
+                .map_err(|cli_err| {
+                    anyhow::anyhow!(
+                        "Screenshot capture failed on all paths.\n  - rasterizer (VM Service): {rpc_err:#}\n  - inspector (ext.flutter.inspector.screenshot): {inspector_err:#}\n  - device (flutter screenshot): {cli_err}\n\
+                         Note: Flutter web targets cannot be captured this way — run on a mobile or desktop device."
+                    )
+                })?;
             Ok("device".to_string())
         }
     }
@@ -383,21 +397,21 @@ fn ensure_parent_dir(output_path: &Path) {
 }
 
 /// Fall back to `flutter screenshot` for OS-level device capture.
-fn capture_via_flutter_cli(
+async fn capture_via_flutter_cli(
     output_path: &Path,
     project_path: &Path,
     device: Option<&str>,
 ) -> Result<()> {
-    let mut command = std::process::Command::new(crate::program::flutter());
+    let mut command = tokio::process::Command::new(crate::program::flutter());
     command.arg("screenshot").current_dir(project_path);
     command.arg(format!("--out={}", output_path.display()));
     if let Some(device) = device {
         command.arg("-d").arg(device);
     }
 
-    let output = command.output().map_err(|e| {
-        anyhow::anyhow!("could not run `flutter screenshot` (is Flutter on PATH?): {e}")
-    })?;
+    let output = output_within(command, FLUTTER_SCREENSHOT_TIMEOUT)
+        .await
+        .map_err(|e| anyhow::anyhow!("`flutter screenshot` {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -411,6 +425,30 @@ fn capture_via_flutter_cli(
         anyhow::bail!("`flutter screenshot` reported success but no file was written");
     }
     Ok(())
+}
+
+/// Run `command` to completion with captured output, killing it if it runs
+/// longer than `timeout`. Errors read as a predicate of the command's name.
+async fn output_within(
+    mut command: tokio::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output> {
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("could not be started (is Flutter on PATH?): {e}"))?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(output) => output.map_err(|e| anyhow::anyhow!("failed while running: {e}")),
+        // Dropping the timed-out future drops the child, which kills it.
+        Err(_) => anyhow::bail!(
+            "did not finish within {}s and was stopped",
+            timeout.as_secs_f32()
+        ),
+    }
 }
 
 pub async fn collect_memory_report(
@@ -479,9 +517,20 @@ pub async fn collect_performance_report(
         .set_vm_timeline_flags(&["Compiler", "Dart", "Embedder", "GC", "Isolate", "VM"])
         .await;
     let _ = client.clear_vm_timeline().await;
+    // Drop frames from before the window; `None` if the stream is unavailable.
+    let frames_stream = client.take_frame_timings().await.is_ok();
     let start = client.get_vm_timeline_micros().await?;
     tokio::time::sleep(duration).await;
     let end = client.get_vm_timeline_micros().await?;
+    let frames = if frames_stream {
+        client
+            .take_frame_timings()
+            .await
+            .ok()
+            .map(|timings| summarize_flutter_frames(&timings, PERFORMANCE_JANK_MS))
+    } else {
+        None
+    };
     let timeline = client
         .get_vm_timeline_range(start, end.saturating_sub(start))
         .await
@@ -496,6 +545,7 @@ pub async fn collect_performance_report(
         timeline_event_count: performance_summary.timeline_event_count,
         top_event_counts: performance_summary.top_event_counts,
         top_duration_events: performance_summary.top_duration_events,
+        frames,
     })
 }
 
@@ -612,7 +662,8 @@ pub async fn collect_inspector_report(
         total_nodes: tree_summary.total_nodes,
         max_depth: tree_summary.max_depth,
         root: tree_summary.root,
-        top_widgets: rebuild_summary.top_widgets,
+        top_widgets: tree_summary.top_widgets,
+        top_rebuilders: rebuild_summary.top_widgets,
         selected: selected_summary,
     })
 }
@@ -710,6 +761,7 @@ pub async fn collect_logging_report(
             &["Stdout", "Stderr", "Logging", "GC", "Extension", "Timer"],
             duration,
             DEFAULT_LOG_EVENT_LIMIT,
+            |_| true,
         )
         .await?;
     let logging_summary = summarize_logging(&events);
@@ -865,6 +917,16 @@ pub fn print_performance_report(report: &PerformanceToolReport) {
         "Timeline events:".bright_cyan(),
         report.timeline_event_count
     );
+    if let Some(frames) = &report.frames {
+        println!(
+            "{} {} ({} janky, avg {:.1} ms, worst {:.1} ms)",
+            "Frames:".bright_cyan(),
+            frames.total_frames,
+            frames.jank_frames,
+            frames.avg_frame_ms,
+            frames.worst_frame_ms
+        );
+    }
     if !report.top_event_counts.is_empty() {
         println!();
         println!("{}", "Top event counts".bright_white().bold());
@@ -1001,8 +1063,15 @@ pub fn print_inspector_report(report: &InspectorToolReport) {
     }
     if !report.top_widgets.is_empty() {
         println!();
-        println!("{}", "Top rebuilders".bright_white().bold());
+        println!("{}", "Most common widgets".bright_white().bold());
         for entry in &report.top_widgets {
+            println!("  - {} × {}", entry.widget, entry.count);
+        }
+    }
+    if !report.top_rebuilders.is_empty() {
+        println!();
+        println!("{}", "Top rebuilders".bright_white().bold());
+        for entry in &report.top_rebuilders {
             println!("  - {} × {}", entry.widget, entry.count);
         }
     }
@@ -1127,7 +1196,9 @@ pub async fn collect_route_log(
     duration: Duration,
 ) -> Result<RouteLogToolReport> {
     let raw = client
-        .collect_stream_events(&["Extension"], duration, DEFAULT_LOG_EVENT_LIMIT)
+        .collect_stream_events(&["Extension"], duration, DEFAULT_LOG_EVENT_LIMIT, |event| {
+            parse_route_event(event).is_some()
+        })
         .await?;
 
     let mut events: Vec<RouteEvent> = raw.iter().filter_map(parse_route_event).collect();
@@ -1364,11 +1435,23 @@ fn tree_node_signature(node: &Value) -> String {
         let line = node["creationLocation"]["line"].as_i64().unwrap_or(0);
         format!("{file}:{line}")
     });
-    match loc {
+    let mut signature = match loc {
         Some(loc) => format!("{ty} @ {loc}"),
         None => ty.to_string(),
+    };
+    // With previews on, text widgets carry their rendered text, so a label or
+    // display change (`0` → `Error`) diffs even when no widget type changes.
+    if let Some(text) = node["textPreview"].as_str() {
+        let mut preview: String = text.chars().take(TEXT_PREVIEW_CHARS).collect();
+        if text.chars().count() > TEXT_PREVIEW_CHARS {
+            preview.push('…');
+        }
+        signature.push_str(&format!(" {preview:?}"));
     }
+    signature
 }
+
+const TEXT_PREVIEW_CHARS: usize = 80;
 
 /// The widget name of an inspector node. Real inspector nodes carry the
 /// widget in `widgetRuntimeType` and the diagnostics class (for example
@@ -1449,10 +1532,16 @@ pub async fn collect_tree_diff(
     vm_service_uri: &str,
     settle: Duration,
 ) -> Result<TreeDiffToolReport> {
-    let before = client.get_root_widget_tree().await.unwrap_or(Value::Null);
+    let before = client
+        .get_root_widget_tree_with_text()
+        .await
+        .unwrap_or(Value::Null);
     let before_counts = collect_tree_signatures(&before);
     tokio::time::sleep(settle).await;
-    let after = client.get_root_widget_tree().await.unwrap_or(Value::Null);
+    let after = client
+        .get_root_widget_tree_with_text()
+        .await
+        .unwrap_or(Value::Null);
     let after_counts = collect_tree_signatures(&after);
 
     let before_nodes = before_counts.values().map(|v| *v as usize).sum();
@@ -1693,9 +1782,30 @@ fn summarize_performance(timeline: &Value) -> PerformanceSummaryData {
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut durations = Vec::new();
+    // Open `B` (begin) events per thread; the engine and framework emit
+    // begin/end pairs rather than complete (`X`) events with a `dur`.
+    let mut open: HashMap<String, Vec<(String, f64)>> = HashMap::new();
     for event in &trace_events {
+        let phase = event["ph"].as_str().unwrap_or("");
+        let tid = event["tid"].to_string();
+        let ts = event["ts"].as_f64();
+        if phase == "E" {
+            if let (Some((name, begin)), Some(end)) = (open.get_mut(&tid).and_then(Vec::pop), ts) {
+                durations.push(TimelineDuration {
+                    name,
+                    duration_ms: (end - begin).max(0.0) / 1000.0,
+                });
+            }
+            continue;
+        }
         let name = event["name"].as_str().unwrap_or("unknown").to_string();
         *counts.entry(name.clone()).or_insert(0) += 1;
+        if phase == "B" {
+            if let Some(ts) = ts {
+                open.entry(tid).or_default().push((name, ts));
+            }
+            continue;
+        }
         if let Some(dur) = event["dur"]
             .as_i64()
             .or_else(|| event["dur"].as_u64().map(|v| v as i64))
@@ -1726,6 +1836,11 @@ fn summarize_performance(timeline: &Value) -> PerformanceSummaryData {
         top_event_counts,
         top_duration_events: durations,
     }
+}
+
+/// Hot functions from a `getCpuSamples` response, ranked by top-of-stack samples.
+pub(crate) fn hot_functions_from_cpu_samples(cpu_samples: &Value) -> Vec<HotFunction> {
+    summarize_cpu_samples(cpu_samples).hot_functions
 }
 
 fn summarize_cpu_samples(cpu_samples: &Value) -> CpuSummaryData {
@@ -2015,6 +2130,17 @@ struct InspectorTreeSummary {
     total_nodes: usize,
     max_depth: usize,
     root: Option<InspectorNode>,
+    top_widgets: Vec<RebuildEntry>,
+}
+
+const INSPECTOR_TOP_WIDGETS: usize = 15;
+
+#[derive(Default)]
+struct InspectorWalk {
+    total: usize,
+    max_depth: usize,
+    /// widget -> (instances, first creation location)
+    counts: HashMap<String, (u64, Option<String>)>,
 }
 
 fn summarize_inspector_tree(tree: &Value) -> InspectorTreeSummary {
@@ -2025,31 +2151,55 @@ fn summarize_inspector_tree(tree: &Value) -> InspectorTreeSummary {
             total_nodes: 0,
             max_depth: 0,
             root: None,
+            top_widgets: Vec::new(),
         };
     }
 
-    let mut total_nodes = 0usize;
-    let mut max_depth = 0usize;
-    walk_inspector(root_value, 1, &mut total_nodes, &mut max_depth);
+    let mut walk = InspectorWalk::default();
+    walk_inspector(root_value, 1, &mut walk);
+
+    let mut top_widgets: Vec<RebuildEntry> = walk
+        .counts
+        .into_iter()
+        .map(|(widget, (count, location))| RebuildEntry {
+            widget,
+            count,
+            location,
+        })
+        .collect();
+    top_widgets.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.widget.cmp(&b.widget)));
+    top_widgets.truncate(INSPECTOR_TOP_WIDGETS);
 
     InspectorTreeSummary {
-        total_nodes,
-        max_depth,
+        total_nodes: walk.total,
+        max_depth: walk.max_depth,
         root: summarize_inspector_node(root_value),
+        top_widgets,
     }
 }
 
-fn walk_inspector(node: &Value, depth: usize, total: &mut usize, max_depth: &mut usize) {
+fn walk_inspector(node: &Value, depth: usize, walk: &mut InspectorWalk) {
     if !node.is_object() {
         return;
     }
-    *total += 1;
-    if depth > *max_depth {
-        *max_depth = depth;
+    walk.total += 1;
+    if depth > walk.max_depth {
+        walk.max_depth = depth;
+    }
+    if let Some(name) = inspector_widget_name(node) {
+        let location = node["creationLocation"]["file"].as_str().map(|file| {
+            let line = node["creationLocation"]["line"].as_i64().unwrap_or(0);
+            format!("{}:{}", file, line)
+        });
+        let entry = walk.counts.entry(name.to_string()).or_insert((0, None));
+        entry.0 += 1;
+        if entry.1.is_none() {
+            entry.1 = location;
+        }
     }
     if let Some(children) = node["children"].as_array() {
         for child in children {
-            walk_inspector(child, depth + 1, total, max_depth);
+            walk_inspector(child, depth + 1, walk);
         }
     }
 }
@@ -2090,6 +2240,32 @@ fn summarize_inspector_node(node: &Value) -> Option<InspectorNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_within_stops_a_command_that_runs_too_long() {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30");
+        let started = std::time::Instant::now();
+        let err = output_within(command, Duration::from_millis(200))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(5), "took too long");
+        assert!(err.contains("did not finish within 0.2s"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_within_returns_the_output_of_a_quick_command() {
+        let mut command = tokio::process::Command::new("echo");
+        command.arg("captured");
+        let output = output_within(command, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "captured");
+    }
 
     #[test]
     fn inspector_widget_name_prefers_the_widget_over_the_node_class() {
@@ -2132,6 +2308,45 @@ mod tests {
         assert_eq!(counts.get("Column").copied(), Some(1));
         assert_eq!(counts.get("Text @ a.dart:10").copied(), Some(2));
         assert_eq!(counts.get("Text @ b.dart:3").copied(), Some(1));
+    }
+
+    #[test]
+    fn tree_diff_reports_text_changes_with_same_widgets() {
+        let tree = |text: &str| {
+            json!({
+                "type": "_ElementDiagnosticableTreeNode",
+                "widgetRuntimeType": "Column",
+                "children": [{
+                    "widgetRuntimeType": "Text",
+                    "textPreview": text,
+                    "creationLocation": { "file": "main.dart", "line": 160 }
+                }]
+            })
+        };
+        let before = collect_tree_signatures(&tree("0"));
+        let after = collect_tree_signatures(&tree("Error"));
+        let (added, removed) = diff_tree_signatures(&before, &after);
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert_eq!(added[0].signature, "Text @ main.dart:160 \"Error\"");
+        assert_eq!(removed[0].signature, "Text @ main.dart:160 \"0\"");
+    }
+
+    #[test]
+    fn inspector_top_widgets_come_from_the_tree() {
+        let tree = json!({
+            "widgetRuntimeType": "Column",
+            "children": [
+                { "widgetRuntimeType": "Expanded", "children": [{ "widgetRuntimeType": "Text" }] },
+                { "widgetRuntimeType": "Expanded", "children": [{ "widgetRuntimeType": "Text" }] },
+                { "widgetRuntimeType": "Expanded", "creationLocation": { "file": "m.dart", "line": 3 } }
+            ]
+        });
+        let summary = summarize_inspector_tree(&tree);
+        assert_eq!(summary.total_nodes, 6);
+        assert_eq!(summary.top_widgets[0].widget, "Expanded");
+        assert_eq!(summary.top_widgets[0].count, 3);
+        assert_eq!(summary.top_widgets[0].location.as_deref(), Some("m.dart:3"));
+        assert_eq!(summary.top_widgets[1].widget, "Text");
     }
 
     #[test]
@@ -2319,6 +2534,35 @@ mod tests {
         assert_eq!(summary.top_event_counts[0].name, "Frame");
         assert_eq!(summary.top_event_counts[0].count, 2);
         assert_eq!(summary.top_duration_events[0].duration_ms, 9.0);
+    }
+
+    #[test]
+    fn summarize_performance_pairs_begin_end_events() {
+        let summary = summarize_performance(&json!({
+            "traceEvents": [
+                { "name": "Animator::BeginFrame", "ph": "B", "tid": 1, "ts": 1000 },
+                { "name": "BUILD", "ph": "B", "tid": 1, "ts": 1500 },
+                { "name": "BUILD", "ph": "E", "tid": 1, "ts": 4500 },
+                { "name": "Animator::BeginFrame", "ph": "E", "tid": 1, "ts": 9000 },
+                { "name": "GPURasterizer::Draw", "ph": "B", "tid": 2, "ts": 2000 },
+                { "name": "GPURasterizer::Draw", "ph": "E", "tid": 2, "ts": 4000 }
+            ]
+        }));
+        // E events close spans; they are not counted as separate events.
+        assert_eq!(
+            summary
+                .top_event_counts
+                .iter()
+                .map(|c| c.count)
+                .sum::<usize>(),
+            3
+        );
+        let top = &summary.top_duration_events;
+        assert_eq!(top[0].name, "Animator::BeginFrame");
+        assert_eq!(top[0].duration_ms, 8.0);
+        assert_eq!(top[1].name, "BUILD");
+        assert_eq!(top[1].duration_ms, 3.0);
+        assert_eq!(top[2].duration_ms, 2.0);
     }
 
     #[test]
