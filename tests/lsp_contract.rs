@@ -200,9 +200,14 @@ fn advertised_commands_do_not_clash_with_vscode_extension_commands() {
             extension_commands.push(rest[..rest.find('"').unwrap()].to_string());
         }
     }
-    assert!(extension_commands.iter().any(|c| c == "falcon.fixAll"));
+    assert!(extension_commands
+        .iter()
+        .any(|c| c == "falcon.fixAllIssues"));
 
-    for command in &advertised {
+    // falcon-lsp 0.7.0 advertised the legacy ids, and the extension must
+    // start against that server too.
+    let legacy = ["falcon.fixAll".to_string(), "falcon.analyze".to_string()];
+    for command in advertised.iter().chain(&legacy) {
         assert!(
             !extension_commands.contains(command),
             "server advertises `{command}`, which the VS Code extension also registers"

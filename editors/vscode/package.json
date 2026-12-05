@@ -1,7 +1,7 @@
 {
   "name": "falcon-vscode",
   "displayName": "Falcon — Flutter/Dart Static Analysis",
-  "description": "Rust-powered static analysis for Flutter/Dart. Real-time diagnostics, quick fixes, and AI-powered code quality.",
+  "description": "Rust-powered static analysis for Flutter/Dart: diagnostics as you type, quick fixes, and a code quality score.",
   "version": "0.1.0",
   "publisher": "falcon-lint",
   "license": "MIT",
@@ -10,8 +10,12 @@
     "type": "git",
     "url": "https://github.com/viveky259259/falcon"
   },
+  "homepage": "https://github.com/viveky259259/falcon/tree/master/editors/vscode#readme",
+  "bugs": {
+    "url": "https://github.com/viveky259259/falcon/issues"
+  },
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Linters",
@@ -102,7 +106,7 @@
         "title": "Falcon: Analyze Workspace"
       },
       {
-        "command": "falcon.fixAll",
+        "command": "falcon.fixAllIssues",
         "title": "Falcon: Fix All Auto-fixable Issues"
       },
       {

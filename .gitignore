@@ -34,3 +34,7 @@ Thumbs.db
 # Automatically generated project source graph
 **/.falcon-data/project-graph.json
 **/.falcon-data/.project-graph.json.*.tmp
+
+# VS Code extension build output (compiled on vscode:prepublish)
+editors/vscode/out/
+editors/vscode/*.vsix

@@ -13,8 +13,7 @@ use tower_lsp::{Client, LanguageServer};
 ///
 /// `vscode-languageclient` registers an editor command for every advertised
 /// id, so these must not collide with commands an extension contributes
-/// itself (the VS Code extension owns `falcon.fixAll`). Hence the `server.`
-/// namespace.
+/// itself. Hence the `server.` namespace.
 pub const CMD_FIX_ALL: &str = "falcon.server.fixAll";
 pub const CMD_ANALYZE: &str = "falcon.server.analyze";
 

@@ -11,11 +11,16 @@ import { registerFalconChatParticipant } from "./chatParticipant";
 import { buildHandleDiagnosticsMiddleware } from "./diagnosticsMiddleware";
 import { ScoreLensProvider } from "./scoreLens";
 
-// Server-side command ids (see `CMD_*` in src/lsp/server.rs). They live in a
-// `falcon.server.` namespace because vscode-languageclient registers an editor
-// command for each one, and the extension already owns `falcon.fixAll`.
-const SERVER_CMD_FIX_ALL = "falcon.server.fixAll";
-const SERVER_CMD_ANALYZE = "falcon.server.analyze";
+// Server-side command ids sent with workspace/executeCommand. falcon-lsp
+// 0.7.0 only understands these legacy ids; later servers advertise
+// `falcon.server.*` but still accept them, so they work with every server.
+//
+// vscode-languageclient registers an editor command for every id a server
+// advertises (0.7.0 advertises these two). The extension must therefore never
+// register `falcon.fixAll` or `falcon.analyze` itself, or client start-up
+// fails with "command already exists".
+const SERVER_CMD_FIX_ALL = "falcon.fixAll";
+const SERVER_CMD_ANALYZE = "falcon.analyze";
 
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem;
@@ -60,7 +65,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("falcon.fixAll", () => {
+    vscode.commands.registerCommand("falcon.fixAllIssues", () => {
       if (client) {
         client.sendRequest("workspace/executeCommand", {
           command: SERVER_CMD_FIX_ALL,
