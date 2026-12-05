@@ -1154,7 +1154,40 @@ fn handle_l10n_coverage(path: PathBuf, output: PathBuf, no_html: bool) -> Result
         "▸".bright_cyan(),
         path.display()
     );
-    let report = falcon::l10n_coverage::analyze_l10n_coverage(&path)?;
+    use falcon::l10n_coverage::L10nAudit;
+    let (report, format, notes) = match falcon::l10n_coverage::audit_l10n(&path)? {
+        L10nAudit::Report {
+            report,
+            format,
+            notes,
+        } => (report, format, notes),
+        L10nAudit::NothingToCheck => {
+            println!(
+                "  {} No localization found in {}: no ARB files and no slang or \
+                 easy_localization JSON translations. Nothing to check.",
+                "✓".green().bold(),
+                path.display()
+            );
+            return Ok(());
+        }
+        L10nAudit::Unsupported { format, detail } => {
+            println!(
+                "  {} Detected {} localization, which l10n-coverage can't check yet: {}. \
+                 Nothing was checked.",
+                "⚠".yellow(),
+                format.bright_white(),
+                detail
+            );
+            return Ok(());
+        }
+    };
+    if format != "ARB" {
+        println!();
+        println!("  {} Format: {}", "▸".bright_cyan(), format.bright_white());
+        for note in &notes {
+            println!("  {} {}", "ℹ".cyan(), note);
+        }
+    }
     falcon::l10n_coverage::print_l10n_report(&report);
     if !no_html {
         falcon::l10n_coverage::write_l10n_html_report(&report, &output)
@@ -2042,7 +2075,18 @@ fn handle_export(
 }
 
 fn handle_migrate_from_dcm(config_path: PathBuf, output: PathBuf) -> Result<()> {
-    let result = falcon::migration::dcm::migrate_from_dcm(&config_path)?;
+    use falcon::migration::dcm::DcmMigration;
+    let result = match falcon::migration::dcm::plan_dcm_migration(&config_path)? {
+        DcmMigration::Migrated(result) => result,
+        DcmMigration::NoConfig { reason } => {
+            println!(
+                "  {} No DCM configuration to migrate ({}). Nothing written.",
+                "✓".green().bold(),
+                reason
+            );
+            return Ok(());
+        }
+    };
     falcon::migration::dcm::print_migration_result(&result);
 
     let output_path = output.join("falcon.yaml");
