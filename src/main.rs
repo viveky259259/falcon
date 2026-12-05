@@ -41,9 +41,15 @@ fn cli_main() {
         println!();
         return;
     }
-    if args.len() == 3 && args[1] == "x" && matches!(args[2].as_str(), "--help" | "-h") {
-        print_x_help();
+    if args.len() == 3 && args[1] == "x" && matches!(args[2].as_str(), "--help" | "-h" | "help") {
+        print!("{}", x_help());
         return;
+    }
+    if args.len() == 2 && args[1] == "x" {
+        // Same answer as clap gives for a missing subcommand: help on stderr,
+        // exit 2. Clap's own `x` help lists only a handful of the commands.
+        eprint!("{}", x_help());
+        process::exit(2);
     }
     if args.len() > 2 && args[1] == "x" {
         args.remove(1);
@@ -167,7 +173,7 @@ fn print_compact_help() {
     );
 }
 
-fn print_x_help() {
+fn x_help() -> String {
     const COMMANDS: &[&str] = &[
         "metrics",
         "smells",
@@ -260,11 +266,14 @@ fn print_x_help() {
         "refactor-sim",
         "test-gen",
     ];
-    println!("Experimental / extended commands\n\nUsage: falcon x <COMMAND>\n\nCommands:");
+    let mut help = String::from(
+        "Experimental / extended commands\n\nUsage: falcon x <COMMAND>\n\nCommands:\n",
+    );
     for command in COMMANDS {
-        println!("  {command}");
+        help.push_str(&format!("  {command}\n"));
     }
-    println!("\nOptions:\n  -h, --help  Print help");
+    help.push_str("\nOptions:\n  -h, --help  Print help\n");
+    help
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1319,6 +1328,12 @@ fn handle_dep_graph(path: PathBuf, file: Option<PathBuf>) -> Result<()> {
 
 fn handle_workspace(path: PathBuf) -> Result<()> {
     let report = falcon::workspace::analyze_workspace(&path)?;
+    if report.failed_packages > 0 {
+        anyhow::bail!(
+            "{} workspace package(s) could not be analyzed",
+            report.failed_packages
+        );
+    }
     if report.total_errors > 0 {
         process::exit(1);
     }
@@ -1852,7 +1867,9 @@ fn handle_trends(path: PathBuf, last: usize) -> Result<()> {
     match falcon::dashboard::trends::analyze_trends(&history, last) {
         Some(report) => falcon::dashboard::trends::print_trend_report(&report),
         None => {
-            println!("  Need at least 2 snapshots for trends. Run: falcon dashboard snapshot");
+            println!(
+                "  Need at least 2 snapshots for trends. Run: falcon check or falcon x dashboard snapshot"
+            );
         }
     }
     Ok(())
@@ -1861,7 +1878,7 @@ fn handle_trends(path: PathBuf, last: usize) -> Result<()> {
 fn handle_rule_impact(path: PathBuf) -> Result<()> {
     let history = falcon::dashboard::snapshot::load_history(&path)?;
     if history.is_empty() {
-        println!("  No snapshots yet. Run: falcon dashboard snapshot");
+        println!("  No snapshots yet. Run: falcon check or falcon x dashboard snapshot");
     } else {
         let impacts = falcon::dashboard::rule_impact::measure_rule_impact(&history);
         falcon::dashboard::rule_impact::print_rule_impact(&impacts);
@@ -2280,14 +2297,18 @@ fn handle_webhook(path: PathBuf, url: String, event: String) -> Result<()> {
 fn handle_benchmark_db(path: PathBuf, tool: Option<String>, summary: bool) -> Result<()> {
     if summary {
         let db = falcon::ai_score::benchmark_db::load_benchmark_db(&path)?;
-        let stats = falcon::ai_score::benchmark_db::compute_tool_stats(&db);
+        let mut stats = falcon::ai_score::benchmark_db::compute_tool_stats(&db);
+        if let Some(tool_name) = &tool {
+            stats.retain(|s| s.tool.eq_ignore_ascii_case(tool_name));
+            if stats.is_empty() && !db.entries.is_empty() {
+                println!("  No benchmarks recorded for tool '{tool_name}'.");
+                return Ok(());
+            }
+        }
         falcon::ai_score::benchmark_db::print_benchmark_summary(&stats);
     } else if let Some(tool_name) = tool {
-        let project = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or("project");
-        let entry = falcon::ai_score::benchmark_db::record_benchmark(&path, project, &tool_name)?;
+        let project = falcon::ai_score::benchmark_db::project_name(&path);
+        let entry = falcon::ai_score::benchmark_db::record_benchmark(&path, &project, &tool_name)?;
         println!(
             "  {} Recorded benchmark: {} (tool: {}) — score {}/100",
             "✓".green().bold(),
@@ -2374,7 +2395,14 @@ fn handle_fix_track(
 ) -> Result<()> {
     if report {
         let history = falcon::ai_score::fix_tracking::load_fix_history(&path)?;
-        let eff = falcon::ai_score::fix_tracking::compute_effectiveness(&history);
+        let mut eff = falcon::ai_score::fix_tracking::compute_effectiveness(&history);
+        if let Some(rule) = &rule {
+            eff.retain(|e| &e.rule == rule);
+            if eff.is_empty() && !history.records.is_empty() {
+                println!("  No fixes recorded for rule '{rule}'.");
+                return Ok(());
+            }
+        }
         falcon::ai_score::fix_tracking::print_fix_effectiveness(&eff);
     } else if let (Some(rule), Some(outcome_str), Some(file)) = (rule, outcome, file) {
         let outcome = match outcome_str.as_str() {
@@ -3040,7 +3068,25 @@ fn handle_suppress(action: SuppressAction) -> Result<()> {
     Ok(())
 }
 
+/// Every `manage` analysis reads a project directory; reject anything else up
+/// front instead of reporting on an empty project or a config parse error.
+fn ensure_project_dir(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        anyhow::bail!("{} is not an existing project directory", path.display());
+    }
+    Ok(())
+}
+
 fn handle_manage(action: ManageAction) -> Result<()> {
+    let path = match &action {
+        ManageAction::Health { path, .. }
+        | ManageAction::Deps { path }
+        | ManageAction::Arch { path, .. }
+        | ManageAction::Maint { path }
+        | ManageAction::Build { path }
+        | ManageAction::All { path } => path,
+    };
+    ensure_project_dir(path)?;
     match action {
         ManageAction::Health { path, json } => {
             let report = falcon::manage::health::generate_health_report(&path)?;
