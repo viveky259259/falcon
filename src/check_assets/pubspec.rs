@@ -64,10 +64,7 @@ pub fn parse_assets(yaml: &str) -> Result<Vec<AssetDecl>> {
                 break;
             }
             if let Some(item) = trimmed.strip_prefix("- ") {
-                let item = item.trim();
-                let item = item.strip_prefix("path:").unwrap_or(item);
-                let item = strip_inline_comment(item.trim()).trim();
-                let item = item.trim_matches(|c| c == '"' || c == '\'');
+                let item = list_item_path(item);
                 if idx < paths.len() && paths[idx] == item {
                     lines.push(lineno + 1);
                     idx += 1;
@@ -88,12 +85,31 @@ pub fn parse_assets(yaml: &str) -> Result<Vec<AssetDecl>> {
         .collect())
 }
 
+/// The asset path written after `- ` on a list line: a plain or quoted
+/// scalar, a block map's `path: x`, or a flow map's `{path: x, ...}`, without
+/// any trailing comment.
+fn list_item_path(item: &str) -> &str {
+    let mut item = item.trim();
+    let flow_map = item.starts_with('{');
+    if flow_map {
+        item = item[1..].trim_start();
+    }
+    if let Some(rest) = item.strip_prefix("path:") {
+        item = rest.trim_start();
+    }
+    if let Some(quote) = item.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        return item[1..].split(quote).next().unwrap_or("");
+    }
+    let mut item = strip_inline_comment(item);
+    if flow_map {
+        item = item.split([',', '}']).next().unwrap_or("");
+    }
+    item.trim()
+}
+
 /// Drop a trailing YAML comment (` # ...`) from an unquoted scalar. A `#`
 /// only starts a comment when preceded by whitespace, so `a#b.png` is kept.
 fn strip_inline_comment(item: &str) -> &str {
-    if item.starts_with('"') || item.starts_with('\'') {
-        return item;
-    }
     match item.find(" #").or_else(|| item.find("\t#")) {
         Some(idx) => &item[..idx],
         None => item,
@@ -110,6 +126,17 @@ mod tests {
         let result = parse_assets(yaml).unwrap();
         assert_eq!(result[0].line, 3);
         assert_eq!(result[1].line, 4);
+    }
+
+    #[test]
+    fn parse_assets_quoted_entry_with_comment_and_flow_map_keep_line_numbers() {
+        let yaml = "flutter:\n  assets:\n    - \"a.png\" # logo\n    - {path: 'b.png', flavors: [prod]}\n    - {path: c.png}\n    - d.png\n";
+        let result = parse_assets(yaml).unwrap();
+        let paths: Vec<_> = result.iter().map(|d| (d.path.as_str(), d.line)).collect();
+        assert_eq!(
+            paths,
+            vec![("a.png", 3), ("b.png", 4), ("c.png", 5), ("d.png", 6)]
+        );
     }
 
     #[test]

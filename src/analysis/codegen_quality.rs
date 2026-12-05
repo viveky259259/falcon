@@ -170,6 +170,11 @@ fn expected_source(path: &Path, fname: &str, source: &str) -> Option<PathBuf> {
         let rest = rest.trim_start();
         let quote = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
         let uri = rest[1..].split(quote).next()?;
+        // `package:` (or other scheme) URIs need the package map to resolve;
+        // don't guess and report a missing source.
+        if uri.contains(':') {
+            return None;
+        }
         return Some(dir.join(uri));
     }
     if let Some(stem) = fname.strip_suffix(".mocks.dart") {

@@ -319,6 +319,22 @@ fn test_codegen_part_of_missing_target_is_stale() {
     assert_eq!(report.stale_files.len(), 1, "{:?}", report.issues);
 }
 
+#[test]
+fn test_codegen_part_of_package_uri_is_not_stale() {
+    let tmp = tempfile::tempdir().unwrap();
+    let models = tmp.path().join("lib/models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("user.dart"), "part 'user.g.dart';\n").unwrap();
+    std::fs::write(
+        models.join("user.g.dart"),
+        "// GENERATED CODE - DO NOT MODIFY BY HAND\npart of 'package:app/models/user.dart';\n",
+    )
+    .unwrap();
+
+    let report = falcon::analysis::codegen_quality::analyze_codegen(tmp.path());
+    assert!(report.stale_files.is_empty(), "{:?}", report.issues);
+}
+
 // ─── DevTools Bridge ────────────────────────────────────────────────────────
 
 #[test]
