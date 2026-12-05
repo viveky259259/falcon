@@ -67,7 +67,7 @@ fn finder_schema(description: &str) -> Value {
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "interact".to_string(),
-        description: "Use the running app like a person: tap, long_press, type into a field, scroll, go back, or wait for a widget. Find the widget with `find` (text, key, type, tooltip or label; all given fields must match). A find that matches several widgets is refused and lists them, so pick one with `index`; nothing is tapped on a guess. `tap` and `long_press` also take `index` alone, meaning that element of `widget_tree`. Returns what it acted on, what appeared and disappeared, and the screen afterwards. Needs a debug build.".to_string(),
+        description: "Use the running app like a person: tap, long_press, type into a field, scroll, go back, or wait for a widget. Find the widget with `find` (text, key, type, tooltip or label; all given fields must match). A find that matches several widgets is refused and lists them, so pick one with `index`; nothing is tapped on a guess. `tap` and `long_press` also take `index` alone, meaning that element of `widget_tree`. Returns what it acted on, what appeared and disappeared, and the screen once it settles (page transitions finish first). A result that takes longer, like a network reply, may not be there yet: follow with `wait`. Needs a debug build.".to_string(),
         input_schema: runtime_schema(
             json!({
                 "action": { "type": "string", "enum": ACTIONS, "description": "What to do" },

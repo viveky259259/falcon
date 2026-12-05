@@ -84,7 +84,8 @@ pub fn generate_ai_report(root: &Path) -> anyhow::Result<AiReport> {
             severity,
         })
         .collect();
-    top_issues.sort_by_key(|e| std::cmp::Reverse(e.count));
+    // Ties break by rule name so the top 10 is the same on every run.
+    top_issues.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.rule.cmp(&b.rule)));
     top_issues.truncate(10);
 
     let recommendations = generate_recommendations(&score, &provenance);

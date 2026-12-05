@@ -1,8 +1,11 @@
 //! Flutter Upgrade Compatibility Checker — detect deprecated APIs
 //! and patterns that may break in future Flutter versions.
 
+mod api_use;
+
 use crate::config::Severity;
 use crate::reporters::Issue;
+use api_use::{code_only, find_uses, ApiUse, Owner};
 use colored::Colorize;
 use std::path::Path;
 
@@ -15,149 +18,159 @@ pub struct CompatFinding {
     pub migration: String,
 }
 
-/// Known deprecated Flutter/Dart APIs with version info.
-const DEPRECATED_APIS: &[(&str, &str, Option<&str>, &str, &str)] = &[
-    (
-        "FlatButton(",
+/// A known deprecated Flutter/Dart API with version info.
+struct DeprecatedApi {
+    api: ApiUse,
+    deprecated_in: &'static str,
+    removed_in: Option<&'static str>,
+    migration: &'static str,
+    message: &'static str,
+}
+
+const fn call(
+    name: &'static str,
+    deprecated_in: &'static str,
+    removed_in: Option<&'static str>,
+    migration: &'static str,
+    message: &'static str,
+) -> DeprecatedApi {
+    DeprecatedApi {
+        api: ApiUse::Call(name),
+        deprecated_in,
+        removed_in,
+        migration,
+        message,
+    }
+}
+
+/// A 2018-era `TextTheme` style removed in favour of the Material 3 names.
+/// Names with a digit (`headline6`) exist nowhere else, so `.headline6` on
+/// any receiver counts; generic ones (`caption`, `button`) only count on a
+/// `textTheme` receiver or as a `TextTheme(...)` argument.
+const fn text_style(
+    name: &'static str,
+    migration: &'static str,
+    message: &'static str,
+) -> DeprecatedApi {
+    let bytes = name.as_bytes();
+    let distinctive = bytes[bytes.len() - 1].is_ascii_digit();
+    DeprecatedApi {
+        api: ApiUse::Property {
+            name,
+            owner: Owner::TextTheme,
+            any_receiver: distinctive,
+        },
+        deprecated_in: "Flutter 3.0",
+        removed_in: Some("Flutter 4.0"),
+        migration,
+        message,
+    }
+}
+
+const DEPRECATED_APIS: &[DeprecatedApi] = &[
+    call(
+        "FlatButton",
         "Flutter 1.22",
         Some("Flutter 2.0"),
         "Replace with TextButton",
         "FlatButton is removed — use TextButton with TextButton.styleFrom()",
     ),
-    (
-        "RaisedButton(",
+    call(
+        "RaisedButton",
         "Flutter 1.22",
         Some("Flutter 2.0"),
         "Replace with ElevatedButton",
         "RaisedButton is removed — use ElevatedButton",
     ),
-    (
-        "OutlineButton(",
+    call(
+        "OutlineButton",
         "Flutter 1.22",
         Some("Flutter 2.0"),
         "Replace with OutlinedButton",
         "OutlineButton is removed — use OutlinedButton",
     ),
-    (
-        "accentColor",
-        "Flutter 2.0",
-        Some("Flutter 3.0"),
-        "Use colorScheme.secondary",
-        "ThemeData.accentColor is removed — use Theme.of(context).colorScheme.secondary",
-    ),
-    (
+    DeprecatedApi {
+        api: ApiUse::Property {
+            name: "accentColor",
+            owner: Owner::ThemeData,
+            any_receiver: false,
+        },
+        deprecated_in: "Flutter 2.0",
+        removed_in: Some("Flutter 3.0"),
+        migration: "Use colorScheme.secondary",
+        message: "ThemeData.accentColor is removed — use Theme.of(context).colorScheme.secondary",
+    },
+    text_style(
         "bodyText1",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use bodyLarge",
         "TextTheme.bodyText1 → bodyLarge",
     ),
-    (
+    text_style(
         "bodyText2",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use bodyMedium",
         "TextTheme.bodyText2 → bodyMedium",
     ),
-    (
+    text_style(
         "headline1",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use displayLarge",
         "TextTheme.headline1 → displayLarge",
     ),
-    (
+    text_style(
         "headline2",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use displayMedium",
         "TextTheme.headline2 → displayMedium",
     ),
-    (
+    text_style(
         "headline3",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use displaySmall",
         "TextTheme.headline3 → displaySmall",
     ),
-    (
+    text_style(
         "headline4",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use headlineMedium",
         "TextTheme.headline4 → headlineMedium",
     ),
-    (
+    text_style(
         "headline5",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use headlineSmall",
         "TextTheme.headline5 → headlineSmall",
     ),
-    (
+    text_style(
         "headline6",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use titleLarge",
         "TextTheme.headline6 → titleLarge",
     ),
-    (
+    text_style(
         "subtitle1",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use titleMedium",
         "TextTheme.subtitle1 → titleMedium",
     ),
-    (
+    text_style(
         "subtitle2",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use titleSmall",
         "TextTheme.subtitle2 → titleSmall",
     ),
-    (
-        "caption",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
-        "Use bodySmall",
-        "TextTheme.caption → bodySmall",
-    ),
-    (
+    text_style("caption", "Use bodySmall", "TextTheme.caption → bodySmall"),
+    text_style(
         "overline",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
         "Use labelSmall",
         "TextTheme.overline → labelSmall",
     ),
-    (
-        "button",
-        "Flutter 3.0",
-        Some("Flutter 4.0"),
-        "Use labelLarge",
-        "TextTheme.button → labelLarge",
-    ),
-    (
-        ".brightnessOf(",
-        "Flutter 3.0",
-        None,
-        "Use MediaQuery.platformBrightnessOf",
-        "ThemeData.brightnessOf is deprecated",
-    ),
-    (
-        "WillPopScope(",
+    text_style("button", "Use labelLarge", "TextTheme.button → labelLarge"),
+    DeprecatedApi {
+        api: ApiUse::Static("ThemeData", "brightnessOf"),
+        deprecated_in: "Flutter 3.0",
+        removed_in: None,
+        migration: "Use MediaQuery.platformBrightnessOf",
+        message: "ThemeData.brightnessOf is deprecated",
+    },
+    call(
+        "WillPopScope",
         "Flutter 3.12",
         None,
         "Use PopScope",
         "WillPopScope is deprecated — use PopScope with canPop and onPopInvokedWithResult",
     ),
-    (
-        "MaterialApp.router(",
-        "Never",
-        None,
-        "Valid API — no migration needed",
-        "",
-    ),
-    ("showSnackBar(", "Never", None, "", ""),
 ];
 
 /// Check a project for Flutter upgrade compatibility issues.
@@ -170,8 +183,8 @@ pub fn check_upgrade_compatibility(root: &Path) -> Vec<CompatFinding> {
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
         .filter(|e| {
-            let p = crate::paths::slash(e.path());
-            !p.contains(".g.dart") && !p.contains(".freezed.dart") && !p.contains("/test/")
+            !crate::paths::has_generated_suffix(e.path())
+                && !crate::paths::in_test_dir(root, e.path())
         })
     {
         let source = match std::fs::read_to_string(entry.path()) {
@@ -186,90 +199,42 @@ pub fn check_upgrade_compatibility(root: &Path) -> Vec<CompatFinding> {
 }
 
 fn check_file_compat(file: &Path, source: &str, findings: &mut Vec<CompatFinding>) {
-    for (i, line) in source.lines().enumerate() {
-        let code = code_only(line);
-        if code.trim().is_empty() {
-            continue;
-        }
+    let code: String = source.lines().map(code_only).collect::<Vec<_>>().join("\n");
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(code.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
 
-        for &(pattern, deprecated_in, removed_in, migration, message) in DEPRECATED_APIS {
-            if message.is_empty() {
-                continue;
-            }
-            if uses_api(&code, pattern, message.starts_with("TextTheme.")) {
-                let severity = if removed_in.is_some() {
-                    Severity::Error
-                } else {
-                    Severity::Warning
-                };
-
-                findings.push(CompatFinding {
-                    issue: Issue {
-                        rule: "flutter-upgrade-compat".to_string(),
-                        message: message.to_string(),
-                        severity,
-                        file: file.to_path_buf(),
-                        line: i + 1,
-                        column: 1,
-                    },
-                    deprecated_in: deprecated_in.to_string(),
-                    removed_in: removed_in.map(|s| s.to_string()),
-                    migration: migration.to_string(),
-                });
-            }
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for (index, api) in DEPRECATED_APIS.iter().enumerate() {
+        for at in find_uses(&code, api.api) {
+            let line = line_starts.partition_point(|&start| start <= at);
+            hits.push((line, index));
         }
     }
-}
+    hits.sort_unstable();
+    hits.dedup();
 
-/// `line` with string-literal contents blanked out and any trailing `//`
-/// comment removed, so text like `'pushed the button'` can't match an API.
-fn code_only(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == '\\' {
-                    chars.next();
-                    out.push_str("  ");
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                    out.push(c);
-                } else {
-                    out.push(' ');
-                }
-            }
-            None => {
-                if c == '/' && chars.peek() == Some(&'/') {
-                    break;
-                }
-                if c == '\'' || c == '"' {
-                    quote = Some(c);
-                }
-                out.push(c);
-            }
-        }
+    for (line, index) in hits {
+        let api = &DEPRECATED_APIS[index];
+        let severity = if api.removed_in.is_some() {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        findings.push(CompatFinding {
+            issue: Issue {
+                rule: "flutter-upgrade-compat".to_string(),
+                message: api.message.to_string(),
+                severity,
+                file: file.to_path_buf(),
+                line,
+                column: 1,
+            },
+            deprecated_in: api.deprecated_in.to_string(),
+            removed_in: api.removed_in.map(|s| s.to_string()),
+            migration: api.migration.to_string(),
+        });
     }
-    out
-}
-
-/// Whether `code` uses `pattern`. Patterns with punctuation (`FlatButton(`)
-/// match as written; bare names match whole identifiers only, and TextTheme
-/// style names (`button`, `caption`, ...) only as a member access (`.button`).
-fn uses_api(code: &str, pattern: &str, member_only: bool) -> bool {
-    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
-    if !pattern.chars().all(is_ident) {
-        return code.contains(pattern);
-    }
-    code.match_indices(pattern).any(|(at, _)| {
-        let before = code[..at].chars().next_back();
-        let after = code[at + pattern.len()..].chars().next();
-        let whole = !before.is_some_and(is_ident) && !after.is_some_and(is_ident);
-        whole && (!member_only || before == Some('.'))
-    })
 }
 
 /// Print upgrade compatibility report.
@@ -392,5 +357,20 @@ mod code_match_tests {
         assert!(findings("final submitButton = button2; myButton(caption: x);\n").is_empty());
         assert_eq!(findings("ThemeData(accentColor: c)\n").len(), 1);
         assert_eq!(findings("child: FlatButton(onPressed: f)\n").len(), 1);
+    }
+
+    /// localsend's `dynamic_colors.dart` keeps the platform accent colour in
+    /// a local named `accentColor`; that is not `ThemeData.accentColor`.
+    #[test]
+    fn local_accent_color_variable_is_not_the_removed_theme_property() {
+        let src = "Future<void> load() async {\n  final accentColor = await DynamicColorPlugin.getAccentColor();\n  if (accentColor != null) {\n    ColorScheme.fromSeed(\n      seedColor: accentColor,\n    );\n  }\n}\n";
+        assert!(findings(src).is_empty(), "{:?}", findings(src));
+        let theme = "final t = ThemeData(\n  accentColor: Colors.red,\n);\nfinal c = Theme.of(context).accentColor;\n";
+        let lines: Vec<usize> = {
+            let mut out = Vec::new();
+            check_file_compat(Path::new("lib/a.dart"), theme, &mut out);
+            out.iter().map(|f| f.issue.line).collect()
+        };
+        assert_eq!(lines, vec![2, 4]);
     }
 }

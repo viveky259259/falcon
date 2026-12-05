@@ -110,6 +110,7 @@ pub fn calculate_ai_score(root: &Path) -> anyhow::Result<AiCodeScore> {
         anyhow::bail!("Path does not exist: {}", root.display());
     }
 
+    // For a single Dart file, `load` uses the nearest falcon.yaml above it.
     let config = crate::config::FalconConfig::load(root)?;
     let falcon = crate::Falcon::new(config)?;
     let report = falcon.analyze(root)?;

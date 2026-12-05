@@ -61,11 +61,11 @@ pub fn print_report(report: &RuntimeReport) {
         report.rendering.dropped_pct
     );
     println!(
-        "    Build:  {:.1} ms avg │ {:.0} ms max",
+        "    Build:  {:.1} ms avg │ {:.1} ms max",
         report.rendering.avg_build_ms, report.rendering.max_build_ms
     );
     println!(
-        "    Raster: {:.1} ms avg │ {:.0} ms max",
+        "    Raster: {:.1} ms avg │ {:.1} ms max",
         report.rendering.avg_raster_ms, report.rendering.max_raster_ms
     );
     if report.rendering.jank_events > 0 {
@@ -84,7 +84,7 @@ pub fn print_report(report: &RuntimeReport) {
             report.network.total_requests, report.network.failed_requests
         );
         println!(
-            "    Latency: {:.0} ms avg │ {:.0} ms max",
+            "    Latency: {:.0} ms avg │ {:.1} ms max",
             report.network.avg_latency_ms, report.network.max_latency_ms
         );
         println!(

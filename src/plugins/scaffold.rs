@@ -15,6 +15,9 @@ pub fn create_plugin(name: &str, dir: &Path, plugin_type: PluginType) -> anyhow:
     std::fs::create_dir_all(plugin_dir.join("rules"))?;
     std::fs::create_dir_all(plugin_dir.join("test"))?;
 
+    // The manifest, rules.yaml and test cases all name the same rule, so the
+    // scaffold's own test case expects the rule its rules.yaml defines.
+    let rule_name = format!("{}-example-rule", name);
     let manifest = PluginManifest {
         name: name.to_string(),
         version: "0.1.0".to_string(),
@@ -24,7 +27,7 @@ pub fn create_plugin(name: &str, dir: &Path, plugin_type: PluginType) -> anyhow:
         license: "MIT".to_string(),
         plugin_type: plugin_type.clone(),
         rules: vec![PluginRuleEntry {
-            name: format!("{}-example-rule", name),
+            name: rule_name.clone(),
             description: "An example rule — replace with your own logic.".to_string(),
             default_severity: "warning".to_string(),
         }],
@@ -34,7 +37,7 @@ pub fn create_plugin(name: &str, dir: &Path, plugin_type: PluginType) -> anyhow:
 
     manifest.save(&plugin_dir)?;
 
-    let rules_content = wasm_runtime::generate_rules_template();
+    let rules_content = wasm_runtime::generate_rules_template_for(&rule_name);
     std::fs::write(plugin_dir.join("rules/rules.yaml"), rules_content)?;
 
     let readme = format!(
@@ -58,9 +61,9 @@ falcon x plugin install ./{}
 
 1. Edit `rules/rules.yaml` to define your rules
 2. Test with `falcon x plugin test ./{}`
-3. Publish with `falcon x plugin publish`
+3. Install with `falcon x plugin install ./{}`
 "#,
-        name, name, name, name
+        name, name, name, name, name
     );
     std::fs::write(plugin_dir.join("README.md"), readme)?;
 
