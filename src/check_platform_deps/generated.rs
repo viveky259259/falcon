@@ -124,7 +124,7 @@ pub fn now_iso8601_string() -> String {
 /// Convert days-since-1970-01-01 to (year, month, day). Based on the
 /// Howard Hinnant civil_from_days algorithm. Valid for all positive day
 /// counts representable in i64.
-pub(crate) fn days_to_ymd(days: i64) -> (i32, u32, u32) {
+fn days_to_ymd(days: i64) -> (i32, u32, u32) {
     let days = days + 719_468;
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
     let doe = (days - era * 146_097) as u32;

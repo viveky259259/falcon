@@ -228,7 +228,6 @@ fn x_help() -> String {
         "fvm",
         "runtime-check",
         "verify",
-        "report",
         "flow",
         "qr-check",
         "live",

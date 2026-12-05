@@ -173,14 +173,8 @@ pub fn list_tools_for(trust: Trust) -> Vec<ToolDefinition> {
 /// bridge. It gates `doctor`'s `execute: true` path — see `execute_doctor`.
 pub fn execute_tool(name: &str, args: &Value, trust: Trust) -> Result<Value, String> {
     let started = Instant::now();
-    let started_at = std::time::SystemTime::now();
     let canonical_name = canonical_tool_name(name);
     let result = execute_tool_inner(name, args, trust);
-    // The session log feeds `generate_report`; the report is not a step of
-    // its own, and remote (HTTP bridge) calls are not part of the session.
-    if trust == Trust::Local && name != super::report_tool::NAME {
-        super::session_log::record_call(name, args, &result, started_at, started.elapsed());
-    }
     super::telemetry::record_mcp_tool_invocation(
         name,
         canonical_name,

@@ -1,21 +1,12 @@
-//! Redaction for the session log: an argument summary that never carries
-//! what was typed into a field that looks like a password or secret, plus
-//! the string helpers (truncate, shorten, scrub) the other session modules
-//! share. Tool-specific facts live in `session_details`.
+//! Keeps secrets out of session recordings: what was typed into a field that
+//! looks like a password, values under secret-looking keys, `KEY=value` pairs
+//! with a secret key (e.g. `--dart-define=API_TOKEN=…`) and token-like
+//! strings are replaced before an event is written, and any value withheld
+//! from the arguments is scrubbed from the result too.
 
 use serde_json::{json, Map, Value};
 
-/// Longest argument summary kept per step.
-pub const MAX_ARGS_CHARS: usize = 300;
-/// Longest result summary kept per step.
-pub const MAX_SUMMARY_CHARS: usize = 400;
-/// Longest single string kept inside an argument summary.
-pub(super) const MAX_ARG_STRING: usize = 80;
-/// Longest single string kept inside `details`.
-pub(super) const MAX_DETAIL_STRING: usize = 300;
-/// Most list items kept inside `details` and argument summaries.
-pub(super) const MAX_ITEMS: usize = 20;
-const REDACTED: &str = "[redacted]";
+pub const REDACTED: &str = "[redacted]";
 
 /// Words that mark a field or key as holding a secret wherever they appear.
 const SECRET_WORDS: &[&str] = &[
@@ -96,34 +87,56 @@ pub fn looks_secret_value(s: &str) -> bool {
         && !t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-/// Cut `s` to at most `max` characters, marking the cut.
-pub fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
-/// The redacted argument summary and the secret strings it withheld (so the
-/// result summary can be scrubbed of them too).
-pub fn summarize_args(tool: &str, args: &Value) -> (String, Vec<String>) {
+/// The arguments with secrets replaced, and the secret strings withheld (so
+/// the result can be scrubbed of them too).
+pub fn redact_args(tool: &str, args: &Value) -> (Value, Vec<String>) {
     let mut withheld = Vec::new();
     let mut redacted = redact(args, &mut withheld);
-    if tool == "interact" {
+    if tool == "interact" || tool == "run_flow" {
         redact_typed_text(args, &mut redacted, &mut withheld);
     }
-    if let Some(src) = redacted.get_mut("source") {
-        let len = args["source"].as_str().map(str::len).unwrap_or(0);
-        *src = json!(format!("<{len} chars>"));
-    }
-    let text = serde_json::to_string(&shorten(&redacted, MAX_ARG_STRING)).unwrap_or_default();
-    (truncate(&text, MAX_ARGS_CHARS), withheld)
+    (redacted, withheld)
 }
 
-/// `interact` `type` into a field whose finder looks secret: drop the text.
+/// Remove every withheld secret from the strings inside `v`.
+pub fn scrub_value(v: Value, withheld: &[String]) -> Value {
+    if withheld.iter().all(|w| w.len() < 3) {
+        return v;
+    }
+    match v {
+        Value::String(s) => Value::String(scrub(&s, withheld)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|i| scrub_value(i, withheld))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, val)| (k, scrub_value(val, withheld)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn scrub(text: &str, withheld: &[String]) -> String {
+    withheld
+        .iter()
+        .filter(|w| w.len() >= 3)
+        .fold(text.to_string(), |acc, w| acc.replace(w.as_str(), REDACTED))
+}
+
+/// Typing into a field whose finder looks secret: drop the text. Applies to
+/// `interact` (`text` beside `find`) and to every `type` step of `run_flow`.
 fn redact_typed_text(args: &Value, out: &mut Value, withheld: &mut Vec<String>) {
+    if let Some(steps) = args["steps"].as_array() {
+        for (i, step) in steps.iter().enumerate() {
+            if step.get("type").is_some() {
+                redact_typed_text(&step["type"], &mut out["steps"][i]["type"], withheld);
+            }
+        }
+    }
     let Some(text) = args["text"].as_str() else {
         return;
     };
@@ -140,8 +153,6 @@ fn redact_typed_text(args: &Value, out: &mut Value, withheld: &mut Vec<String>) 
     }
 }
 
-/// Replace values under secret-looking keys, `KEY=value` pairs with a secret
-/// key (e.g. `--dart-define=API_TOKEN=…`) and token-like strings.
 fn redact(v: &Value, withheld: &mut Vec<String>) -> Value {
     match v {
         Value::Object(map) => {
@@ -189,45 +200,6 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Remove every withheld secret from `text`.
-pub fn scrub(text: &str, withheld: &[String]) -> String {
-    withheld
-        .iter()
-        .filter(|w| w.len() >= 3)
-        .fold(text.to_string(), |acc, w| acc.replace(w.as_str(), REDACTED))
-}
-
-/// Cap string lengths, list lengths and nesting depth of a JSON value.
-pub fn shorten(v: &Value, max_str: usize) -> Value {
-    shorten_depth(v, max_str, 0)
-}
-
-fn shorten_depth(v: &Value, max_str: usize, depth: usize) -> Value {
-    match v {
-        Value::String(s) => json!(truncate(s, max_str)),
-        Value::Array(items) if depth >= 3 => json!(format!("[{} items]", items.len())),
-        Value::Object(map) if depth >= 3 => json!(format!("{{{} fields}}", map.len())),
-        Value::Array(items) => {
-            let mut out: Vec<Value> = items
-                .iter()
-                .take(MAX_ITEMS)
-                .map(|i| shorten_depth(i, max_str, depth + 1))
-                .collect();
-            if items.len() > MAX_ITEMS {
-                out.push(json!(format!("… {} more", items.len() - MAX_ITEMS)));
-            }
-            Value::Array(out)
-        }
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .take(MAX_ITEMS * 2)
-                .map(|(k, v)| (k.clone(), shorten_depth(v, max_str, depth + 1)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,23 +221,33 @@ mod tests {
     }
 
     #[test]
-    fn typed_password_is_never_recorded() {
+    fn typed_password_is_withheld_and_scrubbed_from_the_result() {
         let args = json!({"action": "type", "find": {"key": "password_field"}, "text": "hunter2!"});
-        let (summary, withheld) = summarize_args("interact", &args);
-        assert!(!summary.contains("hunter2"), "{summary}");
-        assert!(summary.contains(REDACTED));
-        assert!(summary.contains("password_field"));
-        assert_eq!(scrub("typed hunter2! ok", &withheld), "typed [redacted] ok");
+        let (redacted, withheld) = redact_args("interact", &args);
+        assert_eq!(redacted["text"], REDACTED);
+        assert_eq!(redacted["find"]["key"], "password_field");
+        let result = scrub_value(json!({"typed": "hunter2! ok"}), &withheld);
+        assert_eq!(result["typed"], "[redacted] ok");
     }
 
     #[test]
-    fn ordinary_typed_text_is_kept_but_capped() {
+    fn ordinary_typed_text_is_kept() {
         let args = json!({"action": "type", "find": {"label": "Email"}, "text": "a@b.co"});
-        let (summary, _) = summarize_args("interact", &args);
-        assert!(summary.contains("a@b.co"), "{summary}");
-        let long = "word ".repeat(100);
-        let (summary, _) = summarize_args("interact", &json!({"action": "type", "text": long}));
-        assert!(summary.chars().count() <= MAX_ARGS_CHARS);
+        let (redacted, withheld) = redact_args("interact", &args);
+        assert_eq!(redacted["text"], "a@b.co");
+        assert!(withheld.is_empty());
+    }
+
+    #[test]
+    fn run_flow_type_steps_into_secret_fields_are_withheld() {
+        let args = json!({"steps": [
+            {"type": {"find": {"key": "password"}, "text": "s3cret-pw"}},
+            {"type": {"find": {"key": "email"}, "text": "a@b.co"}}
+        ]});
+        let (redacted, withheld) = redact_args("run_flow", &args);
+        assert_eq!(redacted["steps"][0]["type"]["text"], REDACTED);
+        assert_eq!(redacted["steps"][1]["type"]["text"], "a@b.co");
+        assert_eq!(withheld, vec!["s3cret-pw".to_string()]);
     }
 
     #[test]
@@ -276,21 +258,13 @@ mod tests {
             "password": "pw",
             "note": "sk-live-1234567890abcdef",
         });
-        let (summary, withheld) = summarize_args("run_app", &args);
+        let (redacted, withheld) = redact_args("run_app", &args);
+        let text = redacted.to_string();
         assert!(
-            !summary.contains("abc123") && !summary.contains("sk-live"),
-            "{summary}"
+            !text.contains("abc123") && !text.contains("sk-live"),
+            "{text}"
         );
-        assert!(summary.contains("FLAVOR=dev"));
+        assert!(text.contains("FLAVOR=dev"));
         assert!(withheld.contains(&"abc123".to_string()));
-    }
-
-    #[test]
-    fn lint_source_is_not_copied() {
-        let (summary, _) = summarize_args(
-            "lint_file",
-            &json!({"file_path": "a.dart", "source": "void main() {}"}),
-        );
-        assert!(summary.contains("<14 chars>"), "{summary}");
     }
 }

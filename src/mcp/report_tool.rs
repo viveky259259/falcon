@@ -1,20 +1,24 @@
-//! The `generate_report` MCP tool and the `falcon report session` command:
-//! turn the session log into one HTML evidence report a human can attach to
-//! a pull request.
+//! The `generate_report` MCP tool: render the session `falcon-mcp` is
+//! recording (see [`crate::session_log`]) as the same self-contained page
+//! `falcon x session report` writes, so an agent can hand a human reviewer
+//! one file to attach to a pull request.
 
-use anyhow::Context;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::runtime_tools::refuse_remote;
 use super::schema::JSON_SCHEMA_DRAFT_07;
-use super::session_log::{self, SessionSnapshot};
-use super::session_report::{self, ReportInput, ScoreSummary};
 use super::tools::ToolDefinition;
 use crate::doctor::Trust;
+use crate::session_log::{self, report, Session};
 
 pub const NAME: &str = "generate_report";
+/// Failed calls listed in the summary.
+const MAX_FAILED_LISTED: usize = 10;
+/// Longest error text kept per failed call in the summary.
+const MAX_ERROR_CHARS: usize = 200;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,29 +27,19 @@ struct Args {
     path: Option<String>,
     #[serde(default)]
     out: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default = "yes")]
-    include_score: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: NAME.to_string(),
-        description: "Write one self-contained HTML report of this session for a human reviewer: every tool call in order with pass/fail and timings, the screenshots taken (embedded), reloads and whether they compiled, verify results, app metrics and error lines from the logs, with the project's AI Code Quality Score at the top. Typed text in password-like fields is never recorded. Call it when the change is done and attach the file to the pull request. Returns a short JSON summary and the report path.".to_string(),
+        description: "Write the session recording as one self-contained HTML page for a human reviewer: every tool call in order with its arguments, result, timing and screenshots, tools used, failures, and numbers pulled from the results (score, lint counts, metrics). Text typed into password-like fields and other secrets are never recorded. Call it when the change is done and attach the file to the pull request. Returns a short JSON summary and the report path; the same session is also live in the Falcon tab of Flutter DevTools.".to_string(),
         input_schema: json!({
             "$schema": JSON_SCHEMA_DRAFT_07,
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "path": { "type": "string", "description": "Flutter project directory. Defaults to the run_app project. The report goes to <path>/.falcon-data/reports/ unless `out` is given." },
-                "out": { "type": "string", "description": "Where to write the report (must end in .html)." },
-                "title": { "type": "string", "description": "Heading for the report, e.g. what the change was meant to do." },
-                "include_score": { "type": "boolean", "default": true, "description": "Compute the AI Code Quality Score of the project for the top of the report (default true)." }
+                "path": { "type": "string", "description": "Flutter project directory. Defaults to the session being recorded; with a path and no recording yet, that project's newest session." },
+                "out": { "type": "string", "description": "Where to write the page (must end in .html); screenshots are embedded. Defaults to report.html inside the session folder." }
             }
         }),
     }
@@ -56,115 +50,119 @@ pub fn execute(args: &Value, trust: Trust) -> Result<Value, String> {
     refuse_remote(trust, NAME)?;
     let a: Args = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid {NAME} arguments: {e}"))?;
-    let project = a
-        .path
-        .map(PathBuf::from)
-        .or_else(super::app_session::current_project);
-    let session = session_log::snapshot();
-    let app_errors = super::app_session::session_logs(0, true, 200)
-        .and_then(|v| {
-            v["lines"].as_array().map(|lines| {
-                lines
-                    .iter()
-                    .filter_map(|l| l["text"].as_str().map(str::to_string))
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
     let out = a.out.map(PathBuf::from);
-    let mut summary = build(
-        session,
-        project.as_deref(),
-        out,
-        a.include_score,
-        a.title,
-        app_errors,
-    )
-    .map_err(|e| format!("{NAME} failed: {e:#}"))?;
-    summary["note"] = json!("Open report_path in a browser, or attach it to the pull request.");
-    Ok(summary)
-}
-
-/// Render a report from a persisted session log (`falcon report session`).
-/// `log` defaults to the newest log under `<project>/.falcon-data/sessions/`.
-pub fn generate_from_log(
-    project: &Path,
-    log: Option<&Path>,
-    out: Option<PathBuf>,
-    include_score: bool,
-    title: Option<String>,
-) -> anyhow::Result<Value> {
-    let log_path = match log {
-        Some(p) => p.to_path_buf(),
-        None => session_log::latest_log(project)?,
-    };
-    let session = session_log::load(&log_path)?;
-    build(
-        session,
-        Some(project),
-        out,
-        include_score,
-        title,
-        Vec::new(),
-    )
-}
-
-fn build(
-    session: SessionSnapshot,
-    project: Option<&Path>,
-    out: Option<PathBuf>,
-    include_score: bool,
-    title: Option<String>,
-    app_errors: Vec<String>,
-) -> anyhow::Result<Value> {
-    let out = match out {
-        Some(p) => {
-            if p.extension().and_then(|e| e.to_str()) != Some("html") {
-                anyhow::bail!("`out` must be an .html file: {}", p.display());
-            }
-            p
+    if let Some(p) = &out {
+        if p.extension().and_then(|e| e.to_str()) != Some("html") {
+            return Err(format!("`out` must be an .html file: {}", p.display()));
         }
-        None => default_out(project, &session.id),
-    };
-    let score = project
-        .filter(|p| include_score && p.join("pubspec.yaml").is_file())
-        .and_then(|p| match crate::ai_score::score::calculate_ai_score(p) {
-            Ok(s) => Some(ScoreSummary::from_score(&s)),
-            Err(e) => {
-                log::warn!("AI Code Score left out of the report: {e:#}");
-                None
-            }
-        });
-    let log_path = session.log_path.clone();
-    let mut session = session;
-    if session.project.is_none() {
-        session.project = project.map(|p| p.display().to_string());
     }
-    let input = ReportInput {
-        session,
-        score,
-        app_errors,
-        title,
-    };
-    let mut summary = session_report::write(&input, &out)
-        .with_context(|| format!("writing the report to {}", out.display()))?;
-    summary["session_log"] = json!(log_path);
+    let dir = session_dir(a.path.as_deref().map(Path::new))?;
+    let session = Session::load(&dir).map_err(|e| format!("{NAME} failed: {e:#}"))?;
+    let report_path = report::write_report(&session, out.as_deref(), out.is_some())
+        .map_err(|e| format!("{NAME} failed: {e:#}"))?;
+    let mut summary = summarize(&session);
+    summary["report_path"] = json!(report_path);
+    summary["session_dir"] = json!(session.dir);
+    if let Some(url) = &session.meta.server_url {
+        summary["live_url"] = json!(format!("{url}/sessions/{}/", session.meta.id));
+    }
+    summary["note"] = json!(
+        "Open report_path in a browser or attach it to the pull request. Calls made after this one are recorded too; call generate_report again for a fresh page."
+    );
     Ok(summary)
 }
 
-/// `<project>/.falcon-data/reports/session-<id>.html`, or the temp directory
-/// when no project is known.
-fn default_out(project: Option<&Path>, id: &str) -> PathBuf {
-    let name = format!("session-{id}.html");
-    match project {
-        Some(p) => p.join(".falcon-data").join("reports").join(name),
-        None => std::env::temp_dir().join("falcon-mcp-reports").join(name),
+/// The session being recorded, else the newest one under `path`'s project.
+fn session_dir(path: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(dir) = session_log::current_dir().filter(|d| d.is_dir()) {
+        return Ok(dir);
     }
+    let project = path
+        .and_then(session_log::project_root_for)
+        .or_else(super::app_session::current_project)
+        .ok_or_else(|| {
+            "No session is being recorded yet (it starts with the first call that names a project) and no `path` was given.".to_string()
+        })?;
+    session_log::resolve_session_dir(&project).map_err(|e| format!("{e:#}"))
+}
+
+/// Counts and failures for the tool result.
+fn summarize(session: &Session) -> Value {
+    let events = &session.events;
+    let failed: Vec<Value> = events
+        .iter()
+        .filter(|e| !e.ok)
+        .take(MAX_FAILED_LISTED)
+        .map(|e| {
+            let error = e.result.as_str().map_or_else(
+                || e.result.to_string(),
+                |s| s.chars().take(MAX_ERROR_CHARS).collect(),
+            );
+            json!({ "seq": e.seq, "tool": e.tool, "error": error })
+        })
+        .collect();
+    let tools: BTreeSet<&str> = events.iter().map(|e| e.tool.as_str()).collect();
+    let duration_ms = match (events.first(), events.last()) {
+        (Some(first), Some(last)) => {
+            (last.started_unix_ms + last.duration_ms).saturating_sub(first.started_unix_ms)
+        }
+        _ => 0,
+    };
+    json!({
+        "calls": events.len(),
+        "failed": events.iter().filter(|e| !e.ok).count(),
+        "tools_used": tools,
+        "screenshots": events.iter().map(|e| e.images.len()).sum::<usize>(),
+        "duration_ms": duration_ms,
+        "failed_calls": failed,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_log::{SessionEvent, SessionMeta};
+
+    fn event(seq: u32, tool: &str, ok: bool, result: Value) -> SessionEvent {
+        SessionEvent {
+            seq,
+            tool: tool.into(),
+            args: json!({}),
+            ok,
+            started_unix_ms: 1_000 + u128::from(seq) * 100,
+            duration_ms: 50,
+            result,
+            result_truncated: false,
+            images: if tool == "screenshot" {
+                vec![format!("images/{seq:04}-0.png")]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn session(dir: &Path) -> Session {
+        Session {
+            dir: dir.to_path_buf(),
+            meta: SessionMeta {
+                schema_version: 1,
+                id: "1-1".into(),
+                started_unix_ms: 1_000,
+                ended_unix_ms: None,
+                falcon_version: "0.0.0".into(),
+                client: None,
+                project: dir.display().to_string(),
+                server_url: None,
+                app_theme: None,
+                theme_checked: true,
+            },
+            events: vec![
+                event(1, "run_app", true, json!({"device": "macos"})),
+                event(2, "screenshot", true, json!({"method": "inspector"})),
+                event(3, "interact", false, json!("2 widgets match")),
+            ],
+        }
+    }
 
     #[test]
     fn refused_remotely_before_anything_is_written() {
@@ -181,34 +179,28 @@ mod tests {
     }
 
     #[test]
-    fn default_output_stays_in_falcon_data() {
-        let p = default_out(Some(Path::new("/app")), "1-2");
+    fn summary_counts_calls_failures_tools_and_screenshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = summarize(&session(tmp.path()));
+        assert_eq!(s["calls"], 3);
+        assert_eq!(s["failed"], 1);
+        assert_eq!(s["screenshots"], 1);
+        assert_eq!(s["duration_ms"], 250);
+        assert_eq!(s["failed_calls"][0]["tool"], "interact");
+        assert_eq!(s["failed_calls"][0]["error"], "2 widgets match");
         assert_eq!(
-            p,
-            PathBuf::from("/app/.falcon-data/reports/session-1-2.html")
+            s["tools_used"],
+            json!(["interact", "run_app", "screenshot"])
         );
-        assert!(default_out(None, "1-2").starts_with(std::env::temp_dir()));
     }
 
     #[test]
-    fn report_from_a_persisted_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path();
-        std::fs::write(project.join("pubspec.yaml"), "name: app\n").unwrap();
-        let mut log = session_log::SessionLog::new(10);
-        log.persist_to(project);
-        log.record(
-            "reload",
-            &json!({}),
-            &Ok(json!({"mode": "reload", "via": "flutter run", "success": true})),
-            1_000,
-            std::time::Duration::from_millis(5),
-        );
-        let summary = generate_from_log(project, None, None, false, None).unwrap();
-        assert_eq!(summary["steps"], 1);
-        assert_eq!(summary["reloads"]["compiled"], 1);
-        let path = PathBuf::from(summary["report_path"].as_str().unwrap());
-        assert!(path.starts_with(project.join(".falcon-data/reports")));
-        assert!(path.is_file());
+    fn a_project_without_sessions_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("pubspec.yaml"), "name: app\n").unwrap();
+        if session_log::current_dir().is_none() {
+            let err = session_dir(Some(tmp.path())).unwrap_err();
+            assert!(err.contains("no Falcon sessions"), "{err}");
+        }
     }
 }

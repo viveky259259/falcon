@@ -119,7 +119,6 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         Commands::Workspace { path } => handle_workspace(path)?,
         Commands::Manage { action } => handle_manage(action)?,
         Commands::Mcp => handle_mcp()?,
-        Commands::Report { action } => handle_report(action)?,
         Commands::Session { action } => handle_session(action)?,
         Commands::Api {
             host,
@@ -148,36 +147,6 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         _ => unreachable!("runtime command routed to the wrong handler"),
     }
 
-    Ok(())
-}
-
-fn handle_report(action: ReportAction) -> Result<()> {
-    let ReportAction::Session {
-        path,
-        log,
-        output,
-        title,
-        no_score,
-        json,
-    } = action;
-    let summary = falcon::mcp::report_tool::generate_from_log(
-        &path,
-        log.as_deref(),
-        output,
-        !no_score,
-        title,
-    )?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else {
-        println!(
-            "  {} Session report: {} ({} steps, {} failed)",
-            "✓".green().bold(),
-            summary["report_path"].as_str().unwrap_or("?"),
-            summary["steps"],
-            summary["failed"],
-        );
-    }
     Ok(())
 }
 

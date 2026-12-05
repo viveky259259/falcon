@@ -11,6 +11,10 @@
 //! `falcon session report` renders a folder as a self-contained HTML page
 //! (see [`report`]).
 //!
+//! Secrets are kept out of the recording (see [`redact`]): text typed into
+//! password-like fields, secret-looking keys and `--dart-define` values, and
+//! token-like strings are replaced before an event is written.
+//!
 //! Set `FALCON_SESSION_LOG=0` to turn recording off, or `FALCON_SESSION_DIR`
 //! to choose the folder sessions are written under. While recording, a
 //! read-only server on 127.0.0.1 (see [`server`]) serves the session to the
@@ -18,10 +22,11 @@
 
 pub mod app_theme;
 mod recorder;
+pub mod redact;
 pub mod report;
 pub mod server;
 
-pub use recorder::{finish, record, set_client};
+pub use recorder::{current_dir, finish, record, set_client};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

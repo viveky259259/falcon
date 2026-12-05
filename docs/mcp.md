@@ -5,8 +5,8 @@ JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
 The surface is **locked at 24 tools**: nine that analyze code, fourteen that
-run, watch and drive the app, and `generate_report`, which writes an evidence
-report of the session. Older names (`falcon_*`) are still accepted for
+run, watch and drive the app, and `generate_report`, which writes the session
+recording as one page. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
@@ -49,7 +49,7 @@ one release as aliases. They go to the same handler but do **not** appear in
 
 | Name              | What it does                                                                                     | Required args |
 |-------------------|--------------------------------------------------------------------------------------------------|---------------|
-| `generate_report` | One self-contained HTML report of this session's tool calls, screenshots, reloads, verify results, metrics and log errors, for a PR. | none |
+| `generate_report` | Write the session recording as one self-contained page (every call with arguments, results, timings and screenshots) to attach to a pull request. | none (`path`, `out`) |
 
 All schemas are JSON-Schema draft-07 and surfaced via the standard MCP
 `inputSchema` field on `tools/list`. The canonical argument structs and schema
@@ -433,31 +433,6 @@ Every call has a deadline. Over the HTTP bridge (`falcon x api`) the
 running-app tools are not listed, and calls to them are refused.
 `generate_tests` previews there but can't write.
 
-### `generate_report` and the session log
-
-The stdio server records every tool call: tool, start time, duration, ok or
-error, a short argument summary, a result summary, screenshot paths and a few
-facts per tool (reload compiled or not, verify status and tests, metric values,
-error lines). Text typed into a field whose finder looks like a password, PIN,
-token or other secret is replaced by `[redacted]`, as are values under
-secret-looking keys, `--dart-define=API_TOKEN=…` values and token-like strings;
-the withheld value is also scrubbed from the result summary. The last 500
-calls are kept in memory. Once `run_app` has started an app, the log is also
-appended to `<project>/.falcon-data/sessions/<session-id>.jsonl` (that
-directory gets a `.gitignore`); set `FALCON_SESSION_LOG=off` to keep it in
-memory only.
-
-`generate_report` writes one HTML file, by default
-`<project>/.falcon-data/reports/session-<id>.html` (or `out`, which must end
-in `.html`), and returns a JSON summary: steps passed and failed, tools used,
-reloads compiled and failed, verify results, screenshots embedded, error lines
-and the AI Code Quality Score (`include_score`, default on). Screenshots are
-embedded as `data:` PNGs (4 MB each, 24 MB per report; others are listed by
-path) so the file can be attached to a pull request on its own. The page has a
-Content-Security-Policy that blocks scripts and network loads, and all app,
-log and agent text is HTML-escaped. `falcon report session [path]` renders the
-same report from the newest persisted log (or `--log <file>`).
-
 ## Session recording and report
 
 `falcon-mcp` records every tool call to `<project>/.falcon-data/sessions/<id>/`:
@@ -469,6 +444,16 @@ same report from the newest persisted log (or `--log <file>`).
 | `images/` | PNGs the tools returned (`screenshot`, `journey`), named by call number |
 
 The project is the nearest folder with a `pubspec.yaml` above the first `path` argument, or the server's working directory when it is a Flutter project. Calls made before the project is known are kept in memory and written once it is.
+
+Secrets stay out of the recording: text typed (with `interact` or a `run_flow`
+`type` step) into a field whose finder looks like a password, PIN, OTP or token,
+values under secret-looking keys, `--dart-define=API_TOKEN=…` values and
+token-like strings are replaced by `[redacted]` before an event is written, and
+a withheld value is scrubbed from that call's result too.
+
+An agent can write the page itself with the `generate_report` tool (`out` for a
+single file with screenshots embedded); it returns the path, the live URL and a
+short summary: calls, failures, tools used, screenshots and duration.
 
 Render a session as a DevTools-style page:
 
