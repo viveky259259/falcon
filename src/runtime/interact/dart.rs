@@ -23,8 +23,8 @@ pub const RECORD_SEP: char = '\u{1e}';
 /// The service extension the helper registers. Bump the version whenever
 /// [`HELPER`] changes: an app keeps the first helper registered under a name
 /// for the life of its isolate, so a newer Falcon must not reuse an old name.
-pub const EXTENSION: &str = "ext.flutter.falconInteractV1";
-const EXTENSION_NAME: &str = "falconInteractV1";
+pub const EXTENSION: &str = "ext.flutter.falconInteractV2";
+const EXTENSION_NAME: &str = "falconInteractV2";
 
 /// Parameters for one call to [`EXTENSION`]. Service extension parameters
 /// are strings.
@@ -169,6 +169,14 @@ pub fn scroll_by(within: Option<&Finder>, dx: f64, dy: f64, pages: bool) -> Para
 /// Pop the current route, like the system back button.
 pub fn back() -> Params {
     vec![param("op", "back")]
+}
+
+/// The frame clock, as `stamp scheduled`: the start time of the latest frame
+/// in microseconds, and whether another frame is pending. Steps run between
+/// frames, never during one, so a changed stamp means a whole new frame has
+/// been built, laid out and painted.
+pub fn frame_state() -> Params {
+    vec![param("op", "frame")]
 }
 
 #[cfg(test)]

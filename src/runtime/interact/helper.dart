@@ -51,6 +51,10 @@
     if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle ||
         RenderObject.debugActiveLayout != null || RenderObject.debugActivePaint != null ||
         (binding.buildOwner?.debugBuilding ?? false)) return 'BUSY';
+    if (p['op'] == 'frame') {
+      final s = SchedulerBinding.instance;
+      return '${s.currentSystemFrameTimeStamp.inMicroseconds} ${s.hasScheduledFrame}';
+    }
     double d(String k) => double.parse(p[k] ?? '0');
     int i(String k) => int.parse(p[k] ?? '0');
     bool b(String k) => p[k] == '1';
