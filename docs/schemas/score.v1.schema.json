@@ -57,6 +57,10 @@
       "type": "integer",
       "minimum": 0
     },
+    "badge": {
+      "type": "string",
+      "description": "shields.io badge markdown; present only with `--badge`."
+    },
     "resource_safety": {
       "type": "object",
       "required": [

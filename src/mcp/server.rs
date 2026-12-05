@@ -74,6 +74,7 @@ pub fn run_mcp_server() -> anyhow::Result<()> {
 
     // Don't leave a `flutter run` from run_app behind.
     super::app_session::shutdown();
+    crate::session_log::finish();
     Ok(())
 }
 
@@ -118,26 +119,29 @@ fn handle_request(request: &JsonRpcRequest) -> JsonRpcResponse {
     let id = request.id.clone().unwrap_or(Value::Null);
 
     match request.method.as_str() {
-        "initialize" => JsonRpcResponse {
-            jsonrpc: "2.0".to_string(),
-            id,
-            result: Some(serde_json::json!({
-                "protocolVersion": negotiate_protocol_version(
-                    request.params.get("protocolVersion").and_then(|v| v.as_str())
-                ),
-                "capabilities": {
-                    "tools": { "listChanged": false },
-                    "prompts": { "listChanged": false },
-                    "resources": { "listChanged": false, "subscribe": false }
-                },
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "version": SERVER_VERSION
-                },
-                "instructions": super::instructions::SERVER_INSTRUCTIONS
-            })),
-            error: None,
-        },
+        "initialize" => {
+            crate::session_log::set_client(request.params.get("clientInfo"));
+            JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id,
+                result: Some(serde_json::json!({
+                    "protocolVersion": negotiate_protocol_version(
+                        request.params.get("protocolVersion").and_then(|v| v.as_str())
+                    ),
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "prompts": { "listChanged": false },
+                        "resources": { "listChanged": false, "subscribe": false }
+                    },
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": SERVER_VERSION
+                    },
+                    "instructions": super::instructions::SERVER_INSTRUCTIONS
+                })),
+                error: None,
+            }
+        }
 
         "notifications/initialized" => JsonRpcResponse {
             jsonrpc: "2.0".to_string(),
@@ -174,8 +178,11 @@ fn handle_request(request: &JsonRpcRequest) -> JsonRpcResponse {
                 .and_then(|m| m.get("progressToken"))
                 .cloned();
             super::progress::set_token(progress_token);
+            let started = std::time::SystemTime::now();
+            let clock = std::time::Instant::now();
             let outcome = tools::execute_tool(tool_name, &arguments, Trust::Local);
             super::progress::set_token(None);
+            crate::session_log::record(tool_name, &arguments, &outcome, started, clock.elapsed());
 
             match outcome {
                 Ok(result) => JsonRpcResponse {

@@ -1,0 +1,5 @@
+name: falcon_cli
+issueTracker: https://github.com/viveky259259/falcon/issues
+version: 0.1.0
+materialIconCodePoint: '0xe661'
+requiresConnection: false

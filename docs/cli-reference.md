@@ -29,11 +29,14 @@ falcon check . --format console --preset ai-generated --fail-on error
 
 | Flag | Description | Default |
 |---|---|---|
-| `--format` | Output format: console, json, html, sarif, codeclimate, checkstyle, sonar | console |
+| `--format` | Output format: console, json, html, sarif, codeclimate, checkstyle, sonar, gitlab | console |
 | `--output` | Output file path | falcon-report.html |
 | `--config` | Path to falcon.yaml | auto-detect |
 | `--since` | Only analyze files changed since git ref | none |
 | `--baseline FILE` | Only report violations absent from the baseline JSON file | none |
+| `--update-baseline FILE` | Rewrite the baseline file with the current findings | none |
+| `--semantic` | Also run `dart analyze` (needs a resolved project) and drop Falcon findings on lines it reports | off |
+| `--exclude-public-api` | Do not report unused public declarations (`unused-code`) | off |
 | `--fail-on` | Minimum severity to fail: error, warning, info | error |
 | `--preset` | Rule preset: recommended, strict, flutter, ai-generated | none |
 
@@ -65,8 +68,8 @@ falcon score . --badge --json
 
 | Flag | Description |
 |---|---|
-| `--badge` | Print shields.io badge markdown |
-| `--json` | Output as JSON |
+| `--badge` | Print shields.io badge markdown (with `--json`, added as a `badge` field) |
+| `--json` | Output as JSON (`--format json` is the same) |
 
 ## Code Checks
 
@@ -85,7 +88,7 @@ falcon score . --badge --json
 | `falcon x check-perf` | DevTools-style performance analysis |
 | `falcon x check-unused-confidence` | Score unused code findings by confidence |
 | `falcon x check-layers` | Clean architecture layer enforcement |
-| `falcon x check-imports` | Import restriction rules |
+| `falcon x check-imports` | Package boundaries: files outside `lib/src/` importing `package:<name>/src/` |
 | `falcon x check-widgets` | Widget rebuild issues and build method complexity |
 | `falcon x check-async` | Async/await anti-patterns (async void, unawaited futures) |
 | `falcon x cognitive-complexity` | Function cognitive complexity |
@@ -211,18 +214,22 @@ selected for other AI surfaces.
 | `falcon review [path] --format json` | Print JSON findings for changed Dart files |
 | `falcon review [path] --format sarif` | Print SARIF findings for changed Dart files |
 | `falcon x webhook --url <url>` | Send webhook notification (see [Webhook signatures](#webhook-signatures)) |
+| `falcon x export [path] --format json\|prometheus\|webhook` | Export metrics; `--format webhook --webhook-url <url>` posts the payload, without a URL it is printed |
 | `falcon fix [path]` | Auto-fix lint issues |
 | `falcon x benchmark` | Run performance benchmark |
 | `falcon x compare` | Compare Falcon vs dart analyze |
 
-`falcon review` defaults its base ref to `origin/main` and uses
+`falcon review` defaults its base ref to `HEAD~1` and uses
 `git diff --name-only --diff-filter=ACMR <base-ref>...HEAD` to analyze only
-changed `.dart` files. Use `--base-ref <ref>` or the legacy `--diff <ref>`
+changed `.dart` files under the project path, so a package inside a larger
+repository (a monorepo) reviews only its own changes. Use `--base-ref <ref>`
+(for example `--base-ref origin/main` in CI) or the legacy `--diff <ref>`
 alias to compare against a different ref.
 
-Use `--strictness quick` to report only error-level findings, `standard` for
-the default lint findings plus standard review observations, and `thorough` for
-the extra review observations such as missing-test checks.
+Use `--strictness quick` to report only error-level findings, `standard` (the
+default) for the lint findings, and `thorough` to add review observations as
+`review-*` findings: generic or empty catch blocks, class naming, error-handling
+pattern consistency, and changed files with no matching test file.
 
 For Dart projects with `.dart_tool/package_config.json`, review auto-enables
 semantic mode. It runs `dart analyze --format=json` and suppresses Falcon
@@ -404,7 +411,14 @@ warning: falcon.yaml has 2 problem(s):
 
 Set `FALCON_STRICT_CONFIG=1` (for example in CI) to make these errors, so a
 typo fails the run instead of quietly disabling a rule. `falcon x validate`
-always reports them as errors and exits 1.
+always reports them as errors and exits 1. It takes a project directory or
+the config file itself; a path that does not exist exits 1, and a directory
+without `falcon.yaml` prints a warning (defaults apply) and exits 0.
+
+`falcon x suppress add` records a suppression in
+`.falcon-data/suppressions.json` for `falcon x self-tune` and
+`falcon x suppress stats`. It does not hide the finding from `falcon check`;
+use a `// ignore: <rule>` comment or a baseline for that.
 
 ## Webhook signatures
 

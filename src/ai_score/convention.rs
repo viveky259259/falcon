@@ -206,7 +206,7 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
 
     let dominant_state = state_mgmt
         .iter()
-        .max_by_key(|(_, v)| *v)
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(k, _)| k.clone());
 
     let consistency_score = calculate_consistency(&file_naming, &class_naming, &layers);
@@ -307,4 +307,41 @@ pub fn print_convention_report(report: &ConventionReport) {
     println!();
     println!("  Consistency Score:   {:.0}%", report.consistency_score);
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, body) in files {
+            let path = tmp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        tmp
+    }
+
+    #[test]
+    fn private_pascal_case_classes_count_as_pascal_case() {
+        let tmp = project(&[(
+            "lib/home.dart",
+            "class HomeScreen extends StatefulWidget {}\nclass _HomeScreenState extends State<HomeScreen> {}\n",
+        )]);
+        let report = detect_conventions(tmp.path()).unwrap();
+        assert_eq!(report.naming.class_naming, "PascalCase");
+    }
+
+    #[test]
+    fn tied_state_management_is_reported_the_same_every_run() {
+        let tmp = project(&[(
+            "lib/main.dart",
+            "class Counter extends ChangeNotifier {}\nvoid f() { setState(() {}); }\n",
+        )]);
+        for _ in 0..20 {
+            let report = detect_conventions(tmp.path()).unwrap();
+            assert_eq!(report.state_management.as_deref(), Some("Provider"));
+        }
+    }
 }
