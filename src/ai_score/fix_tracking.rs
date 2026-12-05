@@ -57,7 +57,8 @@ pub fn load_fix_history(root: &Path) -> anyhow::Result<FixHistory> {
         return Ok(FixHistory::default());
     }
     let content = std::fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&content)?)
+    serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to parse {}: {}", path.display(), e))
 }
 
 /// Save fix history.
@@ -126,7 +127,11 @@ pub fn compute_effectiveness(history: &FixHistory) -> Vec<FixEffectiveness> {
         })
         .collect();
 
-    results.sort_by_key(|e| std::cmp::Reverse(e.total_fixes));
+    results.sort_by(|a, b| {
+        b.total_fixes
+            .cmp(&a.total_fixes)
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
     results
 }
 
@@ -140,7 +145,9 @@ pub fn print_fix_effectiveness(effectiveness: &[FixEffectiveness]) {
     println!();
 
     if effectiveness.is_empty() {
-        println!("  No fix history yet. Record with: falcon fix-track --rule <rule> --outcome accepted|rejected");
+        println!(
+            "  No fix history yet. Record with: falcon x fix-track <path> --rule <rule> --outcome accepted|rejected|modified --file <file>"
+        );
         println!();
         return;
     }
@@ -171,4 +178,46 @@ pub fn print_fix_effectiveness(effectiveness: &[FixEffectiveness]) {
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(rule: &str, outcome: FixOutcome) -> FixRecord {
+        FixRecord {
+            rule: rule.into(),
+            file: "lib/main.dart".into(),
+            timestamp: "t".into(),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn effectiveness_order_is_deterministic_on_ties() {
+        let history = FixHistory {
+            records: vec![
+                record("b-rule", FixOutcome::Accepted),
+                record("c-rule", FixOutcome::Rejected),
+                record("a-rule", FixOutcome::Modified),
+                record("c-rule", FixOutcome::Accepted),
+            ],
+        };
+        for _ in 0..5 {
+            let rules: Vec<String> = compute_effectiveness(&history)
+                .into_iter()
+                .map(|e| e.rule)
+                .collect();
+            assert_eq!(rules, ["c-rule", "a-rule", "b-rule"]);
+        }
+    }
+
+    #[test]
+    fn corrupt_history_error_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".falcon-data")).unwrap();
+        std::fs::write(dir.path().join(FIX_HISTORY_FILE), "{garbage").unwrap();
+        let err = load_fix_history(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("fix-history.json"), "{err}");
+    }
 }

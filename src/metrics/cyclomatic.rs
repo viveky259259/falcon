@@ -13,7 +13,7 @@ fn count_decisions(node: Node, source: &str, complexity: &mut u32) {
         "if_statement" | "for_statement" | "while_statement" | "do_statement" => {
             *complexity += 1;
         }
-        "switch_expression_case" => {
+        "switch_expression_case" | "switch_statement_case" => {
             *complexity += 1;
         }
         "catch_clause" => {
@@ -22,23 +22,14 @@ fn count_decisions(node: Node, source: &str, complexity: &mut u32) {
         "conditional_expression" => {
             *complexity += 1;
         }
-        "binary_expression" => {
-            let op_text = &source[node.byte_range()];
-            if op_text.contains("&&") || op_text.contains("||") {
-                let mut cursor = node.walk();
-                for child in node.children(&mut cursor) {
-                    if child.kind() == "&&" || child.kind() == "||" {
-                        *complexity += 1;
-                    }
-                }
-                if !node
-                    .children(&mut node.walk())
-                    .any(|c| c.kind() == "&&" || c.kind() == "||")
-                    && (op_text.contains("&&") || op_text.contains("||"))
-                {
+        // tree-sitter-dart has dedicated nodes for `&&` and `||`; count one
+        // decision per operator token (a chain may hold several).
+        "logical_and_expression" | "logical_or_expression" => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if matches!(&source[child.byte_range()], "&&" | "||") && !child.is_named() {
                     *complexity += 1;
                 }
-                return;
             }
         }
         _ => {}

@@ -149,6 +149,12 @@ fn format_issues(issues: &[Issue]) -> String {
     writeln!(out, "{}", "  ── Issues ──".bright_yellow().bold()).unwrap();
     out.push('\n');
 
+    if issues.is_empty() {
+        writeln!(out, "  {} No issues found.", "✓".green().bold()).unwrap();
+        out.push('\n');
+        return out;
+    }
+
     let mut sorted = issues.to_vec();
     sorted.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
 
@@ -465,10 +471,11 @@ mod tests {
     #[test]
     fn format_issues_empty_skips_header_section() {
         disable_colors();
-        // Should not panic with empty slice
+        // Regression: an empty result printed a bare header and nothing
+        // else, which read like truncated output.
         let out = format_issues(&[]);
-        // Header is still present but no file/issue lines
-        let _ = out; // no panic is the assertion
+        assert!(out.contains("── Issues ──"), "out: {out}");
+        assert!(out.contains("No issues found."), "out: {out}");
     }
 
     #[test]

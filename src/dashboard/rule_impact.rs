@@ -62,19 +62,7 @@ pub fn measure_rule_impact(history: &[AnalysisSnapshot]) -> Vec<RuleImpact> {
         .into_iter()
         .map(|(rule, counts)| {
             let total: usize = counts.iter().sum();
-            let trend = if counts.len() >= 2 {
-                let first_half: usize = counts[..counts.len() / 2].iter().sum();
-                let second_half: usize = counts[counts.len() / 2..].iter().sum();
-                if second_half > first_half + 5 {
-                    ImpactTrend::Increasing
-                } else if first_half > second_half + 5 {
-                    ImpactTrend::Decreasing
-                } else {
-                    ImpactTrend::Stable
-                }
-            } else {
-                ImpactTrend::Stable
-            };
+            let trend = count_trend(&counts);
 
             let avg = total as f64 / counts.len().max(1) as f64;
             let signal_score = if avg > 50.0 {
@@ -96,8 +84,33 @@ pub fn measure_rule_impact(history: &[AnalysisSnapshot]) -> Vec<RuleImpact> {
         })
         .collect();
 
-    impacts.sort_by_key(|e| std::cmp::Reverse(e.total_triggers));
+    // Rules come out of a HashMap: break ties by name so equal totals print
+    // in the same order on every run.
+    impacts.sort_by(|a, b| {
+        b.total_triggers
+            .cmp(&a.total_triggers)
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
     impacts
+}
+
+/// Compare the average count of the older half of the history with the newer
+/// half. Averages (not sums) matter: with an odd number of snapshots the newer
+/// half has one more entry, so summing reported a constant count as rising.
+fn count_trend(counts: &[usize]) -> ImpactTrend {
+    if counts.len() < 2 {
+        return ImpactTrend::Stable;
+    }
+    let mid = counts.len() / 2;
+    let avg = |part: &[usize]| part.iter().sum::<usize>() as f64 / part.len() as f64;
+    let (older, newer) = (avg(&counts[..mid]), avg(&counts[mid..]));
+    if newer > older + 5.0 {
+        ImpactTrend::Increasing
+    } else if older > newer + 5.0 {
+        ImpactTrend::Decreasing
+    } else {
+        ImpactTrend::Stable
+    }
 }
 
 /// Generate auto-tune recommendations based on rule impact.
@@ -110,7 +123,7 @@ pub fn auto_tune_recommendations(impacts: &[RuleImpact]) -> Vec<AutoTuneRecommen
                 rule: impact.rule.clone(),
                 action: TuneAction::Disable,
                 reason: format!(
-                    "Rule fires {} times on average — likely too noisy. Signal score: {:.0}%.",
+                    "Rule fired {} times in total — likely too noisy. Signal score: {:.0}%.",
                     impact.total_triggers, impact.signal_score
                 ),
                 confidence: 0.7,
@@ -213,4 +226,46 @@ pub fn print_recommendations(recs: &[AutoTuneRecommendation]) {
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_counts_are_stable_for_odd_history_lengths() {
+        for len in 2..=7 {
+            let counts = vec![15; len];
+            assert!(
+                matches!(count_trend(&counts), ImpactTrend::Stable),
+                "len {len} reported a trend for constant counts"
+            );
+        }
+    }
+
+    #[test]
+    fn impacts_with_equal_totals_are_ordered_by_rule_name() {
+        let snap: AnalysisSnapshot = serde_json::from_value(serde_json::json!({
+            "timestamp": "t", "commit_hash": null, "commit_message": null,
+            "branch": null, "file_count": 1, "total_lines": 1, "health_score": 90.0,
+            "issues": {"errors": 0, "warnings": 0, "info": 0, "total": 0},
+            "metrics_summary": {"avg_cyclomatic": 1.0, "max_cyclomatic": 1,
+                "avg_maintainability": 90.0, "avg_lines_per_file": 1.0, "god_file_count": 0},
+            "rule_counts": {"zeta": 3, "alpha": 3, "mid": 3, "beta": 3, "top": 9},
+            "per_package": []
+        }))
+        .unwrap();
+        let rules: Vec<String> = measure_rule_impact(&[snap.clone(), snap])
+            .into_iter()
+            .map(|i| i.rule)
+            .collect();
+        assert_eq!(rules, ["top", "alpha", "beta", "mid", "zeta"]);
+    }
+
+    #[test]
+    fn count_trend_detects_real_changes() {
+        assert!(matches!(count_trend(&[2, 2, 20]), ImpactTrend::Increasing));
+        assert!(matches!(count_trend(&[20, 2, 2]), ImpactTrend::Decreasing));
+        assert!(matches!(count_trend(&[7]), ImpactTrend::Stable));
+    }
 }
