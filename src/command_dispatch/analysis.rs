@@ -16,7 +16,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             preset,
             no_graph,
             graph_output,
-            exclude_public_api: _,
+            exclude_public_api,
         } => handle_analyze(
             path,
             format,
@@ -31,6 +31,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             preset,
             no_graph,
             graph_output,
+            exclude_public_api,
         )?,
         Commands::Graph {
             path,

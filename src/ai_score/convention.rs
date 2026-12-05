@@ -36,6 +36,32 @@ pub struct ErrorHandlingConventions {
     pub uses_custom_exceptions: bool,
 }
 
+/// Directories that hold tool output or VCS data rather than team code:
+/// hidden ones (`.dart_tool`, `.git`) and the top-level `build/`.
+pub(crate) fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with('.') || (n == "build" && entry.depth() == 1))
+}
+
+/// True when a Dart class name is PascalCase. A leading `_` only marks the
+/// class as library-private (`_HomeScreenState`), so it is ignored.
+pub(crate) fn is_pascal_case(name: &str) -> bool {
+    name.trim_start_matches('_')
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_uppercase())
+}
+
+/// A naming style is the project's convention when more than half of the
+/// names follow it. Requiring every name to follow it would let a single
+/// deviation hide itself, so drift could never be reported.
+fn is_dominant(matching: usize, total: usize) -> bool {
+    total == 0 || matching * 2 > total
+}
+
 /// Auto-detect team conventions from the codebase at `root`.
 pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
     if !root.exists() {
@@ -53,6 +79,7 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
 
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_skipped_dir(e))
         .filter_map(|e| match e {
             Ok(entry) => Some(entry),
             Err(err) => {
@@ -128,17 +155,18 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
         }
     }
 
-    let file_naming = if file_names.iter().all(|f| f == &f.to_lowercase()) {
+    let snake = file_names
+        .iter()
+        .filter(|f| **f == f.to_lowercase())
+        .count();
+    let file_naming = if is_dominant(snake, file_names.len()) {
         "snake_case".to_string()
     } else {
         "mixed".to_string()
     };
 
-    let pascal = class_names
-        .iter()
-        .filter(|c| c.chars().next().is_some_and(|ch| ch.is_uppercase()))
-        .count();
-    let class_naming = if pascal == class_names.len() {
+    let pascal = class_names.iter().filter(|c| is_pascal_case(c)).count();
+    let class_naming = if is_dominant(pascal, class_names.len()) {
         "PascalCase".to_string()
     } else {
         "mixed".to_string()

@@ -44,8 +44,23 @@ pub fn load_benchmark_db(root: &Path) -> anyhow::Result<BenchmarkDatabase> {
         return Ok(BenchmarkDatabase::default());
     }
     let content = std::fs::read_to_string(&path)?;
-    let db: BenchmarkDatabase = serde_json::from_str(&content)?;
+    let db: BenchmarkDatabase = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to parse {}: {}", path.display(), e))?;
     Ok(db)
+}
+
+/// Display name for a project root. `Path::file_name` is `None` for `.` and
+/// `..`, which made every benchmark recorded from inside the project show up
+/// as "project"; resolve the real directory name instead.
+pub fn project_name(root: &Path) -> String {
+    root.canonicalize()
+        .ok()
+        .as_deref()
+        .unwrap_or(root)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("project")
+        .to_string()
 }
 
 /// Save the benchmark database.
@@ -140,6 +155,7 @@ pub fn compute_tool_stats(db: &BenchmarkDatabase) -> Vec<ToolStats> {
         b.avg_score
             .partial_cmp(&a.avg_score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.tool.cmp(&b.tool))
     });
     stats
 }
@@ -185,4 +201,61 @@ pub fn print_benchmark_summary(stats: &[ToolStats]) {
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(tool: &str, score: u32) -> ProjectBenchmark {
+        ProjectBenchmark {
+            project_name: "app".into(),
+            ai_tool: tool.into(),
+            score,
+            grade: "B".into(),
+            error_count: 0,
+            warning_count: 0,
+            total_issues: 4,
+            file_count: 2,
+            timestamp: "t".into(),
+        }
+    }
+
+    #[test]
+    fn project_name_resolves_dot_to_directory_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("my_app");
+        std::fs::create_dir_all(app.join("lib")).unwrap();
+        assert_eq!(project_name(&app), "my_app");
+        assert_eq!(project_name(&app.join(".")), "my_app");
+        assert_eq!(project_name(&app.join("lib").join("..")), "my_app");
+    }
+
+    #[test]
+    fn tool_stats_order_is_deterministic_on_ties() {
+        let db = BenchmarkDatabase {
+            entries: vec![
+                entry("cursor", 80),
+                entry("claude", 80),
+                entry("human", 90),
+                entry("copilot", 80),
+            ],
+        };
+        for _ in 0..5 {
+            let tools: Vec<String> = compute_tool_stats(&db)
+                .into_iter()
+                .map(|s| s.tool)
+                .collect();
+            assert_eq!(tools, ["human", "claude", "copilot", "cursor"]);
+        }
+    }
+
+    #[test]
+    fn corrupt_db_error_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".falcon-data")).unwrap();
+        std::fs::write(dir.path().join(BENCHMARK_DB_FILE), "{garbage").unwrap();
+        let err = load_benchmark_db(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("benchmark-db.json"), "{err}");
+    }
 }

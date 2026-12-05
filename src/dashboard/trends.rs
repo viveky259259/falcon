@@ -89,22 +89,7 @@ pub fn analyze_trends(history: &[AnalysisSnapshot], last_n: usize) -> Option<Tre
         }
     }
 
-    rule_changes.sort_by_key(|a| a.1);
-
-    let top_improving: Vec<(String, i64)> = rule_changes
-        .iter()
-        .filter(|(_, d)| *d < 0)
-        .take(5)
-        .cloned()
-        .collect();
-
-    let top_worsening: Vec<(String, i64)> = rule_changes
-        .iter()
-        .filter(|(_, d)| *d > 0)
-        .rev()
-        .take(5)
-        .cloned()
-        .collect();
+    let (top_improving, top_worsening) = rank_rule_changes(rule_changes);
 
     Some(TrendReport {
         period: format!("{} snapshots", recent.len()),
@@ -183,4 +168,49 @@ pub fn print_trend_report(report: &TrendReport) {
         }
     }
     println!();
+}
+
+type RuleChanges = Vec<(String, i64)>;
+
+/// Split rule count changes into the five biggest improvements and the five
+/// biggest regressions. Ties are broken by rule name: the changes come from a
+/// hash set, so without it equal deltas printed (and were cut off at five) in
+/// a different order on every run.
+fn rank_rule_changes(changes: RuleChanges) -> (RuleChanges, RuleChanges) {
+    let (mut improving, mut worsening): (Vec<_>, Vec<_>) =
+        changes.into_iter().partition(|(_, d)| *d < 0);
+    worsening.retain(|(_, d)| *d > 0);
+    improving.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    worsening.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    improving.truncate(5);
+    worsening.truncate(5);
+    (improving, worsening)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank_rule_changes;
+
+    #[test]
+    fn rule_changes_rank_by_size_then_name() {
+        let changes: Vec<(String, i64)> = [
+            ("f", 2),
+            ("a", 2),
+            ("z", 9),
+            ("c", -3),
+            ("b", -3),
+            ("d", -8),
+            ("e", 2),
+            ("g", 2),
+            ("h", 2),
+            ("i", 2),
+        ]
+        .iter()
+        .map(|(r, d)| (r.to_string(), *d))
+        .collect();
+        let (improving, worsening) = rank_rule_changes(changes);
+        let names = |v: &[(String, i64)]| v.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&improving), ["d", "b", "c"]);
+        assert_eq!(names(&worsening), ["z", "a", "e", "f", "g"]);
+    }
 }

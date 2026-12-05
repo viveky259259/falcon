@@ -136,17 +136,15 @@ fn parse_arb_file(path: &Path) -> Result<ArbFile> {
     let content = fs::read_to_string(path)?;
     let json: Value = serde_json::from_str(&content)?;
 
-    // Extract locale from filename (e.g., "app_en.arb" -> "en")
+    // Prefer the explicit "@@locale"; otherwise read it from the filename
+    // (e.g. "app_en.arb" -> "en", "app_pt_BR.arb" -> "pt_BR").
     let filename = path.file_stem().unwrap_or_default().to_string_lossy();
-    let locale = if filename.contains('_') {
-        filename
-            .split('_')
-            .next_back()
-            .unwrap_or("unknown")
-            .to_string()
-    } else {
-        "base".to_string()
-    };
+    let locale = json
+        .get("@@locale")
+        .and_then(Value::as_str)
+        .map(|l| l.replace('-', "_"))
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| locale_from_filename(&filename));
 
     let mut keys = HashMap::new();
 
@@ -174,40 +172,117 @@ fn parse_arb_file(path: &Path) -> Result<ArbFile> {
     })
 }
 
-/// Extract placeholders from a string using regex-like pattern {name}
-fn extract_placeholders(text: &str) -> Vec<String> {
-    let mut placeholders = Vec::new();
-    let mut chars = text.chars().peekable();
-
-    while let Some(&ch) = chars.peek() {
-        if ch == '{' {
-            chars.next(); // consume first '{'
-                          // Handle double-brace syntax: {{name}} is treated as placeholder "name"
-            let double_brace = chars.peek() == Some(&'{');
-            if double_brace {
-                chars.next(); // consume second '{'
-            }
-            let mut placeholder = String::new();
-            while let Some(&c) = chars.peek() {
-                if c == '}' {
-                    chars.next(); // consume first '}'
-                    if double_brace && chars.peek() == Some(&'}') {
-                        chars.next(); // consume second '}'
-                    }
-                    if !placeholder.is_empty() {
-                        placeholders.push(placeholder);
-                    }
-                    break;
-                }
-                placeholder.push(c);
-                chars.next();
-            }
-        } else {
-            chars.next();
+/// Locale suffix of an ARB file stem: `app_en` -> `en`, `app_pt_BR` -> `pt_BR`,
+/// `app_zh_Hant_TW` -> `zh_Hant_TW`. A stem without `_` is the `base` file.
+fn locale_from_filename(stem: &str) -> String {
+    if !stem.contains('_') {
+        return "base".to_string();
+    }
+    let parts: Vec<&str> = stem.split('_').collect();
+    let is_language =
+        |p: &str| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_lowercase());
+    let is_script = |p: &str| {
+        p.len() == 4
+            && p.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && p.chars().skip(1).all(|c| c.is_ascii_lowercase())
+    };
+    let is_region = |p: &str| {
+        (p.len() == 2 && p.chars().all(|c| c.is_ascii_uppercase()))
+            || (p.len() == 3 && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    // Try the longest locale-shaped suffix: language[_Script][_REGION].
+    for take in (1..=3.min(parts.len() - 1)).rev() {
+        let tail = &parts[parts.len() - take..];
+        let ok = is_language(tail[0])
+            && match tail.len() {
+                1 => true,
+                2 => is_script(tail[1]) || is_region(tail[1]),
+                _ => is_script(tail[1]) && is_region(tail[2]),
+            };
+        if ok {
+            return tail.join("_");
         }
     }
+    parts.last().copied().unwrap_or("unknown").to_string()
+}
 
+/// Placeholder names in an ARB message, sorted and de-duplicated.
+///
+/// Understands ICU `plural`/`select` arguments: in
+/// `{count, plural, =0{none} other{{count} items}}` only `count` is a
+/// placeholder; the branch texts are translated prose and are searched for
+/// nested placeholders instead. `{{name}}` is read as `name`.
+fn extract_placeholders(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut placeholders = Vec::new();
+    collect_placeholders(&chars, &mut placeholders);
+    placeholders.sort();
+    placeholders.dedup();
     placeholders
+}
+
+/// Index just past the `}` that closes the `{` at `open`, if any.
+fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, &c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_placeholders(chars: &[char], out: &mut Vec<String>) {
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '{' {
+            i += 1;
+            continue;
+        }
+        let Some(end) = matching_brace(chars, i) else {
+            return; // unclosed brace: nothing more to read
+        };
+        let inner = &chars[i + 1..end - 1];
+        if inner.len() >= 2 && inner[0] == '{' && inner[inner.len() - 1] == '}' {
+            // {{name}}
+            let name: String = inner[1..inner.len() - 1].iter().collect();
+            if !name.trim().is_empty() && !name.contains(['{', '}', ',']) {
+                out.push(name.trim().to_string());
+            }
+        } else {
+            let name_end = inner
+                .iter()
+                .position(|&c| c == ',' || c == '{')
+                .unwrap_or(inner.len());
+            let name: String = inner[..name_end].iter().collect();
+            if !name.trim().is_empty() {
+                out.push(name.trim().to_string());
+            }
+            // ICU branches: {sub messages} after the argument name and type.
+            let mut j = name_end;
+            while j < inner.len() {
+                if inner[j] == '{' {
+                    match matching_brace(inner, j) {
+                        Some(close) => {
+                            collect_placeholders(&inner[j + 1..close - 1], out);
+                            j = close;
+                        }
+                        None => break,
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+        }
+        i = end;
+    }
 }
 
 /// Find all Dart files in a project
@@ -233,43 +308,28 @@ fn find_dart_files(path: &Path) -> Result<Vec<PathBuf>> {
 fn find_used_keys(dart_files: &[PathBuf]) -> Result<HashSet<String>> {
     let mut used_keys = HashSet::new();
 
-    // Common patterns for accessing l10n keys:
-    // - AppLocalizations.of(context)?.keyName
-    // - context.l10n.keyName
-    // - S.of(context).keyName
-    let patterns = [
-        r"\.of\(.*?\)\??\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)",
-        r"\.l10n\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)",
-        r"S\.of\(.*?\)\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)",
-    ];
-
     for dart_file in dart_files {
         let content = match fs::read_to_string(dart_file) {
             Ok(c) => c,
             Err(_) => continue,
         };
-
-        // Simple pattern matching without regex for basic extraction
-        for _pattern in &patterns {
-            find_keys_in_content(&content, &mut used_keys);
-        }
+        find_keys_in_content(&content, &mut used_keys);
     }
 
     Ok(used_keys)
 }
 
-/// Extract keys from Dart content using simple pattern matching
+/// Collect every identifier accessed with `.name`.
+///
+/// Generated localizations are read as members (`AppLocalizations.of(context)!.hello`,
+/// `context.l10n.hello`, `l.itemCount(3)`), so any member access counts as a
+/// use. This over-counts rather than reporting keys that are in use as unused.
 fn find_keys_in_content(content: &str, used_keys: &mut HashSet<String>) {
     let chars: Vec<char> = content.chars().collect();
     let len = chars.len();
 
     for i in 0..len {
-        // Look for patterns like ".keyName" or ".l10n.keyName"
-        if (i == 0 || chars[i - 1] == '.' || chars[i - 1] == '?' || chars[i - 1] == ')')
-            && chars[i] == '.'
-            && i + 1 < len
-            && (chars[i + 1].is_alphabetic() || chars[i + 1] == '_')
-        {
+        if chars[i] == '.' && i + 1 < len && (chars[i + 1].is_alphabetic() || chars[i + 1] == '_') {
             let mut key = String::new();
             let mut j = i + 1;
             while j < len && (chars[j].is_alphanumeric() || chars[j] == '_') {
@@ -281,6 +341,16 @@ fn find_keys_in_content(content: &str, used_keys: &mut HashSet<String>) {
             }
         }
     }
+}
+
+/// `template-arb-file` from the project's `l10n.yaml`, if set.
+fn configured_template_file(project: &Path) -> Option<String> {
+    let config = fs::read_to_string(project.join("l10n.yaml")).ok()?;
+    config.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("template-arb-file:")?;
+        let value = value.split('#').next()?.trim().trim_matches(['"', '\'']);
+        (!value.is_empty()).then(|| value.to_string())
+    })
 }
 
 /// Determine the template (base) ARB file
@@ -298,7 +368,9 @@ fn identify_template_file(arb_files: &[ArbFile]) -> Option<&ArbFile> {
 
 /// Analyze localization coverage for a Flutter project
 pub fn analyze_l10n_coverage(path: &Path) -> Result<L10nCoverageReport> {
-    let arb_paths = find_arb_files(path)?;
+    crate::paths::require_dir(path)?;
+    let mut arb_paths = find_arb_files(path)?;
+    arb_paths.sort();
 
     if arb_paths.is_empty() {
         anyhow::bail!("No ARB files found in the project");
@@ -320,7 +392,15 @@ pub fn analyze_l10n_coverage(path: &Path) -> Result<L10nCoverageReport> {
     }
 
     // Identify template file
-    let template = identify_template_file(&arb_files)
+    let configured = configured_template_file(path);
+    let template = configured
+        .as_deref()
+        .and_then(|name| {
+            arb_files
+                .iter()
+                .find(|a| a.path.file_name().is_some_and(|f| f == name))
+        })
+        .or_else(|| identify_template_file(&arb_files))
         .ok_or_else(|| anyhow::anyhow!("Could not identify template ARB file"))?;
 
     let template_locale = template.locale.clone();
@@ -331,37 +411,38 @@ pub fn analyze_l10n_coverage(path: &Path) -> Result<L10nCoverageReport> {
     let used_keys = find_used_keys(&dart_files).unwrap_or_default();
 
     // Identify unused keys
-    let unused_keys: Vec<String> = template
+    let mut unused_keys: Vec<String> = template
         .keys
         .keys()
         .filter(|k| !used_keys.contains(*k))
         .cloned()
         .collect();
+    unused_keys.sort();
 
     // Generate per-locale reports
     let mut locale_reports = Vec::new();
     let mut all_issues = Vec::new();
 
     for arb in &arb_files {
-        if arb.locale == template_locale {
+        if arb.path == template.path {
             continue; // Skip template itself
         }
 
-        let missing_keys: Vec<String> = template
+        let mut missing_keys: Vec<String> = template
             .keys
             .keys()
             .filter(|k| !arb.keys.contains_key(*k))
             .cloned()
             .collect();
 
-        let extra_keys: Vec<String> = arb
+        let mut extra_keys: Vec<String> = arb
             .keys
             .keys()
             .filter(|k| !template.keys.contains_key(*k))
             .cloned()
             .collect();
 
-        let empty_values: Vec<String> = arb
+        let mut empty_values: Vec<String> = arb
             .keys
             .iter()
             .filter(|(_, v)| v.text.trim().is_empty())
@@ -384,6 +465,11 @@ pub fn analyze_l10n_coverage(path: &Path) -> Result<L10nCoverageReport> {
                 }
             }
         }
+
+        missing_keys.sort();
+        extra_keys.sort();
+        empty_values.sort();
+        placeholder_mismatches.sort();
 
         // Calculate coverage
         let translated_keys = arb.keys.len() - extra_keys.len();
@@ -475,7 +561,11 @@ pub fn analyze_l10n_coverage(path: &Path) -> Result<L10nCoverageReport> {
     }
 
     // Calculate overall coverage
-    let total_translated = locale_reports.iter().map(|l| l.total_keys).sum::<usize>();
+    // Keys a locale has beyond the template are not coverage.
+    let total_translated = locale_reports
+        .iter()
+        .map(|l| l.total_keys - l.extra_keys.len())
+        .sum::<usize>();
     let total_expected = locale_reports.len() * template_key_count;
     let overall_coverage_pct = if total_expected > 0 {
         (total_translated as f64 / total_expected as f64) * 100.0
@@ -605,7 +695,8 @@ pub fn print_l10n_report(report: &L10nCoverageReport) {
         println!("{}", "-".repeat(60).cyan());
 
         // Group by category
-        let mut by_category: HashMap<&str, Vec<_>> = HashMap::new();
+        let mut by_category: std::collections::BTreeMap<&str, Vec<_>> =
+            std::collections::BTreeMap::new();
         for issue in &report.issues {
             by_category
                 .entry(issue.category.as_str())
@@ -957,7 +1048,8 @@ fn generate_html_report(report: &L10nCoverageReport) -> String {
 "#,
         );
 
-        let mut by_category: HashMap<&str, Vec<_>> = HashMap::new();
+        let mut by_category: std::collections::BTreeMap<&str, Vec<_>> =
+            std::collections::BTreeMap::new();
         for issue in &report.issues {
             by_category
                 .entry(issue.category.as_str())
@@ -1349,13 +1441,89 @@ mod tests {
 
     #[test]
     fn extract_placeholders_plural_style_captured() {
-        // The inner-loop reads until the FIRST '}', so "{count, plural, one{item} other{items}}"
-        // yields ["count, plural, one{item", "items"] — the outer nesting is not special-cased.
+        // Only the ICU argument is a placeholder; branch prose is not.
         let text = "{count, plural, one{item} other{items}}";
-        let placeholders = extract_placeholders(text);
-        assert!(!placeholders.is_empty());
-        // The first element starts with "count"
-        assert!(placeholders[0].starts_with("count"));
+        assert_eq!(extract_placeholders(text), vec!["count".to_string()]);
+    }
+
+    #[test]
+    fn extract_placeholders_plural_branches_translated_do_not_mismatch() {
+        let en = "{count, plural, =0{No items} other{{count} items by {user}}}";
+        let de = "{count, plural, =0{Keine Elemente} other{{count} Elemente von {user}}}";
+        assert_eq!(extract_placeholders(en), extract_placeholders(de));
+        assert_eq!(
+            extract_placeholders(en),
+            vec!["count".to_string(), "user".to_string()]
+        );
+    }
+
+    #[test]
+    fn extract_placeholders_select_nested() {
+        let text = "{gender, select, male{He} female{She} other{They}} liked {item}";
+        assert_eq!(
+            extract_placeholders(text),
+            vec!["gender".to_string(), "item".to_string()]
+        );
+    }
+
+    #[test]
+    fn locale_from_filename_keeps_region_and_script() {
+        assert_eq!(locale_from_filename("app_en"), "en");
+        assert_eq!(locale_from_filename("app_pt_BR"), "pt_BR");
+        assert_eq!(locale_from_filename("app_zh_Hant_TW"), "zh_Hant_TW");
+        assert_eq!(locale_from_filename("app_es_419"), "es_419");
+        assert_eq!(locale_from_filename("my_app_messages_zh"), "zh");
+        assert_eq!(locale_from_filename("strings"), "base");
+    }
+
+    #[test]
+    fn parse_arb_file_prefers_at_at_locale() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("intl_messages.arb");
+        fs::write(&path, r#"{"@@locale": "pt-BR", "hi": "Oi"}"#)?;
+        assert_eq!(parse_arb_file(&path)?.locale, "pt_BR");
+        Ok(())
+    }
+
+    #[test]
+    fn find_keys_in_content_sees_common_access_styles() {
+        let content = r#"
+            Text(AppLocalizations.of(context)!.hello);
+            Text(context.l10n.greeting('x'));
+            final l = AppLocalizations.of(context)!;
+            Text(l.itemCount(3));
+        "#;
+        let mut used = HashSet::new();
+        find_keys_in_content(content, &mut used);
+        for key in ["hello", "greeting", "itemCount"] {
+            assert!(used.contains(key), "{key} missing from {used:?}");
+        }
+    }
+
+    #[test]
+    fn analyze_uses_l10n_yaml_template_and_caps_coverage() -> Result<()> {
+        let dir = TempDir::new()?;
+        let l10n = dir.path().join("lib/l10n");
+        fs::create_dir_all(&l10n)?;
+        fs::write(
+            dir.path().join("l10n.yaml"),
+            "arb-dir: lib/l10n\ntemplate-arb-file: app_fr.arb\n",
+        )?;
+        fs::write(l10n.join("app_en.arb"), r#"{"a": "A", "b": "B", "c": "C"}"#)?;
+        fs::write(l10n.join("app_fr.arb"), r#"{"a": "A"}"#)?;
+        let report = analyze_l10n_coverage(dir.path())?;
+        assert_eq!(report.template_locale, "fr");
+        // en has a plus two extras: 100% of the template, not 300%.
+        assert!(report.overall_coverage_pct <= 100.0);
+        assert_eq!(report.overall_coverage_pct, 100.0);
+        Ok(())
+    }
+
+    #[test]
+    fn analyze_rejects_missing_path() {
+        let dir = TempDir::new().unwrap();
+        let err = analyze_l10n_coverage(&dir.path().join("missing")).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
     }
 
     // ─── find_dart_files ─────────────────────────────────────────────────────

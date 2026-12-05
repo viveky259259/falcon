@@ -1,0 +1,10 @@
+name: falcon_calc
+description: Calculator fixture from the falcon-mcp dogfood run.
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

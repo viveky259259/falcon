@@ -92,7 +92,23 @@ pub fn record_analysis(root: &Path) -> anyhow::Result<TuneHistory> {
         *suppress_counts.entry(entry.rule.clone()).or_default() += 1;
     }
 
-    for (rule, count) in &rule_counts {
+    merge_snapshot(&mut history, &rule_counts, &suppress_counts);
+
+    save_tune_history(root, &history)?;
+    Ok(history)
+}
+
+/// Fold one analysis snapshot into the history. A rule can't have more of
+/// its findings suppressed in a snapshot than it raised, so the suppression
+/// count is capped at the trigger count: stale entries (a suppression for a
+/// line that no longer fires, or one recorded twice) would otherwise push
+/// the signal ratio below zero.
+fn merge_snapshot(
+    history: &mut TuneHistory,
+    rule_counts: &HashMap<String, usize>,
+    suppress_counts: &HashMap<String, usize>,
+) {
+    for (rule, count) in rule_counts {
         let record = history
             .records
             .entry(rule.clone())
@@ -106,14 +122,12 @@ pub fn record_analysis(root: &Path) -> anyhow::Result<TuneHistory> {
             });
         record.trigger_count += count;
         if let Some(sup) = suppress_counts.get(rule) {
-            record.suppress_count += sup;
+            record.suppress_count += (*sup).min(*count);
         }
         let total = record.trigger_count.max(1) as f64;
-        record.signal_ratio = 1.0 - (record.suppress_count as f64 / total);
+        // Clamped too, for histories written before the cap above existed.
+        record.signal_ratio = (1.0 - (record.suppress_count as f64 / total)).clamp(0.0, 1.0);
     }
-
-    save_tune_history(root, &history)?;
-    Ok(history)
 }
 
 /// Generate auto-tuning recommendations based on history.
@@ -200,4 +214,41 @@ pub fn print_tune_recommendations(recs: &[TuneRecommendation], history: &TuneHis
         );
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counts(pairs: &[(&str, usize)]) -> HashMap<String, usize> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn more_suppressions_than_findings_never_makes_the_ratio_negative() {
+        let mut history = TuneHistory::default();
+        let triggers = counts(&[("avoid-dynamic", 1)]);
+        let suppressed = counts(&[("avoid-dynamic", 3)]);
+        for _ in 0..9 {
+            merge_snapshot(&mut history, &triggers, &suppressed);
+        }
+        let record = &history.records["avoid-dynamic"];
+        assert_eq!(record.trigger_count, 9);
+        assert_eq!(record.suppress_count, 9);
+        assert_eq!(record.signal_ratio, 0.0);
+        for rec in generate_recommendations(&history) {
+            assert!(rec.signal_ratio >= 0.0, "{rec:?}");
+        }
+    }
+
+    #[test]
+    fn partial_suppression_keeps_the_proportional_ratio() {
+        let mut history = TuneHistory::default();
+        merge_snapshot(
+            &mut history,
+            &counts(&[("no-magic-numbers", 4)]),
+            &counts(&[("no-magic-numbers", 1)]),
+        );
+        assert_eq!(history.records["no-magic-numbers"].signal_ratio, 0.75);
+    }
 }

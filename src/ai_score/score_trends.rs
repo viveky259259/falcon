@@ -34,7 +34,8 @@ pub fn load_score_history(root: &Path) -> anyhow::Result<ScoreHistory> {
         return Ok(ScoreHistory::default());
     }
     let content = std::fs::read_to_string(&path)?;
-    let history: ScoreHistory = serde_json::from_str(&content)?;
+    let history: ScoreHistory = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to parse {}: {}", path.display(), e))?;
     Ok(history)
 }
 
@@ -134,7 +135,7 @@ pub fn print_score_history(history: &ScoreHistory, last: usize) {
     println!();
 
     if history.snapshots.is_empty() {
-        println!("  No score history yet. Run: falcon score-track");
+        println!("  No score history yet. Run: falcon x score-track <path>");
         println!();
         return;
     }

@@ -14,8 +14,10 @@ pub fn start_dashboard(root: &Path, port: u16) -> anyhow::Result<()> {
         );
     }
 
-    let addr = format!("127.0.0.1:{}", port);
-    let listener = TcpListener::bind(&addr)?;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| anyhow::anyhow!("Cannot listen on 127.0.0.1:{}: {}", port, e))?;
+    // Report the bound address, which differs from `port` when it is 0.
+    let addr = listener.local_addr()?.to_string();
 
     println!();
     println!(
@@ -32,6 +34,10 @@ pub fn start_dashboard(root: &Path, port: u16) -> anyhow::Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(mut stream) => {
+                // Read the request first: closing a socket with unread data
+                // makes the OS reset the connection, and browsers then drop
+                // the response.
+                read_request_head(&mut stream);
                 let history = snapshot::load_history(root).unwrap_or_default();
                 let html = generate_dashboard_html(&history);
                 let response = format!(
@@ -48,6 +54,25 @@ pub fn start_dashboard(root: &Path, port: u16) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Consume the request line and headers (up to 16 KiB, two-second timeout).
+fn read_request_head(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    while head.len() < 16 * 1024 {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                head.extend_from_slice(&buf[..n]);
+                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// Encode `s` as a JavaScript string literal that is safe inside `<script>`:

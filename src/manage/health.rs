@@ -189,7 +189,7 @@ pub fn generate_health_report(root: &Path) -> anyhow::Result<HealthReport> {
                 test_files, report.file_count
             ),
             impact: "Medium — regression risk".to_string(),
-            command: "falcon test-gen --write".to_string(),
+            command: "falcon x test-gen --write".to_string(),
         });
     }
 

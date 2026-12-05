@@ -17,6 +17,9 @@ to `~/.local/bin` — no Rust toolchain required. It also offers to add a short
 to skip that, or `--install-dir DIR` to install elsewhere. See
 `scripts/install.sh --help` for all options.
 
+To confirm a downloaded release archive was built by Falcon's release workflow,
+run `gh attestation verify <archive> --repo viveky259259/falcon`.
+
 ### With Rust installed
 
 ```bash

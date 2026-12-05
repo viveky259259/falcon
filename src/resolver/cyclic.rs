@@ -41,7 +41,9 @@ pub fn detect_cycles(graph: &DependencyGraph, root: &Path) -> (Vec<Issue>, Vec<V
                 .collect();
             let display = cycle_str.join(" → ");
 
-            cycle
+            // The last entry repeats the first to close the loop; report
+            // each file on the cycle once.
+            cycle[..cycle.len().saturating_sub(1)]
                 .iter()
                 .map(move |file| Issue {
                     rule: "cyclic-dependency".to_string(),

@@ -133,7 +133,8 @@ fn handle_request(request: &JsonRpcRequest) -> JsonRpcResponse {
                 "serverInfo": {
                     "name": SERVER_NAME,
                     "version": SERVER_VERSION
-                }
+                },
+                "instructions": super::instructions::SERVER_INSTRUCTIONS
             })),
             error: None,
         },
@@ -282,6 +283,9 @@ mod tests {
         assert_eq!(result["protocolVersion"], "2025-03-26");
         assert!(result["capabilities"]["prompts"].is_object());
         assert!(result["capabilities"]["resources"].is_object());
+        assert!(result["instructions"]
+            .as_str()
+            .is_some_and(|s| s.contains("run_app")));
     }
 
     #[test]

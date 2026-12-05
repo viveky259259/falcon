@@ -23,13 +23,15 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -74,7 +76,7 @@ jobs:
             exe: .exe
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Derive version from tag
         id: version
@@ -88,12 +90,13 @@ jobs:
           echo "archive=falcon-${version}-${{ matrix.package_os }}-${{ matrix.package_arch }}.${{ matrix.archive_ext }}" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -275,7 +278,7 @@ jobs:
           cat "${archive}.sha256"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: falcon-${{ steps.version.outputs.version }}-${{ matrix.package_os }}-${{ matrix.package_arch }}
           path: |
@@ -290,9 +293,12 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      # Sign build provenance attestations with this workflow's OIDC identity.
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Derive version from tag
         id: version
@@ -304,7 +310,7 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
@@ -353,8 +359,19 @@ jobs:
           fi
           cat SHA256SUMS
 
+      # Signed SLSA build provenance for every archive and SHA256SUMS, kept in
+      # GitHub's attestation store. Anyone can check a download with:
+      #   gh attestation verify <file> --repo viveky259259/falcon
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            dist/falcon-*.tar.gz
+            dist/falcon-*.zip
+            dist/SHA256SUMS
+
       - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
@@ -387,10 +404,10 @@ jobs:
         working-directory: npm/falcon
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -440,6 +457,69 @@ jobs:
       - name: Publish to npm
         run: npm publish --access public
 
+  # Publishes via crates.io trusted publishing (OIDC) — no CARGO_REGISTRY_TOKEN
+  # secret. The falcon-flutter crate on crates.io must list viveky259259/falcon
+  # with workflow "release.yml" under Settings → Trusted Publishing.
+  crates:
+    name: Publish crates.io Crate
+    needs: release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Verify crate version matches tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF#refs/tags/}"
+          expected="${ref#v}"
+          actual="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "falcon-flutter") | .version')"
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::Cargo.toml version ${actual} does not match tag ${expected}"
+            exit 1
+          fi
+          echo "version=${actual}" >> "$GITHUB_OUTPUT"
+
+      # A re-run after a partial failure must not fail on a version that is
+      # already live: crates.io rejects re-uploads of the same version.
+      - name: Skip if this version is already on crates.io
+        id: published
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -A "falcon-release (github.com/viveky259259/falcon)" \
+            "https://crates.io/api/v1/crates/falcon-flutter/${VERSION}")"
+          if [ "${status}" = "200" ]; then
+            echo "falcon-flutter ${VERSION} is already on crates.io; skipping publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Authenticate with crates.io
+        if: steps.published.outputs.skip != 'true'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish to crates.io
+        if: steps.published.outputs.skip != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
   homebrew:
     name: Update Homebrew Tap
     needs: release
@@ -448,7 +528,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout Falcon
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Derive version from tag
         id: version
@@ -488,7 +568,7 @@ jobs:
 
       - name: Checkout Homebrew tap
         if: steps.tap.outputs.enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ steps.tap.outputs.repository }}
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

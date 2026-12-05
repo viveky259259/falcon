@@ -1,0 +1,64 @@
+# cargo-deny policy for Falcon. CI runs `cargo deny check` on every pull
+# request (see .github/workflows/ci.yml); run it locally the same way.
+#
+# Every exception below names why it is safe today and what removes it.
+
+[graph]
+# Check the optional `ai-local` feature too, so its dependencies are covered.
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # zip 1.1.4 is pulled in only by candle-core 0.8 for the optional
+    # `ai-local` feature; release binaries are built without it. All six
+    # advisories concern ZipArchive::extract, ZipStreamReader or encrypted AES
+    # entries. candle-core only opens unencrypted .npz/pickle files with
+    # ZipArchive::by_name, and Falcon loads GGUF models, never .npz or pickle.
+    # Removed by upgrading candle to a release that depends on zip >= 9.0.5.
+    { id = "RUSTSEC-2026-0367", reason = "zip via optional candle-core; extract() never called" },
+    { id = "RUSTSEC-2026-0368", reason = "zip via optional candle-core; extract() never called" },
+    { id = "RUSTSEC-2026-0369", reason = "zip via optional candle-core; extract() never called" },
+    { id = "RUSTSEC-2026-0429", reason = "zip via optional candle-core; extract() never called" },
+    { id = "RUSTSEC-2026-0545", reason = "zip via optional candle-core; no encrypted archives are read" },
+    { id = "RUSTSEC-2026-0548", reason = "zip via optional candle-core; ZipStreamReader never used" },
+]
+# Unmaintained crates are reported only for direct dependencies (cargo-deny's
+# default), so these known transitive ones do not need entries above:
+# paste and number_prefix (optional `ai-local` only, via candle/gemm and
+# indicatif/hf-hub) and unsafe-libyaml (via the deprecated serde_yaml, removed
+# by migrating YAML parsing off it).
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    # webpki-roots: the Mozilla root certificate list.
+    "CDLA-Permissive-2.0",
+    # colored and option-ext: file-level copyleft that applies only to those
+    # crates' own files, which Falcon does not modify.
+    "MPL-2.0",
+]
+
+[bans]
+# Duplicate versions are common in this tree and not a supply-chain risk.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

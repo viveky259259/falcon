@@ -44,7 +44,7 @@ pub struct CertCriterion {
 
 /// Evaluate a project for Falcon certification.
 pub fn evaluate_certification(root: &Path) -> anyhow::Result<CertificationResult> {
-    let score = crate::ai_score::score::calculate_ai_score(root)?;
+    super::require_dir(root)?;
     let project = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -54,6 +54,15 @@ pub fn evaluate_certification(root: &Path) -> anyhow::Result<CertificationResult
     let config = crate::config::FalconConfig::load(root)?;
     let falcon = crate::Falcon::new(config)?;
     let report = falcon.analyze(root)?;
+    // With nothing analyzed every criterion passes trivially, which would
+    // certify an empty or mistyped directory as Platinum.
+    if report.file_count == 0 {
+        anyhow::bail!(
+            "No Dart files found under {}; nothing to certify",
+            root.display()
+        );
+    }
+    let score = crate::ai_score::score::score_from_report(&report)?;
 
     let errors = report.error_count();
     let vuln_count = report

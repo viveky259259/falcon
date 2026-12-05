@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- JSON output from `falcon check --format json`, `falcon review --format json` and `falcon score --json` now starts with `schema_version` (currently `1`), `kind` and `falcon_version`. JSON Schemas for all three formats are published in `docs/schemas/`, and a test checks real output against them.
+- `falcon.yaml` is checked for unknown keys and unknown rule names on every load, with a "did you mean" suggestion. They are warnings by default and errors when `FALCON_STRICT_CONFIG=1` is set. Previously a typo such as `metric:` or `avoid-dynamics` silently disabled the setting or rule.
+
+### Fixed
+
+- `falcon x validate` no longer reports the valid `preflight` and `analyze` sections as unknown keys, and now reports unknown nested keys and unknown rule names as errors. It uses the same check as every config load, derived from the config types instead of a hand-written key list.
+
 ### Security
+
+- Release archives and `SHA256SUMS` now carry signed SLSA build provenance. Verify a download with `gh attestation verify <file> --repo viveky259259/falcon`.
+- `cargo deny` checks every pull request and runs weekly against RustSec advisories, a license allow-list and the allowed registries (`deny.toml`).
+- Updated dependencies with security advisories: `rustls` 0.23.48, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `url` 2.5.9, `crossbeam-epoch` 0.9.21, `tokio` 1.54.1, `rustix` 1.1.6, `memmap2` 0.9.12 and `anyhow` 1.0.105, and replaced the yanked `pin-project-lite` 0.2.17 with 0.2.19.
+- Every GitHub Action in CI, the release workflow and the composite Action is pinned to a commit SHA. Dependabot proposes weekly updates for Cargo, npm and those actions.
 
 - Git revisions from `--since`, `review --diff`/`--base-ref`, `compare-branches`, the GitHub Action and the MCP `lint_diff` tool are validated (no leading `-`, whitespace or control characters) and passed after `--end-of-options`, so a value like `--output=/path` can no longer be read by git as an option.
 - Webhooks are signed when `FALCON_WEBHOOK_SECRET` is set (`X-Falcon-Signature-256: sha256=<HMAC-SHA256 of the body>`). The body goes to curl on stdin instead of its command line, only `http`/`https` URLs are accepted, and HTTP error responses now count as failures instead of success. `falcon run --webhook` and the dashboard export share the same sender.

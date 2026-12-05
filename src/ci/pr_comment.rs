@@ -272,14 +272,52 @@ pub fn format_ci_summary(report: &AnalysisReport) -> String {
 }
 
 /// Generate a GitHub Actions summary (GITHUB_STEP_SUMMARY).
+///
+/// The summary file is shared by every command in the step, so the report is
+/// appended rather than replacing what earlier commands wrote.
 pub fn write_github_step_summary(
     report: &AnalysisReport,
     project_root: &Path,
 ) -> anyhow::Result<()> {
     if let Ok(summary_path) = std::env::var("GITHUB_STEP_SUMMARY") {
-        let md = format_pr_comment(report, project_root);
-        std::fs::write(&summary_path, &md)?;
+        if summary_path.is_empty() {
+            return Ok(());
+        }
+        append_step_summary(
+            Path::new(&summary_path),
+            &format_pr_comment(report, project_root),
+        )?;
         log::info!("Wrote GitHub step summary to {}", summary_path);
     }
     Ok(())
+}
+
+fn append_step_summary(path: &Path, md: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| anyhow::anyhow!("Cannot write step summary {}: {}", path.display(), e))?;
+    file.write_all(md.as_bytes())?;
+    file.write_all(b"\n")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_summary_appends_to_existing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("summary.md");
+        std::fs::write(&path, "earlier step output\n").unwrap();
+
+        append_step_summary(&path, "## Falcon Analysis\n").unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with("earlier step output\n"), "{content}");
+        assert!(content.contains("## Falcon Analysis"), "{content}");
+    }
 }
