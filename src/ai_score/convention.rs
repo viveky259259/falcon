@@ -36,6 +36,32 @@ pub struct ErrorHandlingConventions {
     pub uses_custom_exceptions: bool,
 }
 
+/// Directories that hold tool output or VCS data rather than team code:
+/// hidden ones (`.dart_tool`, `.git`) and the top-level `build/`.
+pub(crate) fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with('.') || (n == "build" && entry.depth() == 1))
+}
+
+/// True when a Dart class name is PascalCase. A leading `_` only marks the
+/// class as library-private (`_HomeScreenState`), so it is ignored.
+pub(crate) fn is_pascal_case(name: &str) -> bool {
+    name.trim_start_matches('_')
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_uppercase())
+}
+
+/// A naming style is the project's convention when more than half of the
+/// names follow it. Requiring every name to follow it would let a single
+/// deviation hide itself, so drift could never be reported.
+fn is_dominant(matching: usize, total: usize) -> bool {
+    total == 0 || matching * 2 > total
+}
+
 /// Auto-detect team conventions from the codebase at `root`.
 pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
     if !root.exists() {
@@ -53,6 +79,7 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
 
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_skipped_dir(e))
         .filter_map(|e| match e {
             Ok(entry) => Some(entry),
             Err(err) => {
@@ -128,17 +155,18 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
         }
     }
 
-    let file_naming = if file_names.iter().all(|f| f == &f.to_lowercase()) {
+    let snake = file_names
+        .iter()
+        .filter(|f| **f == f.to_lowercase())
+        .count();
+    let file_naming = if is_dominant(snake, file_names.len()) {
         "snake_case".to_string()
     } else {
         "mixed".to_string()
     };
 
-    let pascal = class_names
-        .iter()
-        .filter(|c| c.chars().next().is_some_and(|ch| ch.is_uppercase()))
-        .count();
-    let class_naming = if pascal == class_names.len() {
+    let pascal = class_names.iter().filter(|c| is_pascal_case(c)).count();
+    let class_naming = if is_dominant(pascal, class_names.len()) {
         "PascalCase".to_string()
     } else {
         "mixed".to_string()
@@ -178,7 +206,7 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
 
     let dominant_state = state_mgmt
         .iter()
-        .max_by_key(|(_, v)| *v)
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(k, _)| k.clone());
 
     let consistency_score = calculate_consistency(&file_naming, &class_naming, &layers);
@@ -279,4 +307,41 @@ pub fn print_convention_report(report: &ConventionReport) {
     println!();
     println!("  Consistency Score:   {:.0}%", report.consistency_score);
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, body) in files {
+            let path = tmp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        tmp
+    }
+
+    #[test]
+    fn private_pascal_case_classes_count_as_pascal_case() {
+        let tmp = project(&[(
+            "lib/home.dart",
+            "class HomeScreen extends StatefulWidget {}\nclass _HomeScreenState extends State<HomeScreen> {}\n",
+        )]);
+        let report = detect_conventions(tmp.path()).unwrap();
+        assert_eq!(report.naming.class_naming, "PascalCase");
+    }
+
+    #[test]
+    fn tied_state_management_is_reported_the_same_every_run() {
+        let tmp = project(&[(
+            "lib/main.dart",
+            "class Counter extends ChangeNotifier {}\nvoid f() { setState(() {}); }\n",
+        )]);
+        for _ in 0..20 {
+            let report = detect_conventions(tmp.path()).unwrap();
+            assert_eq!(report.state_management.as_deref(), Some("Provider"));
+        }
+    }
 }

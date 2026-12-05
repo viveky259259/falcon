@@ -189,7 +189,9 @@ pub(super) async fn vm(uri: &str, timeout: Duration) -> AppInfo {
         let client = VmServiceClient::connect(uri).await?;
         let isolate = client.get_isolate().await?;
         let events = client
-            .collect_stream_events(&["Extension"], HISTORY_WINDOW, HISTORY_EVENT_LIMIT)
+            .collect_stream_events(&["Extension"], HISTORY_WINDOW, HISTORY_EVENT_LIMIT, |_| {
+                true
+            })
             .await
             .unwrap_or_default();
         anyhow::Ok((isolate, events))

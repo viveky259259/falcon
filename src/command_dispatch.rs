@@ -103,6 +103,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Workspace { .. }
         | Commands::Manage { .. }
         | Commands::Mcp
+        | Commands::Session { .. }
         | Commands::Api { .. }
         | Commands::Mock { .. } => CommandGroup::Runtime,
 

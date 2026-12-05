@@ -122,6 +122,9 @@ pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<Pat
             "diff",
             "--name-only",
             "--diff-filter=ACMR",
+            // Paths relative to `root`, so a package inside a larger repo
+            // (a monorepo) resolves its own files.
+            "--relative",
             "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
@@ -129,10 +132,7 @@ pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<Pat
         .output()?;
 
     if !output.status.success() {
-        anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(git_diff_error(root, &output.stderr));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -178,6 +178,7 @@ pub fn renamed_dart_files(
             "--name-status",
             "--diff-filter=R",
             "-M",
+            "--relative",
             "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
@@ -185,10 +186,7 @@ pub fn renamed_dart_files(
         .output()?;
 
     if !output.status.success() {
-        anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(git_diff_error(root, &output.stderr));
     }
 
     let mut renames = HashMap::new();
@@ -203,6 +201,16 @@ pub fn renamed_dart_files(
     }
 
     Ok(renames)
+}
+
+/// Turn a failed `git diff` into a short error. Outside a repository git
+/// falls back to `--no-index` mode and prints its whole usage text.
+fn git_diff_error(root: &Path, stderr: &[u8]) -> anyhow::Error {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.contains("Not a git repository") || stderr.contains("not a git repository") {
+        return anyhow::anyhow!("{} is not inside a git repository", root.display());
+    }
+    anyhow::anyhow!("git diff failed: {}", stderr.trim())
 }
 
 fn relative_to_root(root: &Path, file: &Path) -> PathBuf {
@@ -448,6 +456,38 @@ fn check_missing_tests(
                 )),
                 severity: ObservationSeverity::Suggestion,
             });
+        }
+    }
+}
+
+impl ReviewObservation {
+    /// Convert a review observation into a report issue named
+    /// `review-<category>`, so it renders in every review output format.
+    pub fn into_issue(self) -> crate::reporters::Issue {
+        let severity = match self.severity {
+            ObservationSeverity::Critical => crate::config::Severity::Error,
+            ObservationSeverity::Suggestion => crate::config::Severity::Warning,
+            ObservationSeverity::Nitpick => crate::config::Severity::Info,
+        };
+        let category = match self.category {
+            ObservationCategory::PatternConsistency => "pattern-consistency",
+            ObservationCategory::NamingConvention => "naming-convention",
+            ObservationCategory::ErrorHandling => "error-handling",
+            ObservationCategory::MissingTest => "missing-test",
+            ObservationCategory::CodeStyle => "code-style",
+            ObservationCategory::Performance => "performance",
+        };
+        let message = match self.suggestion {
+            Some(suggestion) => format!("{} Suggestion: {}", self.message, suggestion),
+            None => self.message,
+        };
+        crate::reporters::Issue {
+            rule: format!("review-{}", category),
+            message,
+            severity,
+            file: self.file,
+            line: self.line,
+            column: 1,
         }
     }
 }

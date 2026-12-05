@@ -57,7 +57,12 @@ physical devices, Windows, Linux and web are untested, and widget_tree and inter
 debug build. If a tool fails there, say so and use the platform's own tooling.
 
 A finished task reports: lint and review results (fixed vs. knowingly left, with reasons), \
-the score, the flows checked and how (interact, run_flow, verify), errors seen in logs, and metrics.";
+the score, the flows checked and how (interact, run_flow, verify), errors seen in logs, and metrics.
+
+Every call is recorded under <project>/.falcon-data/sessions/ with its arguments, result, \
+timing and screenshots. Tell the user they can watch it live in the Falcon tab of Flutter \
+DevTools (with falcon_cli as a dev dependency) or review the whole run with \
+`falcon x session report <project>`.";
 
 #[cfg(test)]
 mod tests {
@@ -92,12 +97,13 @@ mod tests {
     #[test]
     fn instructions_name_only_tools_that_exist() {
         // Words written like tool names (snake_case) must be real tools,
-        // arguments, or the integration_test directory.
+        // arguments, the integration_test directory or the falcon_cli package.
         let known = [
             "full_restart",
             "errors_only",
             "next_cursor",
             "integration_test",
+            "falcon_cli",
         ];
         for word in SERVER_INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
             if word.contains('_') && !known.contains(&word) {

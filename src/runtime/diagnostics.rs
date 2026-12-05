@@ -311,28 +311,15 @@ pub fn analyze_cpu(snapshots: &[RuntimeSnapshot]) -> CpuSummary {
         .and_then(|d| d["sampleCount"].as_u64())
         .unwrap_or(0);
 
-    // Extract top functions from the stack traces.
-    let mut func_counts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-
-    if let Some(data) = samples_data {
-        if let Some(samples) = data["samples"].as_array() {
-            for sample in samples {
-                if let Some(stack) = sample["stack"].as_array() {
-                    if let Some(top_frame) = stack.first() {
-                        let name = top_frame["function"]["name"]
-                            .as_str()
-                            .unwrap_or("<unknown>")
-                            .to_string();
-                        *func_counts.entry(name).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut top_functions: Vec<(String, u64)> = func_counts.into_iter().collect();
-    top_functions.sort_by_key(|e| std::cmp::Reverse(e.1));
-    top_functions.truncate(10);
+    // Top-of-stack functions. The VM reports each stack frame as an index into
+    // the response's `functions` table, so resolve names the same way the
+    // `devtools profiler` command does.
+    let top_functions: Vec<(String, u64)> = samples_data
+        .map(super::tools::hot_functions_from_cpu_samples)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|hot| (hot.name, hot.samples))
+        .collect();
 
     // Rough CPU estimate based on sample density.
     let estimated_pct = if total_samples > 0 {

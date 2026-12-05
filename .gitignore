@@ -34,3 +34,6 @@ Thumbs.db
 # Automatically generated project source graph
 **/.falcon-data/project-graph.json
 **/.falcon-data/.project-graph.json.*.tmp
+
+# Built Falcon DevTools extension (scripts/build_devtools_extension.sh)
+falcon-dart/extension/devtools/build/

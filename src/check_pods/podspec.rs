@@ -50,15 +50,26 @@ pub fn scan_plugin_podspecs(plugin_name: &str, plugin_root: &Path) -> Vec<Podspe
     out
 }
 
-/// Extract `s.<platform>.deployment_target = '<X.Y>'` from a podspec body.
+/// Extract the deployment target from a podspec body. Recognises both
+/// `s.<platform>.deployment_target = '<X.Y>'` and the single-platform form
+/// `s.platform = :<platform>, '<X.Y>'` that many Flutter plugins use.
 pub fn extract_deployment_target(podspec: &str, platform: &str) -> Option<String> {
     let needle = format!(".{platform}.deployment_target");
+    let platform_symbol = format!(":{platform}");
     for line in podspec.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('#') {
             continue;
         }
-        if !trimmed.contains(&needle) {
+        let single_platform = trimmed
+            .split_once('=')
+            .filter(|(lhs, _)| lhs.trim_end().ends_with(".platform"))
+            .is_some_and(|(_, rhs)| {
+                rhs.trim_start()
+                    .strip_prefix(&platform_symbol)
+                    .is_some_and(|rest| rest.trim_start().starts_with(','))
+            });
+        if !trimmed.contains(&needle) && !single_platform {
             continue;
         }
         if let Some(version) = extract_first_quoted(trimmed) {
@@ -110,6 +121,22 @@ mod tests {
             extract_deployment_target(s, "osx"),
             Some("10.15".to_string())
         );
+        assert_eq!(extract_deployment_target(s, "ios"), None);
+    }
+
+    #[test]
+    fn extract_deployment_target_single_platform_form() {
+        let s = "Pod::Spec.new do |s|\n  s.platform = :ios, '13.0'\nend\n";
+        assert_eq!(
+            extract_deployment_target(s, "ios"),
+            Some("13.0".to_string())
+        );
+        assert_eq!(extract_deployment_target(s, "osx"), None);
+    }
+
+    #[test]
+    fn extract_deployment_target_platform_without_version_is_none() {
+        let s = "s.platform = :ios\ns.name = 'x'\n";
         assert_eq!(extract_deployment_target(s, "ios"), None);
     }
 

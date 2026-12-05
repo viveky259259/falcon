@@ -120,6 +120,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         Commands::Manage { action } => handle_manage(action)?,
         Commands::Mcp => handle_mcp()?,
         Commands::Report { action } => handle_report(action)?,
+        Commands::Session { action } => handle_session(action)?,
         Commands::Api {
             host,
             port,
@@ -176,6 +177,83 @@ fn handle_report(action: ReportAction) -> Result<()> {
             summary["steps"],
             summary["failed"],
         );
+    }
+    Ok(())
+}
+
+fn handle_session(action: SessionAction) -> Result<()> {
+    use falcon::session_log::{self, report, Session};
+    match action {
+        SessionAction::List { path, json } => {
+            let sessions: Vec<Session> = session_log::list_sessions(&path)
+                .iter()
+                .filter_map(|dir| Session::load(dir).ok())
+                .collect();
+            if json {
+                let rows: Vec<_> = sessions
+                    .iter()
+                    .map(|s| serde_json::json!({"dir": s.dir, "meta": s.meta, "calls": s.events.len()}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else if sessions.is_empty() {
+                println!(
+                    "No sessions in {}",
+                    path.join(session_log::SESSIONS_DIR).display()
+                );
+            } else {
+                for s in &sessions {
+                    let tools: std::collections::BTreeSet<&str> =
+                        s.events.iter().map(|e| e.tool.as_str()).collect();
+                    println!(
+                        "{}  {} calls, {} tools  {}",
+                        s.meta.id.bold(),
+                        s.events.len(),
+                        tools.len(),
+                        s.dir.display().to_string().dimmed()
+                    );
+                }
+            }
+        }
+        SessionAction::Report {
+            target,
+            out,
+            embed,
+            json,
+        } => {
+            let session = Session::load(&session_log::resolve_session_dir(&target)?)?;
+            if json {
+                let options = report::ReportOptions {
+                    embed_images: embed,
+                    ..Default::default()
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report::report_data(&session, &options)?)?
+                );
+            } else {
+                let path = report::write_report(&session, out.as_deref(), embed)?;
+                println!(
+                    "{} {} ({} calls)",
+                    "Session report:".green().bold(),
+                    path.display(),
+                    session.events.len()
+                );
+            }
+        }
+        SessionAction::Serve { path, port } => {
+            let listener = session_log::server::bind(port)?;
+            let url = session_log::server::base_url(&listener)?;
+            let count = session_log::list_sessions(&path).len();
+            println!(
+                "{} {url}  ({count} sessions in {})",
+                "Falcon sessions:".green().bold(),
+                path.display()
+            );
+            println!(
+                "Open the Falcon tab in Flutter DevTools, or {url}/ in a browser. Ctrl-C to stop."
+            );
+            session_log::server::serve(listener, vec![path.join(session_log::SESSIONS_DIR)], None);
+        }
     }
     Ok(())
 }

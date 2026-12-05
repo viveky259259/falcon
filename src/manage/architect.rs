@@ -110,7 +110,7 @@ pub fn analyze_architecture(root: &Path) -> anyhow::Result<ArchReport> {
             "Consider adopting Clean Architecture or Feature-First structure for scalability"
                 .to_string(),
         );
-        suggestions.push("Run: falcon refactor-sim --scenario clean-architecture".to_string());
+        suggestions.push("Run: falcon x refactor-sim --scenario clean-architecture".to_string());
     }
     if complexity_hotspots.len() > 5 {
         suggestions.push(format!(

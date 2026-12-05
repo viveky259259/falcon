@@ -179,6 +179,23 @@ fn test_sdk_analyze_with_score() {
 }
 
 #[test]
+fn test_sdk_analyze_rejects_unknown_preset() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("main.dart"), "class Hello {}\n").unwrap();
+
+    let sdk = falcon::sdk::FalconSdk::new();
+    let opts = falcon::sdk::AnalysisOptions {
+        preset: Some("bogus".to_string()),
+        ..Default::default()
+    };
+    let err = sdk
+        .analyze_project(&tmp.path().to_string_lossy(), Some(opts))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unknown preset 'bogus'"), "{err}");
+}
+
+#[test]
 fn test_sdk_analyze_source() {
     let sdk = falcon::sdk::FalconSdk::new();
     let issues = sdk

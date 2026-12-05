@@ -292,9 +292,9 @@ fn execute_analyze(args: &Value) -> Result<Value, String> {
         .map_err(|e| format!("Failed to load config: {}", e))?;
 
     if let Some(preset_name) = args.preset.as_deref() {
-        if let Some(p) = crate::plugins::presets::get_preset(preset_name) {
-            config.rules = p.rules;
-        }
+        let p = crate::plugins::presets::get_preset(preset_name)
+            .ok_or_else(|| crate::plugins::presets::unknown_preset_message(preset_name))?;
+        config.rules = p.rules;
     }
 
     let falcon =
@@ -707,6 +707,19 @@ mod tests {
         let out = execute_ai_score(&json!({"path": dir.path().to_string_lossy()})).unwrap();
         assert!(out["hardcoded_credentials"].as_u64().unwrap() >= 1, "{out}");
         assert_eq!(out["production_ready"], false, "{out}");
+    }
+
+    #[test]
+    fn review_rejects_an_unknown_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.dart"), "void main() {}\n").unwrap();
+        let err = execute_analyze(&json!({
+            "path": dir.path().to_string_lossy(),
+            "preset": "bogus"
+        }))
+        .unwrap_err();
+        assert!(err.contains("Unknown preset 'bogus'"), "{err}");
+        assert!(err.contains("strict"), "{err}");
     }
 
     #[test]

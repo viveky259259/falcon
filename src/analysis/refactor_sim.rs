@@ -105,7 +105,7 @@ fn simulate_state_migration(root: &Path, from: &str, to: &str) -> anyhow::Result
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
-        .filter(|e| !crate::paths::slash(e.path()).contains("/test/"))
+        .filter(|e| !crate::paths::in_test_dir(root, e.path()))
     {
         let source = match std::fs::read_to_string(entry.path()) {
             Ok(s) => s,
@@ -228,7 +228,7 @@ fn simulate_architecture_migration(root: &Path, target: &str) -> anyhow::Result<
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
-        .filter(|e| !crate::paths::slash(e.path()).contains("/test/"))
+        .filter(|e| !crate::paths::in_test_dir(root, e.path()))
     {
         file_count += 1;
         let rel = entry
@@ -327,7 +327,10 @@ pub fn print_refactor_impact(impact: &RefactorImpact) {
     );
     println!("  Estimated changes:   {}", impact.estimated_changes);
     println!("  Complexity:          {}", complexity_color);
-    println!("  Estimated effort:    {:.0} hours", impact.estimated_hours);
+    println!(
+        "  Estimated effort:    {}",
+        format_effort(impact.estimated_hours)
+    );
 
     println!();
     println!("  {} Migration Steps", "▸".bright_cyan());
@@ -368,4 +371,37 @@ pub fn print_refactor_impact(impact: &RefactorImpact) {
     }
 
     println!();
+}
+
+/// Effort as shown on the console. One decimal place, so a half-hour
+/// estimate is not rounded down to "0 hours" while the JSON says 0.5.
+fn format_effort(hours: f64) -> String {
+    let rounded = format!("{:.1}", hours);
+    let unit = if rounded == "1.0" { "hour" } else { "hours" };
+    format!("{} {}", rounded, unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_keeps_fractional_hours() {
+        assert_eq!(format_effort(0.5), "0.5 hours");
+        assert_eq!(format_effort(1.0), "1.0 hour");
+        assert_eq!(format_effort(1.2), "1.2 hours");
+    }
+
+    #[test]
+    fn project_inside_a_test_folder_is_still_scanned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("test").join("app");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        std::fs::write(root.join("lib/a.dart"), "class A {}\n").unwrap();
+        std::fs::write(root.join("test/a_test.dart"), "void main() {}\n").unwrap();
+
+        let impact = simulate_refactor(&root, &RefactorScenario::FeatureFirst).unwrap();
+        assert_eq!(impact.files_affected, 1, "{:?}", impact.affected_files);
+    }
 }
