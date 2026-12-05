@@ -13,7 +13,7 @@
 
 use super::connection::VmServiceClient;
 use super::tools::{capture_screenshot_file, inspector_root};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colored::Colorize;
 use serde::Serialize;
@@ -140,7 +140,12 @@ pub async fn record_journey(
     vm_service_uri: &str,
     config: &JourneyConfig,
 ) -> Result<JourneyReport> {
-    std::fs::create_dir_all(&config.output_dir).ok();
+    std::fs::create_dir_all(&config.output_dir).with_context(|| {
+        format!(
+            "Failed to create journey output directory {}",
+            config.output_dir.display()
+        )
+    })?;
 
     let interval_secs = config.interval.as_secs().max(1);
     let total_ticks = (config.duration.as_secs() / interval_secs).max(1);
@@ -213,7 +218,9 @@ pub async fn record_journey(
         prev_bytes = current_bytes;
 
         if tick < total_ticks - 1 {
-            tokio::time::sleep(config.interval).await;
+            // The clamped interval, so `--interval 0` waits as long as the
+            // report says it did.
+            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
         }
     }
 

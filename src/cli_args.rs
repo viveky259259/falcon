@@ -282,7 +282,8 @@ pub enum Commands {
         #[arg(long, value_enum, default_value = "text")]
         format: falcon::preflight::OutputFormat,
 
-        /// Refresh cached plugin metadata
+        /// Accepted for symmetry with check-platform-deps; check-pods keeps no
+        /// cache and always reads podspecs from the pub cache
         #[arg(long)]
         refresh: bool,
     },
@@ -1846,8 +1847,8 @@ pub enum PluginAction {
         /// Plugin name
         name: String,
 
-        /// Plugin type (wasm or preset)
-        #[arg(long, default_value = "wasm")]
+        /// Plugin type (wasm, native or preset)
+        #[arg(long, default_value = "wasm", value_parser = ["wasm", "native", "preset"])]
         r#type: String,
 
         /// Directory to create plugin in
@@ -1935,7 +1936,7 @@ pub enum DashboardAction {
 
 #[derive(Subcommand)]
 pub enum AiAction {
-    /// Interactive AI configuration setup
+    /// Add a default AI configuration block to falcon.yaml
     Setup {
         /// Path containing falcon.yaml
         #[arg(default_value = ".")]
@@ -1956,7 +1957,7 @@ pub enum AiAction {
         path: PathBuf,
 
         /// Output format: text (default) or json
-        #[arg(long, default_value = "text")]
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
         format: String,
     },
 }

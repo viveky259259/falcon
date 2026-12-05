@@ -111,11 +111,11 @@ fn nearest_semantics_with_identifier(node: Node<'_>, source: &str, lookback: usi
         // Check each child of this ancestor: is it an identifier named
         // "Semantics" whose next sibling is a selector containing
         // `identifier:`?
-        if ancestor_node_is_semantics_with_identifier(n, source) {
+        if ancestor_node_is_semantics_with_identifier(n, node, source) {
             return true;
         }
         // Count widgets we've passed so we don't go too far up the tree.
-        if ancestor_node_contains_widget_call(n, source) {
+        if ancestor_node_contains_widget_call(n, node, source) {
             widgets_seen += 1;
             if widgets_seen >= lookback {
                 break;
@@ -126,23 +126,58 @@ fn nearest_semantics_with_identifier(node: Node<'_>, source: &str, lookback: usi
     false
 }
 
+/// True when `target` lies inside `outer`'s byte range. Sibling widgets in the
+/// same list share a parent node, so a call only encloses `target` when its
+/// argument `selector` contains it.
+fn encloses(outer: Node<'_>, target: Node<'_>) -> bool {
+    outer.start_byte() <= target.start_byte() && target.end_byte() <= outer.end_byte()
+}
+
+/// True when the call `selector` passes a named argument `name:` directly
+/// (not somewhere deeper in a nested widget).
+fn selector_has_named_argument(selector: Node<'_>, name: &str, source: &str) -> bool {
+    let mut stack = vec![selector];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "selector" | "argument_part" | "arguments" | "argument" => {
+                let mut cursor = node.walk();
+                stack.extend(node.children(&mut cursor));
+            }
+            "named_argument" => {
+                let label = node.child(0).filter(|c| c.kind() == "label");
+                let text = label
+                    .and_then(|l| l.utf8_text(source.as_bytes()).ok())
+                    .unwrap_or("");
+                if text.trim_end_matches(':').trim() == name {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Returns true if `ancestor` has a direct child `identifier` == "Semantics"
-/// whose immediately following sibling is a `selector` that contains the text
-/// `identifier:`.
-fn ancestor_node_is_semantics_with_identifier(ancestor: Node<'_>, source: &str) -> bool {
+/// whose immediately following `selector` encloses `target` and passes an
+/// `identifier:` argument.
+fn ancestor_node_is_semantics_with_identifier(
+    ancestor: Node<'_>,
+    target: Node<'_>,
+    source: &str,
+) -> bool {
     let mut cursor = ancestor.walk();
     let children: Vec<Node<'_>> = ancestor.children(&mut cursor).collect();
     for (i, child) in children.iter().enumerate() {
         if (child.kind() == "identifier" || child.kind() == "type_identifier")
             && child.utf8_text(source.as_bytes()).unwrap_or("") == "Semantics"
         {
-            // Check the next sibling for `selector` with `identifier:`
             if let Some(next) = children.get(i + 1) {
-                if next.kind() == "selector" {
-                    let selector_text = next.utf8_text(source.as_bytes()).unwrap_or("");
-                    if selector_text.contains("identifier:") {
-                        return true;
-                    }
+                if next.kind() == "selector"
+                    && encloses(*next, target)
+                    && selector_has_named_argument(*next, "identifier", source)
+                {
+                    return true;
                 }
             }
         }
@@ -150,10 +185,10 @@ fn ancestor_node_is_semantics_with_identifier(ancestor: Node<'_>, source: &str) 
     false
 }
 
-/// Returns true if `ancestor` has a direct child `identifier` that is a known
-/// widget kind (any widget, not just Semantics) followed by a `selector`.
+/// Returns true if `ancestor` has a direct child `identifier` that is a widget
+/// call (PascalCase name followed by a `selector`) enclosing `target`.
 /// Used only for the widget-count heuristic in `nearest_semantics_with_identifier`.
-fn ancestor_node_contains_widget_call(ancestor: Node<'_>, source: &str) -> bool {
+fn ancestor_node_contains_widget_call(ancestor: Node<'_>, target: Node<'_>, source: &str) -> bool {
     let mut cursor = ancestor.walk();
     let children: Vec<Node<'_>> = ancestor.children(&mut cursor).collect();
     for (i, child) in children.iter().enumerate() {
@@ -164,7 +199,7 @@ fn ancestor_node_contains_widget_call(ancestor: Node<'_>, source: &str) -> bool 
             }
             // Check if next sibling is a `selector` (argument invocation)
             if let Some(next) = children.get(i + 1) {
-                if next.kind() == "selector" {
+                if next.kind() == "selector" && encloses(*next, target) {
                     // Heuristic: PascalCase → likely a widget constructor
                     if name
                         .chars()
@@ -311,6 +346,41 @@ class Foo extends StatelessWidget {
         assert!(kinds.contains("InkWell"));
         assert!(kinds.contains("Checkbox"));
         assert!(kinds.contains("Switch"));
+    }
+
+    #[test]
+    fn scan_widgets_sibling_semantics_does_not_wrap() {
+        let src = r#"
+Widget build(BuildContext context) {
+  return Column(children: [
+    Semantics(identifier: 'ok', child: ElevatedButton(onPressed: f, child: t)),
+    TextButton(onPressed: g, child: t),
+  ]);
+}
+"#;
+        let result = scan_widgets(src);
+        let eb = result.iter().find(|o| o.kind == "ElevatedButton").unwrap();
+        let tb = result.iter().find(|o| o.kind == "TextButton").unwrap();
+        assert!(eb.wrapped, "ElevatedButton is inside Semantics: {eb:?}");
+        assert!(!tb.wrapped, "TextButton is only a sibling: {tb:?}");
+    }
+
+    #[test]
+    fn scan_widgets_nested_identifier_does_not_wrap_outer_child() {
+        let src = r#"
+Widget build(BuildContext context) {
+  return Semantics(
+    label: 'row',
+    child: Row(children: [
+      Semantics(identifier: 'inner', child: Text('x')),
+      TextField(controller: c),
+    ]),
+  );
+}
+"#;
+        let result = scan_widgets(src);
+        let tf = result.iter().find(|o| o.kind == "TextField").unwrap();
+        assert!(!tf.wrapped, "outer Semantics has no identifier: {tf:?}");
     }
 
     #[test]

@@ -188,7 +188,10 @@ impl ProjectResolver {
 
             for line in source.lines() {
                 let trimmed = line.trim();
-                if trimmed.starts_with("import") && trimmed.contains("package:") {
+                // Re-exporting a package (`export 'package:x/...'`) uses it too.
+                if (trimmed.starts_with("import") || trimmed.starts_with("export"))
+                    && trimmed.contains("package:")
+                {
                     if let Some(pkg) = extract_package_name(trimmed) {
                         used_packages.insert(pkg);
                     }
@@ -197,7 +200,7 @@ impl ProjectResolver {
         }
 
         for dep in &dependencies {
-            if !used_packages.contains(dep) {
+            if !used_packages.contains(dep) && !NEVER_IMPORTED_PACKAGES.contains(&dep.as_str()) {
                 issues.push(Issue {
                     rule: "unused-dependency".to_string(),
                     message: format!(
@@ -254,6 +257,10 @@ fn extract_package_name(import_line: &str) -> Option<String> {
     let end = rest.find('/')?;
     Some(rest[..end].to_string())
 }
+
+/// Packages that are used without ever being imported: `cupertino_icons` only
+/// ships the font behind `CupertinoIcons` (which lives in `flutter/cupertino`).
+const NEVER_IMPORTED_PACKAGES: &[&str] = &["cupertino_icons"];
 
 fn parse_pubspec_dependencies(content: &str) -> Result<Vec<String>> {
     let yaml: serde_yaml::Value = serde_yaml::from_str(content)?;
@@ -359,5 +366,30 @@ dev_dependencies:
         // find_unused_dependencies returns Ok([]) when there is no pubspec.
         let issues = r.find_unused_dependencies().expect("no pubspec is fine");
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn unused_dependencies_counts_exports_and_skips_font_only_packages() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("pubspec.yaml"),
+            "name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n  cupertino_icons: ^1.0.8\n  collection: ^1.18.0\n  http: ^1.0.0\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("lib")).unwrap();
+        std::fs::write(
+            tmp.path().join("lib/api.dart"),
+            "export 'package:collection/collection.dart';\n",
+        )
+        .unwrap();
+        let r = ProjectResolver::new(tmp.path(), &FalconConfig::default()).unwrap();
+        let messages: Vec<String> = r
+            .find_unused_dependencies()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.message)
+            .collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("'http'"), "{messages:?}");
     }
 }
