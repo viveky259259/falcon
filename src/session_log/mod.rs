@@ -163,7 +163,17 @@ pub fn project_root_for(path: &Path) -> Option<PathBuf> {
     // Absolute, so sessions match the app's project however the path was given.
     found
         .or_else(|| start.is_dir().then_some(start))
-        .map(|p| p.canonicalize().unwrap_or(p))
+        .map(|p| without_verbatim_prefix(p.canonicalize().unwrap_or(p)))
+}
+
+/// Windows `canonicalize` returns `\\?\C:\...`; keep the ordinary `C:\...` form
+/// so the project matches paths the app and DevTools report.
+pub(crate) fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 #[cfg(test)]
@@ -178,9 +188,23 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let file = lib.join("main.dart");
         std::fs::write(&file, "void main() {}\n").unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = without_verbatim_prefix(tmp.path().canonicalize().unwrap());
         assert_eq!(project_root_for(&file).unwrap(), root);
         assert_eq!(project_root_for(&lib).unwrap(), root);
+    }
+
+    #[test]
+    fn verbatim_windows_prefix_is_dropped() {
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\C:\work\app")),
+            PathBuf::from(r"C:\work\app")
+        );
+        let unc = PathBuf::from(r"\\?\UNC\server\share");
+        assert_eq!(without_verbatim_prefix(unc.clone()), unc);
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from("/work/app")),
+            PathBuf::from("/work/app")
+        );
     }
 
     #[test]

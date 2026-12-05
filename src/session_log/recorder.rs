@@ -355,6 +355,9 @@ mod tests {
         let file = tmp.path().join("lib/main.dart");
         std::fs::write(&file, "").unwrap();
         let (_, project) = sessions_parent(&json!({"file_path": file})).unwrap();
-        assert_eq!(project, tmp.path().canonicalize().unwrap());
+        assert_eq!(
+            project,
+            crate::session_log::without_verbatim_prefix(tmp.path().canonicalize().unwrap())
+        );
     }
 }

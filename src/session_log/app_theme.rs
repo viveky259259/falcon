@@ -50,7 +50,13 @@ pub fn detect(project: &Path) -> Option<AppTheme> {
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_FILE_BYTES))
         .filter_map(|p| {
             let text = std::fs::read_to_string(p).ok()?;
-            let rel = p.strip_prefix(project).unwrap_or(p).display().to_string();
+            // `lib/main.dart` on every platform.
+            let rel = p
+                .strip_prefix(project)
+                .unwrap_or(p)
+                .display()
+                .to_string()
+                .replace('\\', "/");
             Some((rel, text))
         })
         .collect();
