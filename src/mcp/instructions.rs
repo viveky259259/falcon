@@ -41,7 +41,12 @@ needless rebuilds and jank.
 then verify {path, target, device} to run it and keep pass/fail evidence.
 
 A finished task reports: lint and review results (fixed vs. knowingly left, with reasons), \
-the score, the flows checked and how (interact, verify), errors seen in logs, and metrics.";
+the score, the flows checked and how (interact, verify), errors seen in logs, and metrics.
+
+Every call is recorded under <project>/.falcon-data/sessions/ with its arguments, result, \
+timing and screenshots. Tell the user they can watch it live in the Falcon tab of Flutter \
+DevTools (with falcon_cli as a dev dependency) or review the whole run with \
+`falcon x session report <project>`.";
 
 #[cfg(test)]
 mod tests {

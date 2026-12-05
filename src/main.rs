@@ -240,6 +240,7 @@ fn x_help() -> String {
         "showcase",
         "community",
         "mcp",
+        "session",
         "api",
         "init",
         "agents",

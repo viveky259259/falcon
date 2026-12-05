@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Falcon session</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #111c33; --surface: #1e293b; --border: #2b3a52; --hover: #22314a;
+    --text: #e2e8f0; --muted: #94a3b8; --faint: #64748b; --accent: #38bdf8;
+    --ok: #22c55e; --warn: #eab308; --bad: #ef4444;
+    --s-setup: #a78bfa; --s-edit: #38bdf8; --s-gate: #f472b6; --s-app: #34d399; --s-measure: #fbbf24; --s-tests: #fb923c; --s-other: #94a3b8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  /* Light theme: from ?theme=light (DevTools) or the OS setting unless ?theme=dark. */
+  :root.light { --bg: #f8fafc; --panel: #ffffff; --surface: #f1f5f9; --border: #dbe3ec; --hover: #e8eef6;
+      --text: #0f172a; --muted: #475569; --faint: #94a3b8; --accent: #0284c7; }
+  @media (prefers-color-scheme: light) {
+    :root:not(.dark) { --bg: #f8fafc; --panel: #ffffff; --surface: #f1f5f9; --border: #dbe3ec; --hover: #e8eef6;
+      --text: #0f172a; --muted: #475569; --faint: #94a3b8; --accent: #0284c7; }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 15px; font-weight: 600; }
+  header h1 b { color: var(--accent); }
+  header .meta { color: var(--muted); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+  nav { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 8px 12px; font: inherit; cursor: pointer; }
+  nav button.on { color: var(--text); border-color: var(--accent); }
+  nav button:hover { color: var(--text); }
+  main { flex: 1; min-height: 0; overflow: hidden; }
+  .view { display: none; height: 100%; overflow: auto; }
+  .view.on { display: block; }
+  #steps.on { display: grid; grid-template-columns: minmax(300px, 30%) 1fr; overflow: hidden; }
+  .pad { padding: 16px; max-width: 1400px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 22px 0 10px; }
+  h2:first-child { margin-top: 0; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .card .v { font-size: 20px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .hl { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+  .hl .card .v { font-size: 16px; }
+  .spark { display: flex; align-items: flex-end; gap: 3px; height: 28px; margin-top: 6px; }
+  .spark i { flex: 1; max-width: 18px; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 2px; opacity: .85; }
+  .stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+  .stage { background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--c); border-radius: 8px; padding: 10px 12px; }
+  .stage .t { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 6px; }
+  .stage .t span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; font: 12px var(--mono); padding: 2px 7px; border-radius: 10px; margin: 2px 3px 2px 0; border: 1px solid var(--border); cursor: pointer; }
+  .chip.used { background: color-mix(in srgb, var(--c) 18%, transparent); border-color: color-mix(in srgb, var(--c) 45%, transparent); }
+  .chip.unused { color: var(--faint); border-style: dashed; cursor: default; }
+  .chip b { font-weight: 600; }
+  .wf { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px 6px; }
+  .wf .axis { position: relative; height: 16px; color: var(--faint); font: 11px var(--mono); border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  .wf .axis span { position: absolute; transform: translateX(-50%); }
+  .wf .lane { display: grid; grid-template-columns: 110px 1fr; align-items: center; height: 20px; }
+  .wf .lane .name { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wf .track { position: relative; height: 12px; }
+  .wf .bar { position: absolute; top: 0; height: 12px; min-width: 3px; border-radius: 2px; background: var(--c); cursor: pointer; opacity: .9; }
+  .wf .bar.fail { outline: 2px solid var(--bad); outline-offset: 0; }
+  .wf .bar:hover { opacity: 1; filter: brightness(1.2); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c); margin-right: 5px; vertical-align: -1px; }
+  /* Steps */
+  .list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .filters { padding: 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  .filters input[type=search] { width: 100%; background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 8px; font: inherit; }
+  .filters .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+  .filters .row label { color: var(--muted); font-size: 12px; margin-left: auto; display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .sf { font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--border); background: none; color: var(--muted); cursor: pointer; }
+  .sf.on { color: var(--text); border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); }
+  .rows { overflow: auto; flex: 1; }
+  .r { display: grid; grid-template-columns: 34px 10px 1fr auto; gap: 6px; align-items: center; padding: 4px 10px; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); cursor: pointer; font-variant-numeric: tabular-nums; }
+  .r:hover { background: var(--hover); }
+  .r.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .r .n { color: var(--faint); font: 11px var(--mono); text-align: right; }
+  .r .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  .r .dot.fail { background: var(--bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 35%, transparent); }
+  .r .tool { font: 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r .tool small { color: var(--muted); font-family: system-ui, sans-serif; margin-left: 6px; }
+  .r .ms { color: var(--muted); font: 11px var(--mono); }
+  .r .img { color: var(--accent); margin-left: 4px; }
+  .detail { overflow: auto; min-width: 0; }
+  .detail .head { position: sticky; top: 0; background: var(--panel); border-bottom: 1px solid var(--border); padding: 10px 16px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; z-index: 1; }
+  .detail .head h3 { font: 600 15px var(--mono); }
+  .detail .head .st { font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+  .st.ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+  .st.fail { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); }
+  .detail .head .m { color: var(--muted); font-size: 12px; }
+  .detail .body { padding: 4px 16px 24px; }
+  .detail .desc { color: var(--muted); margin-top: 10px; max-width: 900px; }
+  .detail .shots { display: flex; gap: 10px; flex-wrap: wrap; }
+  .detail .shots img { max-height: 520px; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: #000; }
+  .codebar { display: flex; justify-content: space-between; align-items: center; }
+  .codebar button { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 5px; font-size: 11px; padding: 1px 7px; cursor: pointer; }
+  .json { font: 12px/1.5 var(--mono); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  .json details { margin-left: 14px; }
+  .json details > summary { margin-left: -14px; cursor: pointer; list-style: none; }
+  .json details > summary::before { content: '▸ '; color: var(--faint); }
+  .json details[open] > summary::before { content: '▾ '; }
+  .json .kv { margin-left: 14px; }
+  .json .key { color: var(--accent); }
+  .json .s { color: #86efac; } .json .num { color: #fca5a5; } .json .b { color: #c4b5fd; } .json .nl { color: var(--faint); }
+  :root.light .json .s { color: #15803d; } :root.light .json .num { color: #b91c1c; } :root.light .json .b { color: #6d28d9; }
+  @media (prefers-color-scheme: light) { :root:not(.dark) .json .s { color: #15803d; } :root:not(.dark) .json .num { color: #b91c1c; } :root:not(.dark) .json .b { color: #6d28d9; } }
+  .livebadge { color: var(--ok); font-weight: 600; }
+  .apptheme { display: inline-flex; align-items: center; gap: 6px; }
+  .apptheme i { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--border); display: inline-block; }
+  .livebadge::before { content: '● '; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  :root.embed header { padding: 6px 12px; }
+  :root.embed header h1 { display: none; }
+  .json .cnt { color: var(--faint); }
+  .warnbox { border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); padding: 6px 10px; border-radius: 6px; margin-top: 10px; }
+  /* Gallery */
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .gallery figure { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .gallery img { width: 100%; height: 300px; object-fit: contain; background: #000; display: block; }
+  .gallery figcaption { padding: 6px 8px; font: 12px var(--mono); color: var(--muted); display: flex; justify-content: space-between; }
+  .empty { color: var(--muted); padding: 24px; }
+  kbd { font: 11px var(--mono); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>Falcon</b> session</h1>
+  <div class="meta" id="meta"></div>
+</header>
+<nav id="tabs">
+  <button data-v="overview" class="on">Overview</button>
+  <button data-v="steps">Steps</button>
+  <button data-v="gallery">Screenshots</button>
+</nav>
+<main>
+  <section class="view on" id="overview"><div class="pad" id="ov"></div></section>
+  <section class="view" id="steps">
+    <div class="list">
+      <div class="filters">
+        <input type="search" id="q" placeholder="Filter by tool, argument or result text">
+        <div class="row" id="sfs"></div>
+      </div>
+      <div class="rows" id="rows"></div>
+    </div>
+    <div class="detail" id="detail"></div>
+  </section>
+  <section class="view" id="gallery"><div class="pad" id="gal"></div></section>
+</main>
+<script id="data" type="application/json">__FALCON_SESSION_DATA__</script>
+<script>
+(() => {
+'use strict';
+const LIVE = __FALCON_LIVE__;
+const P = new URLSearchParams(location.search);
+if (P.get('theme')) document.documentElement.classList.add(P.get('theme') === 'light' ? 'light' : 'dark');
+if (P.has('embed')) document.documentElement.classList.add('embed');
+let D = JSON.parse(document.getElementById('data').textContent);
+let E = D.events || [];
+
+/* ---------- The app's colours: palette derived from its seed / primary colour ---------- */
+const darkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+const pageIsDark = () => {
+  const c = document.documentElement.classList;
+  return c.contains('dark') || (!c.contains('light') && darkMQ.matches);
+};
+function hsl(hex) {
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [(h * 60 + 360) % 360, s, l];
+}
+const VARS = ['--bg', '--panel', '--surface', '--border', '--hover', '--text', '--muted', '--faint', '--accent'];
+function applyAppTheme() {
+  const root = document.documentElement.style, t = D.app_theme;
+  VARS.forEach(v => root.removeProperty(v));
+  if (!t || !/^#[0-9a-f]{6}$/i.test(t.color)) return;
+  const [h, s0] = hsl(t.color);
+  const s = Math.min(s0, 0.9), tint = k => `${(s * k * 100).toFixed(1)}%`;
+  const set = (v, sat, l) => root.setProperty(v, `hsl(${h.toFixed(1)} ${sat} ${l}%)`);
+  if (pageIsDark()) {
+    set('--bg', tint(0.32), 8); set('--panel', tint(0.34), 10.5); set('--surface', tint(0.36), 14);
+    set('--border', tint(0.3), 24); set('--hover', tint(0.42), 19); set('--text', tint(0.15), 92);
+    set('--muted', tint(0.12), 70); set('--faint', tint(0.1), 50); set('--accent', `${(Math.max(s, 0.45) * 100).toFixed(1)}%`, 74);
+  } else {
+    set('--bg', tint(0.4), 98); set('--panel', tint(0.3), 99.5); set('--surface', tint(0.35), 95);
+    set('--border', tint(0.25), 86); set('--hover', tint(0.4), 92); set('--text', tint(0.3), 12);
+    set('--muted', tint(0.15), 38); set('--faint', tint(0.12), 60); set('--accent', `${(Math.max(s, 0.5) * 100).toFixed(1)}%`, 40);
+  }
+}
+applyAppTheme();
+darkMQ.addEventListener('change', applyAppTheme);
+const STAGES = [
+  ['setup', 'Setup', ['doctor', 'conventions']],
+  ['edit', 'After each edit', ['lint_file', 'lint_diff', 'explain', 'fix_safe']],
+  ['gate', 'Quality gate', ['review', 'score']],
+  ['app', 'Running app', ['run_app', 'reload', 'widget_tree', 'interact', 'tree_diff', 'logs', 'screenshot', 'stop_app']],
+  ['measure', 'Measure', ['app_metrics', 'journey']],
+  ['tests', 'Tests', ['generate_tests', 'verify']],
+];
+const stageOf = {};
+STAGES.forEach(([id, , tools]) => tools.forEach(t => stageOf[t] = id));
+const st = t => stageOf[t] || 'other';
+const color = t => `var(--s-${st(t)})`;
+const $ = (s, el = document) => el.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+  return el;
+};
+const t0 = D.meta.started_unix_ms;
+const isLive = () => LIVE && D.live === true;
+const endOf = () => Math.max(D.meta.ended_unix_ms || 0, isLive() ? Date.now() : 0, ...E.map(e => e.started_unix_ms + e.duration_ms), t0 + 1);
+let tEnd = endOf();
+const fmtDur = ms => ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s` : `${Math.floor(ms / 60000)}m ${Math.round(ms % 60000 / 1000)}s`;
+const fmtOff = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `+${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const base = p => typeof p === 'string' ? p.split('/').filter(Boolean).pop() : '';
+const R = e => (e.result && typeof e.result === 'object') ? e.result : null;
+/* Only the recorder's own image paths, or embedded PNGs, are used as src/href. */
+const safeImage = src => typeof src === 'string' && (/^images\/\d{4}-\d+\.png$/.test(src) || /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(src));
+const imagesOf = e => (e.images || []).filter(safeImage);
+
+function summary(e) {
+  const a = e.args || {};
+  if (e.tool === 'interact') {
+    const f = a.find || a.target || {};
+    const what = f.key || f.text || f.label || f.type || '';
+    return [a.action, what && `“${what}”`, a.text && `“${a.text}”`].filter(Boolean).join(' ');
+  }
+  return [a.kind, a.mode, a.rule, a.action, a.preset, a.target && base(a.target), (a.file_path || a.path) && base(a.file_path || a.path), a.full_restart && 'full restart', a.errors_only && 'errors only']
+    .filter(Boolean).slice(0, 3).join(' · ');
+}
+
+/* ---------- Header ---------- */
+const client = D.meta.client ? `${D.meta.client.name || ''} ${D.meta.client.version || ''}`.trim() : 'unknown client';
+document.title = `Falcon session · ${base(D.meta.project) || D.meta.id}`;
+function header() {
+$('#meta').replaceChildren(...[
+  isLive() ? h('span', { class: 'livebadge', title: 'Updating as the agent calls Falcon' }, 'live') : null,
+  D.app_theme ? h('span', { class: 'apptheme', title: `Colours from the app's theme: ${D.app_theme.kind} at ${D.app_theme.source}` },
+    h('i', { style: `background:${D.app_theme.color}` }), D.app_theme.expression) : null,
+  h('span', {}, '📁 ', h('b', {}, base(D.meta.project) || '—')),
+  h('span', {}, new Date(t0).toLocaleString()),
+  h('span', {}, `⏱ ${fmtDur(tEnd - t0)}`),
+  h('span', {}, `🤖 ${client}`),
+  h('span', {}, `falcon ${D.meta.falcon_version}`),
+  h('span', { style: 'font-family:var(--mono)' }, D.meta.id),
+].filter(Boolean));
+}
+
+/* ---------- Overview ---------- */
+function overview() {
+  const ov = $('#ov');
+  ov.replaceChildren();
+  const counts = {};
+  E.forEach(e => counts[e.tool] = (counts[e.tool] || 0) + 1);
+  const known = (D.tools || []).map(t => t.name);
+  const used = known.filter(t => counts[t]);
+  const failed = E.filter(e => !e.ok);
+  const busy = E.reduce((s, e) => s + e.duration_ms, 0);
+  const images = E.reduce((s, e) => s + imagesOf(e).length, 0);
+  const logErrors = E.filter(e => e.tool === 'logs').reduce((s, e) => s + ((R(e) || {}).lines || []).length, 0);
+
+  ov.append(h('h2', {}, 'Summary'), h('div', { class: 'cards' },
+    card('Tool calls', E.length, failed.length ? `${failed.length} failed` : 'none failed', null, failed.length ? 'var(--bad)' : null),
+    card('Tools used', `${used.length}/${known.length}`, known.length - used.length ? `${known.length - used.length} never called` : 'every tool', used.length === known.length ? 'var(--ok)' : 'var(--warn)'),
+    card('Session length', fmtDur(tEnd - t0), `${fmtDur(busy)} inside Falcon`),
+    card('Screenshots', images, 'from tool results'),
+    card('Log errors seen', logErrors, `${counts.logs || 0} log reads`, logErrors ? 'var(--bad)' : null),
+  ));
+
+  const hl = highlights();
+  if (hl.length) ov.append(h('h2', {}, 'What Falcon found'), h('div', { class: 'hl' }, hl));
+
+  ov.append(h('h2', {}, 'Workflow coverage'), h('div', { class: 'stages' }, STAGES.map(([id, name, tools]) => {
+    const n = tools.filter(t => counts[t]).length;
+    return h('div', { class: 'stage', style: `--c:var(--s-${id})` },
+      h('div', { class: 't' }, name, h('span', {}, `${n}/${tools.length}`)),
+      tools.map(t => toolChip(t, counts[t], id)));
+  })));
+  const extra = Object.keys(counts).filter(t => !stageOf[t]);
+  if (extra.length) ov.append(h('div', { class: 'stage', style: '--c:var(--s-other);margin-top:10px' },
+    h('div', { class: 't' }, 'Other tools'), extra.map(t => toolChip(t, counts[t], 'other'))));
+
+  ov.append(h('h2', {}, 'Timeline'), waterfall());
+}
+function card(k, v, sub, c, subC) {
+  return h('div', { class: 'card' }, h('div', { class: 'k' }, k), h('div', { class: 'v', style: c ? `color:${c}` : '' }, v), sub && h('div', { class: 'sub', style: subC ? `color:${subC}` : '' }, sub));
+}
+function toolChip(t, n, stage) {
+  return n
+    ? h('span', { class: 'chip used', style: `--c:var(--s-${stage})`, title: 'Show these calls', onclick: () => openSteps({ q: t }) }, t, h('b', {}, `×${n}`))
+    : h('span', { class: 'chip unused', title: 'Never called' }, t);
+}
+function spark(vals) {
+  const max = Math.max(...vals, 1);
+  return h('div', { class: 'spark' }, vals.map(v => h('i', { style: `height:${Math.max(6, v / max * 100)}%`, title: v })));
+}
+function hlCard(title, value, sub, seqs, vals) {
+  return h('div', { class: 'card', style: seqs ? 'cursor:pointer' : '', onclick: seqs ? () => openSteps({ seq: seqs[seqs.length - 1] }) : null },
+    h('div', { class: 'k' }, title), h('div', { class: 'v' }, value), sub && h('div', { class: 'sub' }, sub), vals && vals.length > 1 && spark(vals));
+}
+function highlights() {
+  const out = [];
+  const by = t => E.filter(e => e.tool === t && e.ok && R(e));
+  const scores = by('score').filter(e => typeof R(e).overall === 'number');
+  if (scores.length) {
+    const first = R(scores[0]), last = R(scores[scores.length - 1]);
+    const dims = Object.entries(last).filter(([, v]) => v && typeof v === 'object' && typeof v.score === 'number').sort((a, b) => a[1].score - b[1].score);
+    const weak = dims[0];
+    out.push(hlCard('Quality score', scores.length > 1 ? `${first.overall} → ${last.overall}` : `${last.overall}`,
+      `grade ${last.grade || '—'}${!weak ? '' : weak[1].score >= 100 ? ' · every dimension 100' : ` · weakest: ${weak[0].replace(/_/g, ' ')} ${weak[1].score}`}`, scores.map(e => e.seq), scores.map(e => R(e).overall)));
+  }
+  for (const tool of ['lint_file', 'review']) {
+    const runs = by(tool).filter(e => typeof R(e).issue_count === 'number');
+    if (!runs.length) continue;
+    const groups = {};
+    runs.forEach(e => { const k = tool === 'review' ? (e.args.preset || 'default') : (base(e.args.file_path || e.args.path) || 'file'); (groups[k] = groups[k] || []).push(e); });
+    for (const [k, list] of Object.entries(groups)) {
+      const vals = list.map(e => R(e).issue_count);
+      out.push(hlCard(`${tool === 'review' ? 'Review issues' : 'Lint issues'} · ${k}`, vals.length > 1 ? `${vals[0]} → ${vals[vals.length - 1]}` : `${vals[0]}`,
+        `${list.length} run${list.length > 1 ? 's' : ''}`, list.map(e => e.seq), vals));
+    }
+  }
+  by('verify').forEach(e => {
+    const r = R(e), t = r.tests && typeof r.tests === 'object' ? r.tests : {};
+    const total = (t.passed || 0) + (t.failed || 0) + (t.skipped || 0);
+    const counts = total ? `${t.passed || 0}/${total} passed${t.failed ? `, ${t.failed} failed` : ''} · ` : '';
+    out.push(hlCard('Integration test (verify)', `${r.status || '—'}`, `${counts}${base(r.target || e.args.target)} · ${fmtDur(r.elapsed_ms || e.duration_ms)}`, [e.seq]));
+  });
+  const rebuilds = by('app_metrics').filter(e => typeof R(e).total_rebuilds === 'number' && R(e).total_rebuilds > 0);
+  if (rebuilds.length) {
+    const vals = rebuilds.map(e => R(e).total_rebuilds), top = (R(rebuilds[0]).top_widgets || [])[0];
+    out.push(hlCard('Widget rebuilds', vals.length > 1 ? `${vals[0]} → ${vals[vals.length - 1]}` : `${vals[0]}`,
+      top ? `${vals.length > 1 ? 'top in first run' : 'top'}: ${top.widget || top.name || top.type || ''} ×${top.count || top.rebuilds || ''}` : '', rebuilds.map(e => e.seq), vals));
+  }
+  by('journey').forEach(e => {
+    const r = R(e), steps = r.steps || [];
+    const drop = steps.map(s => s.dropped_frame_pct).filter(v => typeof v === 'number');
+    out.push(hlCard('Journey', `${(r.distinct_screens || []).length} screen${(r.distinct_screens || []).length === 1 ? '' : 's'}`,
+      `${steps.length} steps${drop.length ? ` · max dropped frames ${+Math.max(...drop).toFixed(1)}%` : ''}`, [e.seq]));
+  });
+  const reloads = by('reload');
+  if (reloads.length) out.push(hlCard('Reloads', reloads.length, reloads.map(e => R(e).message || R(e).mode).filter(Boolean).slice(-2).join(' · '), reloads.map(e => e.seq)));
+  const gen = by('generate_tests');
+  if (gen.length) out.push(hlCard('Generated tests', gen.reduce((s, e) => s + (R(e).written || 0), 0) + ' written', gen.map(e => `${e.args.kind}: ${(R(e).files || []).length} files`).join(' · '), gen.map(e => e.seq)));
+  const taps = E.filter(e => e.tool === 'interact');
+  if (taps.length) out.push(hlCard('App interactions', taps.length, `${taps.filter(e => !e.ok).length} failed · avg ${fmtDur(taps.reduce((s, e) => s + e.duration_ms, 0) / taps.length)}`, taps.map(e => e.seq)));
+  return out;
+}
+function waterfall() {
+  const span = tEnd - t0;
+  const tools = [...new Set(E.map(e => e.tool))];
+  const pct = ms => `${(ms / span * 100).toFixed(3)}%`;
+  const ticks = 6;
+  return h('div', { class: 'wf' },
+    h('div', { class: 'lane' }, h('div'), h('div', { class: 'axis' }, Array.from({ length: ticks + 1 }, (_, i) => h('span', { style: `left:${i / ticks * 100}%` }, fmtOff(span * i / ticks))))),
+    tools.map(t => h('div', { class: 'lane' }, h('div', { class: 'name', title: t }, t), h('div', { class: 'track' },
+      E.filter(e => e.tool === t).map(e => h('div', {
+        class: `bar${e.ok ? '' : ' fail'}`, style: `--c:${color(t)};left:${pct(e.started_unix_ms - t0)};width:${pct(e.duration_ms)}`,
+        title: `#${e.seq} ${t} ${summary(e)}\n${fmtOff(e.started_unix_ms - t0)} · ${fmtDur(e.duration_ms)}${e.ok ? '' : ' · FAILED'}`,
+        onclick: () => openSteps({ seq: e.seq }),
+      }))))),
+    h('div', { class: 'legend' }, [...STAGES.map(([id, name]) => [id, name]), ['other', 'Other']].map(([id, name]) => h('span', { style: `--c:var(--s-${id})` }, h('i'), name)),
+      h('span', {}, 'Click a bar to open the call.')));
+}
+
+/* ---------- Steps ---------- */
+let filter = { q: '', stage: null, failed: false };
+let sel = E.length ? E[0].seq : null;
+let visible = [];
+function buildFilters() {
+  const row = $('#sfs');
+  row.append(...[['all', 'All'], ...STAGES.map(([id, name]) => [id, name])].map(([id, name]) =>
+    h('button', { class: `sf${id === 'all' ? ' on' : ''}`, 'data-s': id, style: `--c:var(--s-${id === 'all' ? 'other' : id})`, onclick: ev => {
+      filter.stage = id === 'all' ? null : id;
+      row.querySelectorAll('.sf').forEach(b => b.classList.toggle('on', b === ev.currentTarget));
+      renderRows();
+    } }, name)),
+    h('label', {}, h('input', { type: 'checkbox', onchange: ev => { filter.failed = ev.target.checked; renderRows(); } }), 'Failed only'));
+  $('#q').addEventListener('input', ev => { filter.q = ev.target.value.toLowerCase(); renderRows(); });
+}
+const searchText = () => new Map(E.map(e => [e.seq, `${e.tool} ${JSON.stringify(e.args)} ${typeof e.result === 'string' ? e.result : JSON.stringify(e.result)}`.toLowerCase()]));
+let haystack = searchText();
+function renderRows() {
+  visible = E.filter(e => (!filter.stage || st(e.tool) === filter.stage) && (!filter.failed || !e.ok) && (!filter.q || haystack.get(e.seq).includes(filter.q)));
+  const rows = $('#rows');
+  rows.replaceChildren(...visible.map(e => h('div', { class: `r${e.seq === sel ? ' sel' : ''}`, 'data-seq': e.seq, onclick: () => select(e.seq) },
+    h('span', { class: 'n' }, e.seq), h('span', { class: `dot${e.ok ? '' : ' fail'}`, style: `--c:${color(e.tool)}` }),
+    h('span', { class: 'tool', title: summary(e) }, e.tool, h('small', {}, summary(e))),
+    h('span', { class: 'ms' }, fmtDur(e.duration_ms), imagesOf(e).length ? h('span', { class: 'img', title: 'has screenshots' }, '◧') : null))));
+  if (!visible.length) rows.append(h('div', { class: 'empty' }, 'No calls match.'));
+  if (!visible.some(e => e.seq === sel) && visible.length) select(visible[0].seq);
+}
+function select(seq) {
+  sel = seq;
+  document.querySelectorAll('.r').forEach(r => r.classList.toggle('sel', +r.dataset.seq === seq));
+  const row = $(`.r[data-seq="${seq}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+  renderDetail(E.find(e => e.seq === seq));
+}
+function renderDetail(e) {
+  const d = $('#detail');
+  if (!e) { d.replaceChildren(h('div', { class: 'empty' }, 'No calls recorded in this session.')); return; }
+  const desc = ((D.tools || []).find(t => t.name === e.tool) || {}).description;
+  const prev = E.filter(x => x.seq < e.seq && x.tool === e.tool).length;
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('h3', { style: `color:${color(e.tool)}` }, e.tool), h('span', { class: `st ${e.ok ? 'ok' : 'fail'}` }, e.ok ? 'ok' : 'failed'),
+      h('span', { class: 'm' }, `#${e.seq} of ${E.length}`), h('span', { class: 'm' }, `at ${fmtOff(e.started_unix_ms - t0)}`), h('span', { class: 'm' }, `took ${fmtDur(e.duration_ms)}`),
+      h('span', { class: 'm' }, `call ${prev + 1} of ${E.filter(x => x.tool === e.tool).length} to ${e.tool}`)),
+    h('div', { class: 'body' },
+      desc && h('p', { class: 'desc' }, desc),
+      imagesOf(e).length ? [h('h2', {}, 'Screenshots'), h('div', { class: 'shots' }, imagesOf(e).map(src => h('a', { href: src, target: '_blank' }, h('img', { src, alt: `${e.tool} #${e.seq}`, loading: 'lazy' }))))] : null,
+      jsonBlock('Arguments', e.args, 3),
+      e.result_truncated ? h('div', { class: 'warnbox' }, 'Result was larger than the recording limit and is stored as truncated text.') : null,
+      jsonBlock(e.ok ? 'Result' : 'Error', e.result, 2)));
+  d.scrollTop = 0;
+}
+function jsonBlock(title, value, openDepth) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  return [h('h2', { class: 'codebar' }, title, h('button', { onclick: ev => { navigator.clipboard && navigator.clipboard.writeText(text); ev.target.textContent = 'copied'; } }, 'copy')),
+    h('div', { class: 'json' }, typeof value === 'string' ? h('span', { class: 's' }, value) : tree(value, openDepth, 0))];
+}
+function tree(v, openDepth, depth) {
+  if (v === null) return h('span', { class: 'nl' }, 'null');
+  if (typeof v === 'string') return h('span', { class: 's' }, JSON.stringify(v));
+  if (typeof v === 'number') return h('span', { class: 'num' }, String(v));
+  if (typeof v === 'boolean') return h('span', { class: 'b' }, String(v));
+  const arr = Array.isArray(v), entries = arr ? v.map((x, i) => [i, x]) : Object.entries(v);
+  const [o, c] = arr ? ['[', ']'] : ['{', '}'];
+  if (!entries.length) return h('span', {}, o + c);
+  const big = arr && entries.length > 8;
+  const det = h('details', { open: depth < openDepth && !big },
+    h('summary', {}, o, h('span', { class: 'cnt' }, ` ${entries.length} ${arr ? 'items' : 'keys'} `), c));
+  entries.forEach(([k, x]) => det.append(h('div', { class: 'kv' }, arr ? null : [h('span', { class: 'key' }, JSON.stringify(k)), ': '], tree(x, openDepth, depth + 1))));
+  return det;
+}
+
+/* ---------- Gallery ---------- */
+function gallery() {
+  const shots = E.flatMap(e => imagesOf(e).map(src => ({ e, src })));
+  const g = $('#gal');
+  g.replaceChildren();
+  if (!shots.length) { g.append(h('div', { class: 'empty' }, 'No screenshots in this session.')); return; }
+  g.append(h('h2', {}, `${shots.length} screenshots`), h('div', { class: 'gallery' }, shots.map(({ e, src }) =>
+    h('figure', { onclick: () => openSteps({ seq: e.seq }) }, h('img', { src, alt: `${e.tool} #${e.seq}`, loading: 'lazy' }),
+      h('figcaption', {}, h('span', {}, `#${e.seq} ${e.tool}`), h('span', {}, fmtOff(e.started_unix_ms - t0)))))));
+}
+
+/* ---------- Tabs & keys ---------- */
+function show(v) {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === v));
+  history.replaceState(null, '', `#${v}${v === 'steps' && sel ? `/${sel}` : ''}`);
+}
+function openSteps({ seq, q }) {
+  if (q != null) { filter.q = q.toLowerCase(); $('#q').value = q; renderRows(); }
+  show('steps');
+  if (seq != null) select(seq); else if (visible.length) select(visible[0].seq);
+  history.replaceState(null, '', `#steps/${sel}`);
+}
+$('#tabs').addEventListener('click', ev => { if (ev.target.dataset.v) show(ev.target.dataset.v); });
+document.addEventListener('keydown', ev => {
+  if (!$('#steps').classList.contains('on') || ev.target.tagName === 'INPUT') return;
+  const i = visible.findIndex(e => e.seq === sel);
+  if (ev.key === 'ArrowDown' || ev.key === 'j') { ev.preventDefault(); if (i < visible.length - 1) select(visible[i + 1].seq); }
+  if (ev.key === 'ArrowUp' || ev.key === 'k') { ev.preventDefault(); if (i > 0) select(visible[i - 1].seq); }
+  if (ev.key === '/') { ev.preventDefault(); $('#q').focus(); }
+});
+
+header();
+overview();
+buildFilters();
+renderRows();
+gallery();
+
+/* ---------- Live updates (page served by `falcon x session serve` / falcon-mcp) ---------- */
+function refresh(next) {
+  const following = !E.length || sel === E[E.length - 1].seq;
+  D = next;
+  E = D.events || [];
+  applyAppTheme();
+  tEnd = endOf();
+  haystack = searchText();
+  header();
+  overview();
+  gallery();
+  renderRows();
+  if (following && E.length) select(E[E.length - 1].seq);
+}
+if (LIVE) {
+  setInterval(async () => {
+    try {
+      const r = await fetch(`/api/sessions/${encodeURIComponent(D.meta.id)}`, { cache: 'no-store' });
+      if (!r.ok) return;
+      const next = await r.json();
+      if ((next.events || []).length !== E.length || next.live !== D.live || next.meta.ended_unix_ms !== D.meta.ended_unix_ms) refresh(next);
+      else if (isLive()) { tEnd = endOf(); header(); }
+    } catch (_) {
+      // Server gone (falcon-mcp exited): keep what we have, but stop calling it live.
+      if (D.live) { D.live = false; tEnd = endOf(); header(); overview(); }
+    }
+  }, 2000);
+}
+function route() {
+  const m = location.hash.match(/^#(overview|steps|gallery)(?:\/(\d+))?/);
+  if (!m) return;
+  if (m[1] === 'steps' && m[2]) openSteps({ seq: +m[2] }); else show(m[1]);
+}
+window.addEventListener('hashchange', route);
+route();
+})();
+</script>
+</body>
+</html>
