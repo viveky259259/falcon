@@ -83,6 +83,21 @@ impl Session {
             }
         }
     }
+    /// Collect every message that arrives within `window`.
+    fn collect_for(&self, window: Duration) -> Vec<Value> {
+        let deadline = std::time::Instant::now() + window;
+        let mut out = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match self.messages.recv_timeout(left) {
+                Ok(message) => out.push(message),
+                Err(_) => break,
+            }
+        }
+        out
+    }
+    fn change(&mut self, version: i32, text: &str) {
+        self.send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///review.dart","version":version},"contentChanges":[{"text":text}]}}));
+    }
     fn open(&mut self, source: &str) -> Value {
         self.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///review.dart","languageId":"dart","version":1,"text":source}}}));
         self.until(|message| message["method"] == "textDocument/publishDiagnostics")
@@ -193,4 +208,80 @@ fn advertised_commands_do_not_clash_with_vscode_extension_commands() {
             "server advertises `{command}`, which the VS Code extension also registers"
         );
     }
+}
+
+const PRINT_RULE: &str = "avoid-print-in-production";
+const WITH_PRINT: &str = "void main() {\n  print('debug');\n}\n";
+
+fn publishes(messages: &[Value]) -> Vec<&Value> {
+    messages
+        .iter()
+        .filter(|m| m["method"] == "textDocument/publishDiagnostics")
+        .collect()
+}
+fn has_rule(publish: &Value, rule: &str) -> bool {
+    publish["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == rule)
+}
+
+#[test]
+fn typing_burst_is_analyzed_once_with_the_latest_text() {
+    let mut session = Session::new();
+    let opened = session.open("void main() {}\n");
+    assert!(!has_rule(&opened, PRINT_RULE));
+    for version in 2..22 {
+        session.change(
+            version,
+            &format!("void main() {{\n  // typing {version}\n}}\n"),
+        );
+    }
+    session.change(22, WITH_PRINT);
+
+    let published = session.collect_for(Duration::from_millis(1500));
+    let published = publishes(&published);
+    assert_eq!(
+        published.len(),
+        1,
+        "21 rapid changes should collapse into one publish, got {}",
+        published.len()
+    );
+    assert!(
+        has_rule(published[0], PRINT_RULE),
+        "publish must reflect the latest text"
+    );
+}
+
+#[test]
+fn close_during_debounce_does_not_resurrect_diagnostics() {
+    let mut session = Session::new();
+    session.open(WITH_PRINT);
+    session.change(2, WITH_PRINT);
+    session.send(json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///review.dart"}}}));
+
+    let published = session.collect_for(Duration::from_millis(1000));
+    let last = publishes(&published)
+        .pop()
+        .expect("close publishes an empty set");
+    assert!(
+        last["params"]["diagnostics"].as_array().unwrap().is_empty(),
+        "a pending analysis re-published diagnostics after close: {last}"
+    );
+}
+
+#[test]
+fn late_older_change_is_ignored() {
+    let mut session = Session::new();
+    session.open("void main() {}\n");
+    session.change(3, WITH_PRINT);
+    session.change(2, "void main() {}\n");
+
+    let published = session.collect_for(Duration::from_millis(1000));
+    let last = publishes(&published).pop().expect("version 3 is published");
+    assert!(
+        has_rule(last, PRINT_RULE),
+        "older version 2 overwrote version 3"
+    );
 }

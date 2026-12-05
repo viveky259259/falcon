@@ -22,11 +22,22 @@ pub const CMD_ANALYZE: &str = "falcon.server.analyze";
 const LEGACY_CMD_FIX_ALL: &str = "falcon.fixAll";
 const LEGACY_CMD_ANALYZE: &str = "falcon.analyze";
 
+/// Quiet period after a `didChange` before analysis starts. A burst of
+/// keystrokes collapses into one analysis of the final text.
+pub const CHANGE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+
 pub struct FalconLspServer {
     pub client: Client,
     pub config: tokio::sync::RwLock<FalconConfig>,
     pub documents: DashMap<Url, String>,
     pub diagnostics_cache: DashMap<Url, Vec<Diagnostic>>,
+    /// Latest LSP document version seen per open document; older
+    /// `didChange` notifications that arrive late are ignored.
+    versions: DashMap<Url, i32>,
+    /// Bumped on every event that makes earlier analysis results outdated
+    /// (open, change, save, close, re-analyze). A result is published only
+    /// if its generation is still current when analysis finishes.
+    generations: DashMap<Url, u64>,
 }
 
 impl FalconLspServer {
@@ -36,22 +47,51 @@ impl FalconLspServer {
             config: tokio::sync::RwLock::new(FalconConfig::default()),
             documents: DashMap::new(),
             diagnostics_cache: DashMap::new(),
+            versions: DashMap::new(),
+            generations: DashMap::new(),
         }
     }
 
-    async fn analyze_and_publish(&self, uri: &Url, source: &str) {
+    fn bump_generation(&self, uri: &Url) -> u64 {
+        let mut entry = self.generations.entry(uri.clone()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    fn is_current(&self, uri: &Url, generation: u64) -> bool {
+        self.generations.get(uri).map(|g| *g) == Some(generation)
+    }
+
+    /// Analyze `source` off the async runtime so other requests (code
+    /// actions, new changes) are served while a large file is analyzed.
+    async fn compute_diagnostics(&self, uri: &Url, source: &str) -> Vec<Diagnostic> {
         let file_path = uri_to_path(uri);
         let config = self.config.read().await.clone();
+        let source = source.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut registry = RuleRegistry::new();
+            registry.register_defaults(&config);
+            let issues = analyze_source(&source, &file_path, &config, &registry);
+            issues_to_diagnostics_with_source(&issues, &source)
+        })
+        .await
+        .unwrap_or_default()
+    }
 
-        let mut registry = RuleRegistry::new();
-        registry.register_defaults(&config);
+    /// Analyze now and publish, superseding any pending analysis.
+    async fn analyze_and_publish(&self, uri: &Url, source: &str) {
+        let generation = self.bump_generation(uri);
+        self.publish_if_current(uri, source, generation).await;
+    }
 
-        let issues = analyze_source(source, &file_path, &config, &registry);
-        let diagnostics = issues_to_diagnostics_with_source(&issues, source);
-
+    async fn publish_if_current(&self, uri: &Url, source: &str, generation: u64) {
+        let diagnostics = self.compute_diagnostics(uri, source).await;
+        // A newer edit (or a close) arrived while analyzing: drop this result.
+        if !self.is_current(uri, generation) {
+            return;
+        }
         self.diagnostics_cache
             .insert(uri.clone(), diagnostics.clone());
-
         self.client
             .publish_diagnostics(uri.clone(), diagnostics, None)
             .await;
@@ -131,20 +171,36 @@ impl LanguageServer for FalconLspServer {
         }
 
         self.documents.insert(uri.clone(), source.clone());
+        self.versions
+            .insert(uri.clone(), params.text_document.version);
         self.analyze_and_publish(&uri, &source).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
+        let version = params.text_document.version;
 
         if !uri.as_str().ends_with(".dart") {
             return;
         }
 
-        if let Some(change) = params.content_changes.into_iter().last() {
-            self.documents.insert(uri.clone(), change.text.clone());
-            self.analyze_and_publish(&uri, &change.text).await;
+        let Some(change) = params.content_changes.into_iter().last() else {
+            return;
+        };
+        // Ignore a change that arrives after a newer one.
+        if self.versions.get(&uri).is_some_and(|v| *v > version) {
+            return;
         }
+        self.versions.insert(uri.clone(), version);
+        self.documents.insert(uri.clone(), change.text.clone());
+
+        let generation = self.bump_generation(&uri);
+        tokio::time::sleep(CHANGE_DEBOUNCE).await;
+        if !self.is_current(&uri, generation) {
+            return; // superseded by a later keystroke during the quiet period
+        }
+        self.publish_if_current(&uri, &change.text, generation)
+            .await;
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
@@ -165,6 +221,10 @@ impl LanguageServer for FalconLspServer {
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let uri = params.text_document.uri;
+        // Removing the generation makes any in-flight analysis stale, so it
+        // cannot re-publish diagnostics for a closed file.
+        self.generations.remove(&uri);
+        self.versions.remove(&uri);
         self.documents.remove(&uri);
         self.diagnostics_cache.remove(&uri);
         self.client.publish_diagnostics(uri, Vec::new(), None).await;
@@ -215,11 +275,10 @@ impl LanguageServer for FalconLspServer {
                     .collect();
                 let mut changes = std::collections::HashMap::new();
                 for (uri, source) in documents {
-                    let diagnostics = self
-                        .diagnostics_cache
-                        .get(&uri)
-                        .map(|entry| entry.clone())
-                        .unwrap_or_default();
+                    // Analyze the current text rather than reading the cache:
+                    // during the debounce window cached ranges may describe
+                    // an older version, and edits must match this text.
+                    let diagnostics = self.compute_diagnostics(&uri, &source).await;
                     let edits = crate::lsp::actions::fix_all_edits(&source, &diagnostics);
                     if !edits.is_empty() {
                         changes.insert(uri, edits);
