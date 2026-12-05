@@ -229,7 +229,9 @@ fn parse_http_request(raw: &str) -> (String, String, String) {
     let parts: Vec<&str> = first_line.split_whitespace().collect();
 
     let method = parts.first().unwrap_or(&"GET").to_string();
-    let path = parts.get(1).unwrap_or(&"/").to_string();
+    // Route on the path alone: `/health?probe=1` is still `/health`.
+    let target = parts.get(1).unwrap_or(&"/");
+    let path = target.split(['?', '#']).next().unwrap_or("/").to_string();
 
     let body = if let Some(pos) = raw.find("\r\n\r\n") {
         raw[pos + 4..].to_string()
@@ -285,6 +287,16 @@ fn handle_analyze(body: &str, root: &std::path::Path) -> anyhow::Result<(&'stati
         let Some(path) = super::paths::confine(root, requested) else {
             return forbidden_path();
         };
+        if let Some(preset) = req.preset.as_deref() {
+            if crate::plugins::presets::get_preset(preset).is_none() {
+                let resp = ApiResponse {
+                    success: false,
+                    data: None,
+                    error: Some(crate::plugins::presets::unknown_preset_message(preset)),
+                };
+                return Ok(("400 Bad Request", serde_json::to_string_pretty(&resp)?));
+            }
+        }
         let sdk = crate::sdk::FalconSdk::new();
         let opts = crate::sdk::AnalysisOptions {
             preset: req.preset,
@@ -439,6 +451,14 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_http_request_ignores_query_string() {
+        let raw = "GET /health?probe=1 HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let (method, path, _) = parse_http_request(raw);
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/health");
+    }
+
+    #[test]
     fn test_parse_http_request_post_with_body() {
         let json_body = r#"{"path":"/tmp/proj"}"#;
         let raw = format!(
@@ -552,6 +572,22 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
         assert_eq!(v["success"], true);
         assert!(v["data"]["file_count"].is_number());
+    }
+
+    #[test]
+    fn test_handle_analyze_rejects_unknown_preset() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("main.dart"), "void main() {}\n").unwrap();
+        let body = serde_json::json!({ "path": ".", "preset": "bogus" }).to_string();
+        let root = tmp.path().canonicalize().unwrap();
+        let (status, resp_body) = handle_analyze(&body, &root).unwrap();
+        assert_eq!(status, "400 Bad Request");
+        let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
+        assert_eq!(v["success"], false);
+        assert!(v["error"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown preset 'bogus'"));
     }
 
     #[test]

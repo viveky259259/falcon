@@ -53,8 +53,11 @@ fn find_unused_params_in_node(
 
     for child in node.children(&mut cursor) {
         let kind = child.kind();
-        if kind == "function_signature" || kind == "method_signature" {
-            check_function_params(child, node, source, file, issues);
+        // A method's function_signature is checked through its enclosing
+        // method_signature, whose sibling is the body.
+        let nested_in_method = kind == "function_signature" && node.kind() == "method_signature";
+        if (kind == "function_signature" && !nested_in_method) || kind == "method_signature" {
+            check_function_params(child, source, file, issues);
         }
         find_unused_params_in_node(child, source, file, issues);
     }
@@ -62,12 +65,13 @@ fn find_unused_params_in_node(
 
 fn check_function_params(
     sig_node: tree_sitter::Node,
-    parent: tree_sitter::Node,
     source: &str,
     file: &Path,
     issues: &mut Vec<Issue>,
 ) {
-    let func_name = get_func_name(sig_node, source);
+    let func_name = crate::parser::dart_ast::get_declaration_name(sig_node, source)
+        .unwrap_or("")
+        .to_string();
 
     let skip_names: HashSet<&str> = [
         "main",
@@ -99,16 +103,21 @@ fn check_function_params(
         return;
     }
 
-    let body = find_body_after_sig(sig_node, parent, source);
-    if body.is_empty() {
+    // An override cannot drop parameters its supertype declares.
+    if is_override(sig_node, source) {
         return;
     }
+
+    // Abstract and external members have no body to search.
+    let Some(body) = function_body_text(sig_node, source) else {
+        return;
+    };
 
     for (param_name, param_line) in &params {
         if param_name.starts_with('_') {
             continue;
         }
-        if !body.contains(param_name.as_str()) {
+        if !mentions_identifier(body, param_name) {
             issues.push(Issue {
                 rule: "unused-method-parameter".to_string(),
                 message: format!(
@@ -122,27 +131,6 @@ fn check_function_params(
             });
         }
     }
-}
-
-fn get_func_name(sig_node: tree_sitter::Node, source: &str) -> String {
-    let mut cursor = sig_node.walk();
-    for child in sig_node.children(&mut cursor) {
-        if child.kind() == "identifier" {
-            return child.utf8_text(source.as_bytes()).unwrap_or("").to_string();
-        }
-        if child.kind() == "function_signature" {
-            let mut inner = child.walk();
-            for inner_child in child.children(&mut inner) {
-                if inner_child.kind() == "identifier" {
-                    return inner_child
-                        .utf8_text(source.as_bytes())
-                        .unwrap_or("")
-                        .to_string();
-                }
-            }
-        }
-    }
-    String::new()
 }
 
 fn collect_param_names(sig_node: tree_sitter::Node, source: &str) -> Vec<(String, usize)> {
@@ -189,16 +177,88 @@ fn collect_params_recursive(
     }
 }
 
-fn find_body_after_sig(
-    sig_node: tree_sitter::Node,
-    parent: tree_sitter::Node,
-    source: &str,
-) -> String {
-    let sig_end = sig_node.end_byte();
-    let parent_end = parent.end_byte();
-    if sig_end < parent_end && sig_end < source.len() {
-        source[sig_end..parent_end.min(source.len())].to_string()
-    } else {
-        String::new()
+/// Source text of the `function_body` that follows a signature, if any.
+fn function_body_text<'a>(sig_node: tree_sitter::Node, source: &'a str) -> Option<&'a str> {
+    let body = sig_node.next_named_sibling()?;
+    if body.kind() != "function_body" {
+        return None;
+    }
+    source.get(body.byte_range())
+}
+
+/// True when the member carries an `@override` annotation.
+fn is_override(sig_node: tree_sitter::Node, source: &str) -> bool {
+    let mut prev = sig_node.prev_named_sibling();
+    while let Some(node) = prev {
+        if node.kind() == "annotation" && source.get(node.byte_range()) == Some("@override") {
+            return true;
+        }
+        prev = node.prev_named_sibling();
+    }
+    false
+}
+
+/// Whole-word search, so parameter `a` is not "used" by every `a` letter in
+/// the body. `$` counts as a boundary so `'$name'` interpolation matches.
+fn mentions_identifier(body: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    body.match_indices(name).any(|(i, _)| {
+        let before = body[..i].chars().next_back();
+        let after = body[i + name.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unused(src: &str) -> Vec<String> {
+        let mut parser = DartParser::new().unwrap();
+        let tree = parser.parse(src).unwrap();
+        let mut issues = Vec::new();
+        find_unused_params_in_node(tree.root_node(), src, Path::new("a.dart"), &mut issues);
+        issues.into_iter().map(|i| i.message).collect()
+    }
+
+    #[test]
+    fn searches_only_the_function_body_by_whole_word() {
+        // Regression: the "body" ran to the end of the file and was matched
+        // by substring, so `c` and `d` counted as used by later code.
+        let found = unused(
+            "void f(int a, {int c = 0}) {\n  print(a);\n}\n\
+             void g(int b, [int? d]) {\n  print(b);\n}\n\
+             void later() { var c = 1; var d = 2; print('$c$d'); }\n",
+        );
+        assert!(
+            found.iter().any(|m| m.contains("'c' in function 'f'")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|m| m.contains("'d' in function 'g'")),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|m| m.contains("'a'") || m.contains("'b'")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn interpolation_counts_as_use_and_return_type_is_not_the_name() {
+        let found = unused("dynamic h(String s, int n) => '$s';\n");
+        assert_eq!(
+            found,
+            vec!["Parameter 'n' in function 'h' is not used.".to_string()]
+        );
+    }
+
+    #[test]
+    fn overrides_and_abstract_members_are_skipped() {
+        let found = unused(
+            "abstract class A {\n  void abs(int x);\n}\n\
+             class B extends A {\n  @override\n  void abs(int x) {}\n}\n",
+        );
+        assert!(found.is_empty(), "{found:?}");
     }
 }

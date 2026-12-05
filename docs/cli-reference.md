@@ -88,7 +88,7 @@ falcon score . --badge --json
 | `falcon x check-perf` | DevTools-style performance analysis |
 | `falcon x check-unused-confidence` | Score unused code findings by confidence |
 | `falcon x check-layers` | Clean architecture layer enforcement |
-| `falcon x check-imports` | Import restriction rules |
+| `falcon x check-imports` | Package boundaries: files outside `lib/src/` importing `package:<name>/src/` |
 | `falcon x check-widgets` | Widget rebuild issues and build method complexity |
 | `falcon x check-async` | Async/await anti-patterns (async void, unawaited futures) |
 | `falcon x cognitive-complexity` | Function cognitive complexity |
@@ -214,18 +214,22 @@ selected for other AI surfaces.
 | `falcon review [path] --format json` | Print JSON findings for changed Dart files |
 | `falcon review [path] --format sarif` | Print SARIF findings for changed Dart files |
 | `falcon x webhook --url <url>` | Send webhook notification (see [Webhook signatures](#webhook-signatures)) |
+| `falcon x export [path] --format json\|prometheus\|webhook` | Export metrics; `--format webhook --webhook-url <url>` posts the payload, without a URL it is printed |
 | `falcon fix [path]` | Auto-fix lint issues |
 | `falcon x benchmark` | Run performance benchmark |
 | `falcon x compare` | Compare Falcon vs dart analyze |
 
-`falcon review` defaults its base ref to `origin/main` and uses
+`falcon review` defaults its base ref to `HEAD~1` and uses
 `git diff --name-only --diff-filter=ACMR <base-ref>...HEAD` to analyze only
-changed `.dart` files. Use `--base-ref <ref>` or the legacy `--diff <ref>`
+changed `.dart` files under the project path, so a package inside a larger
+repository (a monorepo) reviews only its own changes. Use `--base-ref <ref>`
+(for example `--base-ref origin/main` in CI) or the legacy `--diff <ref>`
 alias to compare against a different ref.
 
-Use `--strictness quick` to report only error-level findings, `standard` for
-the default lint findings plus standard review observations, and `thorough` for
-the extra review observations such as missing-test checks.
+Use `--strictness quick` to report only error-level findings, `standard` (the
+default) for the lint findings, and `thorough` to add review observations as
+`review-*` findings: generic or empty catch blocks, class naming, error-handling
+pattern consistency, and changed files with no matching test file.
 
 For Dart projects with `.dart_tool/package_config.json`, review auto-enables
 semantic mode. It runs `dart analyze --format=json` and suppresses Falcon

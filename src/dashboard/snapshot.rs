@@ -225,6 +225,7 @@ pub fn load_history(root: &Path) -> anyhow::Result<Vec<AnalysisSnapshot>> {
         return Ok(Vec::new());
     }
     let content = std::fs::read_to_string(&path)?;
-    let history: Vec<AnalysisSnapshot> = serde_json::from_str(&content)?;
+    let history: Vec<AnalysisSnapshot> = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Failed to parse {}: {}", path.display(), e))?;
     Ok(history)
 }
