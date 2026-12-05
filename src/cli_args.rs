@@ -943,8 +943,8 @@ pub enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Number of recent snapshots to compare
-        #[arg(long, default_value = "10")]
+        /// Number of recent snapshots to compare (at least 2)
+        #[arg(long, default_value = "10", value_parser = parse_at_least_two)]
         last: usize,
     },
 
@@ -1119,7 +1119,7 @@ pub enum Commands {
         history: bool,
 
         /// Number of recent entries to show
-        #[arg(long, default_value = "20")]
+        #[arg(long, default_value = "20", value_parser = parse_positive_count)]
         last: usize,
     },
 
@@ -1248,8 +1248,9 @@ pub enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// AI tool name (cursor, copilot, claude, gemini, human)
-        #[arg(long)]
+        /// AI tool name (cursor, copilot, claude, gemini, human); with
+        /// --summary, limits the summary to this tool
+        #[arg(long, value_parser = parse_non_empty)]
         tool: Option<String>,
 
         /// Show benchmark summary instead of recording
@@ -1316,8 +1317,8 @@ pub enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
 
-        /// Rule name (for recording)
-        #[arg(long)]
+        /// Rule name (for recording; with --report, limits the report to this rule)
+        #[arg(long, value_parser = parse_non_empty)]
         rule: Option<String>,
 
         /// Fix outcome (accepted, rejected, modified)
@@ -1484,7 +1485,7 @@ pub enum Commands {
         history: bool,
 
         /// Number of recent entries to show
-        #[arg(long, default_value = "20")]
+        #[arg(long, default_value = "20", value_parser = parse_positive_count)]
         last: usize,
     },
 
@@ -2384,9 +2385,61 @@ pub enum DocFormat {
     Markdown,
 }
 
+/// `--last N` for history listings: zero would list nothing and read as
+/// "no data recorded yet".
+fn parse_positive_count(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `trends --last N` compares the oldest and newest of N snapshots, so it
+/// needs at least two.
+fn parse_at_least_two(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(n) if n < 2 => Err("must be at least 2 (trends compare two snapshots)".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn parse_non_empty(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Err("must not be empty".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_last_flags_reject_counts_that_show_nothing() {
+        assert!(parse(&["falcon", "trends", "--last", "1"]).is_err());
+        assert!(parse(&["falcon", "trends", "--last", "2"]).is_ok());
+        assert!(parse(&["falcon", "perf-track", "--history", "--last", "0"]).is_err());
+        assert!(parse(&["falcon", "score-track", "--history", "--last", "0"]).is_err());
+        assert!(parse(&["falcon", "score-track", "--history", "--last", "3"]).is_ok());
+    }
+
+    #[test]
+    fn tracking_name_flags_reject_empty_values() {
+        assert!(parse(&["falcon", "benchmark-db", "--tool", ""]).is_err());
+        assert!(parse(&["falcon", "benchmark-db", "--tool", "  "]).is_err());
+        assert!(parse(&["falcon", "fix-track", "--rule", "", "--report"]).is_err());
+        match parse(&["falcon", "benchmark-db", "--tool", " cursor "])
+            .unwrap()
+            .command
+        {
+            Commands::BenchmarkDb { tool, .. } => assert_eq!(tool.as_deref(), Some("cursor")),
+            _ => panic!("expected benchmark-db command"),
+        }
+    }
 
     // The generated Clap command for Falcon's broad CLI exceeds the default
     // macOS test-thread stack while parsing. Exercise the parser on a stack
