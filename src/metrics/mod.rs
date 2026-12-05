@@ -153,7 +153,13 @@ fn collect_function_metrics(
     let function_nodes = crate::parser::find_descendants_by_kind(root, "function_signature");
     let method_nodes = crate::parser::find_descendants_by_kind(root, "method_signature");
 
-    let all_nodes: Vec<Node> = function_nodes.into_iter().chain(method_nodes).collect();
+    // A method's `function_signature` is nested inside its `method_signature`;
+    // count each method once, through the wrapper.
+    let all_nodes: Vec<Node> = function_nodes
+        .into_iter()
+        .filter(|n| n.parent().map(|p| p.kind()) != Some("method_signature"))
+        .chain(method_nodes)
+        .collect();
 
     for node in all_nodes {
         let name = crate::parser::dart_ast::get_declaration_name(node, source)
@@ -164,15 +170,13 @@ fn collect_function_metrics(
         let body = crate::parser::dart_ast::get_function_body(node);
         let cc = body.map(|b| cyclomatic::calculate(b, source)).unwrap_or(1);
 
-        let (func_loc, func_sloc) = if let Some(parent) = node.parent() {
-            let text = &source[parent.byte_range()];
-            lines::count_lines(text)
-        } else {
-            (0, 0)
-        };
+        // Span from the signature to the end of its body; the parent can be
+        // the whole `program` for top-level functions.
+        let end = body.map_or(node.end_byte(), |b| b.end_byte());
+        let (func_loc, func_sloc) = lines::count_lines(&source[node.start_byte()..end]);
 
         let max_nesting = body.map(|b| nesting::calculate(b)).unwrap_or(0);
-        let num_params = parameters::count(node);
+        let num_params = parameters::count(crate::parser::dart_ast::inner_signature(node));
 
         let halstead =
             body.map(|b| halstead::calculate(b, source))
@@ -284,5 +288,55 @@ pub fn check_metric_threshold(
         })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::DartParser;
+
+    fn functions(src: &str) -> Vec<FunctionMetrics> {
+        let tree = DartParser::new().unwrap().parse(src).unwrap();
+        let config = crate::config::FalconConfig::default().metrics;
+        calculate_file_metrics(tree.root_node(), src, &config).functions
+    }
+
+    #[test]
+    fn top_level_functions_use_their_own_name_body_and_span() {
+        let src = "int simple(int a) {\n  return a + 1;\n}\n\n\
+                   int branchy(int a, int b) {\n  if (a > 0 && b > 0 || a == b) {\n    return 1;\n  }\n  return 0;\n}\n";
+        let summary: Vec<_> = functions(src)
+            .into_iter()
+            .map(|f| {
+                (
+                    f.name,
+                    f.cyclomatic_complexity,
+                    f.lines_of_code,
+                    f.number_of_parameters,
+                )
+            })
+            .collect();
+        // branchy: 1 + if + && + || = 4; neither span is the whole file.
+        assert_eq!(
+            summary,
+            vec![
+                ("simple".to_string(), 1, 3, 1),
+                ("branchy".to_string(), 4, 6, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn methods_are_reported_once_with_their_parameters() {
+        let src = "class Box {\n  @override\n  String label(int width, {String? prefix}) {\n    \
+                   switch (width) {\n      case 1:\n        return 'one';\n      default:\n        \
+                   return 'many';\n    }\n  }\n}\n";
+        let fns = functions(src);
+        let names: Vec<_> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["label"]);
+        assert_eq!(fns[0].number_of_parameters, 2);
+        // 1 + one `case` (default adds no branch).
+        assert_eq!(fns[0].cyclomatic_complexity, 2);
     }
 }
