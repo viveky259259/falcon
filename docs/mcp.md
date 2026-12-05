@@ -294,29 +294,46 @@ another route or a dialog are left out and counted in `covered_count`.
 | `scroll`     | `find`, or `dx`/`dy` (optional `within`) | Brings the widget into view, paging through lazy lists to build it; or scrolls the first list that can scroll. |
 | `back`       | nothing                                  | Pops the current route, like the system back button.         |
 | `wait`       | `find` (optional `gone`, `timeout_ms`)   | Waits for the widget to appear, or disappear.                |
+| `steps`      | `steps`: a list of the actions above     | Runs them in order in one call, waiting for each one's frame, and settles once at the end. |
 
 A `find` that matches more than one widget is refused with the candidates
 listed; pass `index` to pick one. `tap` and `long_press` also take `index`
 without `find`: that is the element `widget_tree` lists at that index. Nothing is tapped on a guess, and widgets
 covered by another screen are never tapped. After each action the result says
 what it hit, which labels `appeared` and `disappeared` once the screen settled,
-and what is on screen now. The screen counts as settled once the frame the
+and `changed`: keyed widgets whose text changed, such as a display going from
+`0` to `15`. Pass `screen: "full"` to also get every element on screen
+(`screen_after`), or `screen: "none"` for only the target. The target gives
+`match_index` (its place among `find`'s matches, which `index` picks),
+`screen_index` (its number in `widget_tree`) and its key. The screen counts as settled once the frame the
 action caused is drawn and two reads 100 ms apart agree, so page transitions
 finish first but an ink ripple doesn't hold it up. Something that arrives later,
 such as a network reply, may not be there yet: follow with `wait` for it.
 
 ```json
 {
-  "target": { "widget": { "type": "Tooltip", "label": "Increment", "rect": [728, 528, 56, 56] }, "position": [756, 556] },
-  "appeared": ["Text: 1"],
-  "disappeared": ["Text: 0"],
-  "screen_after": ["…"]
+  "target": { "widget": { "type": "FilledButton", "label": "=", "key": "btn_equals", "match_index": 0, "screen_index": 18, "rect": [276, 700, 90, 72] }, "position": [321, 736] },
+  "appeared": ["Text: 15"],
+  "disappeared": ["Text: 3"],
+  "changed": [{ "key": "display", "before": "3", "after": "15" }]
 }
 ```
 
-`interact` and `widget_tree` work by evaluating small Dart expressions inside
-the app over the VM Service, so they need a debug build and nothing added to
-the app.
+A whole flow can go in one call:
+
+```json
+{ "action": "steps", "steps": [
+  { "action": "tap", "find": { "key": "btn_1" } },
+  { "action": "tap", "find": { "key": "btn_plus" } },
+  { "action": "tap", "find": { "key": "btn_2" } },
+  { "action": "tap", "find": { "key": "btn_equals" } }
+] }
+```
+
+`interact` and `widget_tree` need a debug build and nothing added to the app's
+code. The first call installs a small Dart helper in the running app (a VM
+Service extension, `ext.flutter.falconInteractV3`); every step after that calls
+it, so steps compile nothing and don't add to the app's memory.
 
 ### `screenshot`, `journey`, metrics and tests
 
@@ -329,7 +346,11 @@ a new temp file. `journey` returns up to `max_images` screenshots of new
 screens the same way.
 
 `app_metrics`, `tree_diff`, `journey` and VM-based `logs` record for a window
-of at most 120 seconds. `verify` runs `flutter test` on one `integration_test`
+of at most 120 seconds. `tree_diff`, `app_metrics` and `journey` take `steps`
+(the same list as `interact`'s) to perform a flow during the window, for
+clients that make one call at a time; what they did comes back as `acted`. `app_metrics kind=memory` takes
+`gc: true` to run a full garbage collection first, so a heap that stays up is
+live objects, not garbage waiting to be collected. `verify` runs `flutter test` on one `integration_test`
 file on the exact `device` given and writes its evidence to a new directory.
 
 Every call has a deadline. Over the HTTP bridge (`falcon x api`) the
@@ -420,6 +441,22 @@ These names continue to work for one release. They are **not advertised** in
 | `falcon_provenance`    | _none_             | Reachable by old name only; no canonical replacement.        |
 
 ## Client setup
+
+### Without an MCP client
+
+`scripts/mcp_session.py` keeps one `falcon-mcp` running between shell commands,
+which the running-app tools need, and saves the server's instructions:
+
+```bash
+scripts/mcp_session.py start --bin target/release/falcon-mcp
+scripts/mcp_session.py call run_app '{"path": "/abs/path/to/app", "device": "macos"}'
+scripts/mcp_session.py call interact '{"action": "tap", "find": {"key": "btn_1"}}'
+scripts/mcp_session.py call stop_app
+scripts/mcp_session.py stop
+```
+
+The session directory (`.falcon-mcp-session` by default) holds `init.json`
+with the server instructions, `tools.json`, and `calls.log` with every call.
 
 ### Claude Code (`.mcp.json`)
 

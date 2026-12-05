@@ -8,9 +8,13 @@
 
 pub mod dart;
 mod select;
+mod settle;
 
-pub use select::{choose, label_changes, visible_only, Candidate};
-use select::{describe_finder, hittable, labels, num, parse_candidates, records};
+pub use select::{choose, label_changes, visible_only, Candidate, ScreenDetail};
+use select::{
+    describe_finder, hittable, num, parse_candidates, records, screen_outcome, target_json,
+};
+use settle::{frames_warning, settle, wait_for_frame};
 
 use super::connection::VmServiceClient;
 use anyhow::{bail, Context, Result};
@@ -22,13 +26,6 @@ use std::time::{Duration, Instant};
 
 /// Library whose scope the expressions are evaluated in.
 const EVAL_LIBRARY: &str = "package:flutter/src/widgets/binding.dart";
-/// How long to wait for the screen to stop changing after an action.
-const SETTLE_MAX: Duration = Duration::from_millis(2500);
-/// Two reads this far apart must agree for the screen to count as settled.
-const SETTLE_POLL: Duration = Duration::from_millis(100);
-/// How often, and for how long, to check for the frame an action caused.
-const FRAME_POLL: Duration = Duration::from_millis(8);
-const FRAME_WAIT_MAX: Duration = Duration::from_millis(500);
 /// Pages to scroll in each direction while searching a lazy list.
 const MAX_SEARCH_PAGES: usize = 40;
 const LONG_PRESS: Duration = Duration::from_millis(700);
@@ -326,7 +323,11 @@ async fn act_on(
 }
 
 /// Run one action and report what it hit and what changed on screen.
-pub async fn perform(client: &VmServiceClient, action: &Action) -> Result<Value> {
+pub async fn perform(
+    client: &VmServiceClient,
+    action: &Action,
+    detail: ScreenDetail,
+) -> Result<Value> {
     if let Action::Describe { limit } = action {
         return describe(client, *limit).await;
     }
@@ -338,20 +339,57 @@ pub async fn perform(client: &VmServiceClient, action: &Action) -> Result<Value>
     {
         return wait(client, finder, *gone, *timeout).await;
     }
-    let before = labels(&describe(client, 300).await?);
-    let target = run_step(client, action).await?;
-    let after_screen = settle(client).await?;
-    let (appeared, disappeared) = label_changes(&before, &labels(&after_screen));
-    Ok(json!({
-        "done": true,
-        "target": target,
-        "appeared": appeared,
-        "disappeared": disappeared,
-        "screen_after": after_screen["elements"],
-    }))
+    let before = describe(client, 300).await?;
+    let target = run_step(client, action, &before).await?;
+    let after = settle(client).await?;
+    let mut out = serde_json::Map::new();
+    out.insert("done".into(), true.into());
+    out.insert("target".into(), target);
+    out.extend(screen_outcome(&before, &after, detail));
+    if let Some(warning) = frames_warning(client).await? {
+        out.insert("warning".into(), warning.into());
+    }
+    Ok(Value::Object(out))
 }
 
-async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
+/// Run `steps` one after another in a single call, waiting for each step's
+/// frame before the next, and settle once at the end. A step that fails
+/// stops the sequence; the error says which one and how many ran.
+pub async fn perform_steps(
+    client: &VmServiceClient,
+    steps: &[Action],
+    detail: ScreenDetail,
+) -> Result<Value> {
+    let before = describe(client, 300).await?;
+    let mut targets = Vec::with_capacity(steps.len());
+    for (i, step) in steps.iter().enumerate() {
+        let result = match step {
+            Action::Wait {
+                finder,
+                gone,
+                timeout,
+            } => wait(client, finder, *gone, *timeout).await,
+            Action::Describe { .. } => Err(anyhow::anyhow!("use `widget_tree` to read the screen")),
+            _ => run_step(client, step, &before).await,
+        };
+        match result {
+            Ok(target) => targets.push(target),
+            Err(e) => bail!("step {i} failed ({i} of {} done): {e}", steps.len()),
+        }
+        wait_for_frame(client).await?;
+    }
+    let after = settle(client).await?;
+    let mut out = serde_json::Map::new();
+    out.insert("done".into(), true.into());
+    out.insert("steps".into(), targets.into());
+    out.extend(screen_outcome(&before, &after, detail));
+    if let Some(warning) = frames_warning(client).await? {
+        out.insert("warning".into(), warning.into());
+    }
+    Ok(Value::Object(out))
+}
+
+async fn run_step(client: &VmServiceClient, action: &Action, screen: &Value) -> Result<Value> {
     let pid = next_pointer();
     let (cand, done) = match action {
         Action::Tap { finder, index } => {
@@ -441,7 +479,7 @@ async fn run_step(client: &VmServiceClient, action: &Action) -> Result<Value> {
         }
         Action::Describe { .. } | Action::Wait { .. } => unreachable!("handled in perform"),
     };
-    Ok(json!({ "widget": cand, "position": [num(&done, 1), num(&done, 2)] }))
+    Ok(json!({ "widget": target_json(&cand, screen), "position": [num(&done, 1), num(&done, 2)] }))
 }
 
 /// The element `widget_tree` numbers `index`, and the centre of its rect.
@@ -465,75 +503,6 @@ pub fn element_at(screen: &Value, index: usize) -> Result<(Value, [f64; 2])> {
     };
     let centre = [left + width / 2.0, top + height / 2.0];
     Ok((element.clone(), centre))
-}
-
-/// Wait for the screen to settle after an action, up to [`SETTLE_MAX`], and
-/// return the last read. First wait for the frame the action caused, so the
-/// reads see its result; then until two reads [`SETTLE_POLL`] apart agree.
-/// Reads include positions, so route transitions and other animations that
-/// move or change widgets keep them apart; ink ripples don't. A result that
-/// arrives later, such as a network reply, needs the `wait` action.
-async fn settle(client: &VmServiceClient) -> Result<Value> {
-    let started = Instant::now();
-    wait_for_frame(client).await?;
-    let mut last = describe(client, 300).await?;
-    while started.elapsed() < SETTLE_MAX {
-        tokio::time::sleep(SETTLE_POLL).await;
-        let now = describe(client, 300).await?;
-        let stable = now["elements"] == last["elements"];
-        last = now;
-        if stable {
-            break;
-        }
-    }
-    Ok(last)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FrameState {
-    stamp: i64,
-    scheduled: bool,
-}
-
-/// Parse [`dart::frame_state`]'s `stamp scheduled`.
-fn parse_frame_state(raw: &str) -> Option<FrameState> {
-    let mut parts = raw
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .split_whitespace();
-    let stamp = parts.next()?.parse().ok()?;
-    let scheduled = parts.next()?.parse().ok()?;
-    Some(FrameState { stamp, scheduled })
-}
-
-/// Whether the app has drawn a frame since `before`, or has none to draw.
-fn frame_done(before: FrameState, now: FrameState) -> bool {
-    now.stamp != before.stamp || !now.scheduled
-}
-
-async fn frame_state(client: &VmServiceClient) -> Result<Option<FrameState>> {
-    Ok(parse_frame_state(&call(client, dart::frame_state()).await?))
-}
-
-/// Wait until the app has drawn a frame since this call, or has nothing left
-/// to draw. Gives up after [`FRAME_WAIT_MAX`], since an app in the background
-/// draws no frames, and leaves the rest to the reads in [`settle`].
-async fn wait_for_frame(client: &VmServiceClient) -> Result<()> {
-    let Some(before) = frame_state(client).await? else {
-        return Ok(());
-    };
-    if !before.scheduled {
-        return Ok(());
-    }
-    let started = Instant::now();
-    while started.elapsed() < FRAME_WAIT_MAX {
-        tokio::time::sleep(FRAME_POLL).await;
-        match frame_state(client).await? {
-            Some(now) if !frame_done(before, now) => {}
-            _ => break,
-        }
-    }
-    Ok(())
 }
 
 /// Scroll page by page until `finder` matches a built widget: forward from
@@ -596,65 +565,6 @@ async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn frame_state_parses_the_stamp_and_whether_a_frame_is_pending() {
-        assert_eq!(
-            parse_frame_state("123456 true"),
-            Some(FrameState {
-                stamp: 123456,
-                scheduled: true
-            })
-        );
-        assert_eq!(
-            parse_frame_state("'0 false'"),
-            Some(FrameState {
-                stamp: 0,
-                scheduled: false
-            })
-        );
-        assert_eq!(parse_frame_state("BUSY"), None);
-        assert_eq!(parse_frame_state("12 maybe"), None);
-        assert_eq!(parse_frame_state(""), None);
-    }
-
-    #[test]
-    fn a_frame_is_done_once_a_new_one_is_drawn_or_none_is_pending() {
-        let pending = FrameState {
-            stamp: 10,
-            scheduled: true,
-        };
-        // Same frame, another still pending: keep waiting.
-        assert!(!frame_done(pending, pending));
-        // A new frame started (and, between frames, finished).
-        assert!(frame_done(
-            pending,
-            FrameState {
-                stamp: 26,
-                scheduled: true
-            }
-        ));
-        // Nothing left to draw.
-        assert!(frame_done(
-            pending,
-            FrameState {
-                stamp: 10,
-                scheduled: false
-            }
-        ));
-    }
-
-    #[test]
-    fn the_helper_reports_the_frame_clock() {
-        assert_eq!(
-            dart::frame_state(),
-            vec![("op".to_string(), "frame".to_string())]
-        );
-        let helper = dart::install_expression();
-        assert!(helper.contains("p['op'] == 'frame'"));
-        assert!(helper.contains("currentSystemFrameTimeStamp.inMicroseconds"));
-        assert!(helper.contains("hasScheduledFrame"));
-    }
-
     #[test]
     fn one_line_joins_and_trims() {
         assert_eq!(

@@ -311,16 +311,48 @@ pub fn hot_reload(full_restart: bool) -> Option<Result<Value, String>> {
                 .into_iter()
                 .map(|l| l.text)
                 .collect();
-            json!({
+            let raw = result["message"]
+                .as_str()
+                .or_else(|| resp["error"].as_str());
+            let (message, hint) = reload_summary(full_restart, success, raw);
+            let mut out = json!({
                 "mode": if full_restart { "restart" } else { "reload" },
                 "via": "flutter run",
                 "success": success,
-                "message": result["message"].as_str().or_else(|| resp["error"].as_str()),
+                "message": message,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "errors_since_reload": errors,
-            })
+            });
+            if let Some(hint) = hint {
+                out["hint"] = json!(hint);
+            }
+            out
         }),
     )
+}
+
+/// The message to report for a reload, and a hint when the result needs one.
+/// The flutter tool sends an empty message for a successful restart, and
+/// "Reloaded 0 of N libraries" both when nothing changed and when an edit
+/// was not picked up, so say which to check.
+fn reload_summary(
+    full_restart: bool,
+    success: bool,
+    raw: Option<&str>,
+) -> (Option<String>, Option<&'static str>) {
+    let raw = raw.map(str::trim).filter(|m| !m.is_empty());
+    let message = match raw {
+        Some(m) => Some(m.to_string()),
+        None if success && full_restart => Some("Hot restart done; app state was reset".into()),
+        None if success => Some("Hot reload done".into()),
+        None => None,
+    };
+    let unchanged = raw
+        .is_some_and(|m| m.starts_with("Reloaded 0 of") || m.starts_with("Reloaded 0 libraries"));
+    let hint = unchanged.then_some(
+        "No Dart library changed since the last reload. If you edited code, check the file is saved and belongs to this app's `path`; edits made while run_app was still building are already in the running app.",
+    );
+    (message, hint)
 }
 
 /// App output since `since` (a cursor from a previous call). `None` when no
@@ -367,6 +399,20 @@ pub fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reload_summary_fills_empty_restart_message_and_flags_zero_libraries() {
+        let (m, h) = reload_summary(true, true, Some(""));
+        assert_eq!(m.as_deref(), Some("Hot restart done; app state was reset"));
+        assert!(h.is_none());
+        let (m, h) = reload_summary(false, true, Some("Reloaded 0 of 754 libraries in 54ms."));
+        assert_eq!(m.as_deref(), Some("Reloaded 0 of 754 libraries in 54ms."));
+        assert!(h.unwrap().contains("No Dart library changed"));
+        let (_, h) = reload_summary(false, true, Some("Reloaded 1 of 754 libraries in 80ms."));
+        assert!(h.is_none());
+        assert_eq!(reload_summary(false, false, None), (None, None));
+    }
+
     use super::*;
     #[test]
     fn run_app_rejects_a_directory_without_pubspec() {

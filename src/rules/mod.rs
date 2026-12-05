@@ -52,17 +52,14 @@ impl RuleRegistry {
     }
 
     pub fn register_defaults(&mut self, config: &FalconConfig) {
-        let configured_rules: HashMap<String, (Severity, HashMap<String, serde_yaml::Value>)> =
-            config
-                .rules
-                .iter()
-                .map(|r| (r.name().to_string(), (r.severity(), r.options())))
-                .collect();
+        let configured_rules: HashMap<&str, &crate::config::RuleConfig> =
+            config.rules.iter().map(|r| (r.name(), r)).collect();
 
         for mut rule in all_rules() {
-            if let Some((severity, options)) = configured_rules.get(rule.name()) {
-                rule.configure(options);
-                self.rules.push((rule, *severity));
+            if let Some(config) = configured_rules.get(rule.name()) {
+                rule.configure(&config.options());
+                let severity = config.effective_severity(rule.default_severity());
+                self.rules.push((rule, severity));
             }
         }
     }

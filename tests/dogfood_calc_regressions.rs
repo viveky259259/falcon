@@ -271,3 +271,51 @@ fn calc_fixture_has_no_trailing_comma_findings() {
         assert!(found.is_empty(), "{rel}: {found:?}");
     }
 }
+
+// ── Severity of rules listed by name alone ─────────────────────────────────
+
+/// The default config lists most rules by name alone. That used to mean
+/// Warning for every rule, so style rules whose own default is Info
+/// (identifier length, magic numbers, newline before return) were reported
+/// as warnings: a clean calculator got five warnings for `d`, `r` and `n`.
+#[test]
+fn rules_listed_by_name_keep_their_own_info_default() {
+    let src = r#"
+class Calc {
+  void onDigit(String d) {}
+  int add(int n, int m) {
+    final r = n + m;
+    return r;
+  }
+}
+"#;
+    let issues = check(src, "lib/calc.dart");
+    let short = rule_issues(&issues, "prefer-correct-identifier-length");
+    assert!(!short.is_empty(), "short names should still be reported");
+    for issue in short {
+        assert_eq!(issue.severity, falcon::config::Severity::Info, "{issue:?}");
+    }
+}
+
+/// Conventional short names are not reported at all.
+#[test]
+fn conventional_short_names_are_allowed() {
+    let src = "void apply(String op, double dx, double dy) {}\n";
+    let issues = check(src, "lib/calc.dart");
+    assert!(rule_issues(&issues, "prefer-correct-identifier-length").is_empty());
+}
+
+/// Rules whose own default is Error still run at Warning unless the config
+/// asks for Error, and an explicit severity always wins.
+#[test]
+fn error_rules_are_capped_at_warning_unless_configured() {
+    use falcon::config::{RuleConfig, Severity};
+    let by_name = RuleConfig::Simple("silent-catch".into());
+    assert_eq!(
+        by_name.effective_severity(Severity::Error),
+        Severity::Warning
+    );
+    assert_eq!(by_name.effective_severity(Severity::Info), Severity::Info);
+    let explicit: RuleConfig = serde_yaml::from_str("silent-catch:\n  severity: error\n").unwrap();
+    assert_eq!(explicit.effective_severity(Severity::Info), Severity::Error);
+}

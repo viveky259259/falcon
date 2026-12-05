@@ -26,12 +26,18 @@ changed against a git ref.
 
 4. In the running app (iOS simulator UDIDs, Android emulator ids, macos and chrome all work as device)
    - run_app {path, device}, then reload after each edit (full_restart:true for state changes). \
-A reload of 0 libraries means your edit was not picked up.
-   - widget_tree to read the screen; interact to tap, type and scroll by key or text; \
-tree_diff to see what one action changed.
-   - logs {errors_only:true} after each flow; screenshot to look at layout.
-   - app_metrics kind=rebuilds and kind=performance after the main flow, to catch \
-needless rebuilds and jank.
+If reload says 0 libraries changed, read its hint: the edit may not have been picked up.
+   - widget_tree to read the screen; interact to tap, type and scroll by key or text. interact \
+returns what changed (`changed` shows keyed text such as a display going 0 -> 15); pass \
+screen:\"full\" only when you need every element. Run a whole flow in one call with \
+action:\"steps\" and a list of steps.
+   - tree_diff, app_metrics (rebuilds, performance, ...) and journey record over a window: \
+give them `steps` to perform the flow during it, since you can't act while the call runs.
+   - logs {errors_only:true} after each flow; screenshot to look at layout (its `note` says when \
+the image is the Flutter surface only, without the status bar).
+   - app_metrics kind=rebuilds and kind=performance with the main flow as `steps`, to catch \
+needless rebuilds and jank. app_metrics kind=memory gc:true before and after a flow tells a \
+leak (heap stays up after GC) from garbage not yet collected.
    - journey to record a multi-screen flow as screenshots with heap and dropped-frame figures.
    - stop_app when finished.
 
