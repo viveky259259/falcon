@@ -275,6 +275,7 @@ impl Falcon {
             .with_context(|| format!("Reading analysis root {}", path.display()))?;
         let files: Vec<PathBuf> = WalkDir::new(path)
             .into_iter()
+            .filter_entry(|e| !crate::paths::is_vcs_dir(e))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .into_iter()
             .filter(|e| e.file_type().is_file())
