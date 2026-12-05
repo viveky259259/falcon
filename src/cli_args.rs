@@ -139,7 +139,7 @@ pub enum Commands {
         #[arg(long, value_name = "FILE")]
         graph_output: Option<PathBuf>,
 
-        /// Exclude public API from analysis
+        /// Do not report unused public declarations (unused-code), for packages whose API is used elsewhere
         #[arg(long)]
         exclude_public_api: bool,
     },
