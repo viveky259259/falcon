@@ -95,6 +95,9 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
 }
 
 fn handle_rule_docs(format: DocFormat, output: Option<PathBuf>) -> Result<()> {
+    if output.is_some() && matches!(format, DocFormat::Console) {
+        anyhow::bail!("--output writes markdown docs; add --format markdown");
+    }
     let docs = falcon::docs::rule_docs::generate_rule_docs();
     match format {
         DocFormat::Console => falcon::docs::rule_docs::print_rule_docs(&docs),
@@ -102,7 +105,8 @@ fn handle_rule_docs(format: DocFormat, output: Option<PathBuf>) -> Result<()> {
             let md = falcon::docs::rule_docs::generate_markdown_docs(&docs);
             match output {
                 Some(out) => {
-                    std::fs::write(&out, &md)?;
+                    std::fs::write(&out, &md)
+                        .map_err(|e| anyhow::anyhow!("Cannot write {}: {}", out.display(), e))?;
                     println!(
                         "  {} Rule docs written to {}",
                         "✓".green().bold(),

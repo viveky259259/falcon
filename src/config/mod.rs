@@ -1,4 +1,5 @@
 mod defaults;
+pub mod lint;
 pub mod validator;
 
 pub use defaults::*;
@@ -58,7 +59,7 @@ impl FalconConfig {
         };
         let contents = std::fs::read_to_string(&file)
             .map_err(|e| anyhow::anyhow!("Cannot read config {}: {}", file.display(), e))?;
-        Ok(serde_yaml::from_str(&contents)?)
+        Self::parse_checked(&contents, &file)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -69,11 +70,19 @@ impl FalconConfig {
         };
         if config_path.exists() {
             let contents = std::fs::read_to_string(&config_path)?;
-            let config: FalconConfig = serde_yaml::from_str(&contents)?;
-            Ok(config)
+            Self::parse_checked(&contents, &config_path)
         } else {
             Ok(FalconConfig::default())
         }
+    }
+
+    /// Parse config text, then report unknown keys and rule names (warnings,
+    /// or an error when `FALCON_STRICT_CONFIG` is set).
+    fn parse_checked(contents: &str, source: &Path) -> Result<Self> {
+        let config: FalconConfig = serde_yaml::from_str(contents)?;
+        let raw: serde_yaml::Value = serde_yaml::from_str(contents)?;
+        lint::report(source, &lint::lint(&raw, &config))?;
+        Ok(config)
     }
 }
 

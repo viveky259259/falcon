@@ -41,6 +41,7 @@ pub struct DeeplinkReport {
 }
 
 pub fn validate_deeplinks(path: &Path) -> Result<DeeplinkReport> {
+    crate::paths::require_dir(path)?;
     let mut report = DeeplinkReport {
         android_schemes: Vec::new(),
         ios_schemes: Vec::new(),
@@ -247,9 +248,11 @@ fn validate_ios_info_plist(path: &Path, report: &mut DeeplinkReport) {
     // Extract schemes
     extract_ios_schemes(&content, report, &plist_path);
 
-    // Check for Associated Domains
+    // Check for Associated Domains. The entitlement lives in the Runner's
+    // .entitlements files, not in Info.plist.
     if !content.contains("NSAppTransportSecurity")
         && !content.contains("com.apple.developer.associated-domains")
+        && !has_associated_domains_entitlement(path)
     {
         report.issues.push(DeeplinkIssue {
             severity: DeeplinkSeverity::Info,
@@ -275,7 +278,9 @@ fn extract_ios_schemes(content: &str, report: &mut DeeplinkReport, plist_path: &
 
         if in_url_schemes {
             if line.contains("</array>") {
-                break;
+                // Each CFBundleURLTypes entry has its own schemes array.
+                in_url_schemes = false;
+                continue;
             }
             if line.contains("<string>") {
                 if let Some(start) = line.find("<string>") {
@@ -383,6 +388,13 @@ fn extract_flutter_routes(dart_file: &Path, report: &mut DeeplinkReport) {
             }
         }
 
+        // Navigator route tables: routes: { '/profile': (context) => ... }
+        if let Some(route) = route_map_key(line) {
+            if !report.flutter_routes.contains(&route) {
+                report.flutter_routes.push(route);
+            }
+        }
+
         // Look for pushNamed patterns like pushNamed('/route')
         if line.contains("pushNamed(") {
             if let Some(start) = line.find("pushNamed(") {
@@ -405,10 +417,44 @@ fn extract_flutter_routes(dart_file: &Path, report: &mut DeeplinkReport) {
     }
 }
 
+/// The route in a `'/path': (context) => ...` entry of a `routes:` map.
+fn route_map_key(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let quote = trimmed.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let rest = &trimmed[1..];
+    let end = rest.find(quote)?;
+    let route = &rest[..end];
+    let after = rest[end + 1..].trim_start();
+    (route.starts_with('/') && after.starts_with(':')).then(|| route.to_string())
+}
+
+/// Whether any `ios/Runner/*.entitlements` file declares Associated Domains.
+fn has_associated_domains_entitlement(project: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(project.join("ios/Runner")) else {
+        return false;
+    };
+    entries.filter_map(|e| e.ok()).any(|e| {
+        e.path()
+            .extension()
+            .is_some_and(|ext| ext == "entitlements")
+            && std::fs::read_to_string(e.path())
+                .is_ok_and(|c| c.contains("com.apple.developer.associated-domains"))
+    })
+}
+
 fn validate_cross_platform_consistency(report: &mut DeeplinkReport) {
     // Check for scheme mismatches between iOS and Android
-    let android_set: HashSet<_> = report.android_schemes.iter().cloned().collect();
-    let ios_set: HashSet<_> = report.ios_schemes.iter().cloned().collect();
+    // http/https on Android are App Links; iOS serves those as Universal Links
+    // through Associated Domains, never as CFBundleURLSchemes, so only custom
+    // schemes are compared.
+    let custom = |s: &&String| !matches!(s.as_str(), "http" | "https");
+    let android_set: HashSet<_> = report
+        .android_schemes
+        .iter()
+        .filter(custom)
+        .cloned()
+        .collect();
+    let ios_set: HashSet<_> = report.ios_schemes.iter().filter(custom).cloned().collect();
 
     if !android_set.is_empty() && !ios_set.is_empty() {
         let intersection = android_set.intersection(&ios_set).count();
@@ -713,6 +759,82 @@ mod tests {
             issues: Vec::new(),
             score: 100,
         }
+    }
+
+    #[test]
+    fn validate_deeplinks_rejects_missing_path() {
+        let dir = TempDir::new().unwrap();
+        let err = validate_deeplinks(&dir.path().join("missing")).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[test]
+    fn ios_schemes_read_from_every_url_type() {
+        let mut report = make_report();
+        let plist = r#"<key>CFBundleURLTypes</key>
+<array>
+  <dict>
+    <key>CFBundleURLSchemes</key>
+    <array>
+      <string>myapp</string>
+    </array>
+  </dict>
+  <dict>
+    <key>CFBundleURLSchemes</key>
+    <array>
+      <string>otherapp</string>
+    </array>
+  </dict>
+</array>"#;
+        extract_ios_schemes(plist, &mut report, Path::new("Info.plist"));
+        assert_eq!(report.ios_schemes, vec!["myapp", "otherapp"]);
+    }
+
+    #[test]
+    fn app_link_https_scheme_is_not_a_cross_platform_mismatch() {
+        let mut report = make_report();
+        report.android_schemes = vec!["https".into(), "myapp".into()];
+        report.ios_schemes = vec!["myapp".into()];
+        report.flutter_routes = vec!["/".into()];
+        validate_cross_platform_consistency(&mut report);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn navigator_route_table_counts_as_routes() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("main.dart");
+        std::fs::write(
+            &file,
+            "MaterialApp(routes: {\n  '/': (c) => const Home(),\n  \"/profile\": (c) => const P(),\n});\nfinal m = {'key': 1};\n",
+        )
+        .unwrap();
+        let mut report = make_report();
+        extract_flutter_routes(&file, &mut report);
+        assert_eq!(report.flutter_routes, vec!["/", "/profile"]);
+    }
+
+    #[test]
+    fn associated_domains_entitlement_satisfies_universal_links_check() {
+        let dir = TempDir::new().unwrap();
+        let runner = dir.path().join("ios/Runner");
+        std::fs::create_dir_all(&runner).unwrap();
+        std::fs::write(
+            runner.join("Info.plist"),
+            "<key>CFBundleURLTypes</key><key>CFBundleURLSchemes</key>",
+        )
+        .unwrap();
+        std::fs::write(
+            runner.join("Runner.entitlements"),
+            "<key>com.apple.developer.associated-domains</key>",
+        )
+        .unwrap();
+        let mut report = make_report();
+        validate_ios_info_plist(dir.path(), &mut report);
+        assert!(report
+            .issues
+            .iter()
+            .all(|i| i.category != "Missing Universal Links Config"));
     }
 
     fn make_issue(severity: DeeplinkSeverity) -> DeeplinkIssue {

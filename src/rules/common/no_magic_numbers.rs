@@ -71,20 +71,11 @@ impl Rule for NoMagicNumbers {
                 return;
             }
 
-            if let Some(parent) = node.parent() {
-                if parent.kind() == "initialized_variable_definition" {
-                    if let Some(grandparent) = parent.parent() {
-                        let gp_text = &source[grandparent.byte_range()];
-                        if gp_text.trim_start().starts_with("const")
-                            || gp_text.trim_start().starts_with("final")
-                        {
-                            return;
-                        }
-                    }
-                }
-                if parent.kind() == "enum_constant" {
-                    return;
-                }
+            if is_named_constant_value(node) {
+                return;
+            }
+            if node.parent().is_some_and(|p| p.kind() == "enum_constant") {
+                return;
             }
 
             let text = &source[node.byte_range()];
@@ -121,6 +112,83 @@ impl Rule for NoMagicNumbers {
 
         issues
     }
+}
+
+/// Declaration nodes whose initializer gives a literal a name.
+const DECL_ITEM_KINDS: &[&str] = &[
+    "initialized_variable_definition",
+    "static_final_declaration",
+    "initialized_identifier",
+];
+
+/// True when the literal is the value of a named `const`/`final`
+/// declaration (`static const double kMax = 1e15;`), which is exactly the
+/// fix this rule asks for. Any literal inside a `const` initializer is named
+/// (`const kPad = EdgeInsets.all(12);`); a `final` only names a literal that
+/// is its whole initializer, so `final p = EdgeInsets.all(16);` still fires.
+fn is_named_constant_value(node: Node) -> bool {
+    let mut direct = node;
+    while let Some(p) = direct.parent() {
+        if matches!(p.kind(), "unary_expression" | "parenthesized_expression") {
+            direct = p;
+        } else {
+            break;
+        }
+    }
+    if let Some(p) = direct.parent() {
+        if DECL_ITEM_KINDS.contains(&p.kind()) && declaration_keyword(p).is_some() {
+            return true;
+        }
+    }
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        if DECL_ITEM_KINDS.contains(&n.kind()) {
+            return declaration_keyword(n) == Some("const");
+        }
+        cur = n.parent();
+    }
+    false
+}
+
+/// Returns `const` or `final` when the declaration item is declared with one.
+fn declaration_keyword(item: Node) -> Option<&'static str> {
+    let keyword = |n: Node| match n.kind() {
+        "const" => Some("const"),
+        "final" => Some("final"),
+        _ => None,
+    };
+    if item.kind() == "initialized_variable_definition" {
+        let mut cursor = item.walk();
+        return item.children(&mut cursor).find_map(keyword);
+    }
+    // `static_final_declaration` / `initialized_identifier` sit in a list whose
+    // preceding siblings carry the modifiers and type.
+    let list = item.parent()?;
+    let mut prev = list.prev_sibling();
+    while let Some(n) = prev {
+        if let Some(k) = keyword(n) {
+            return Some(k);
+        }
+        let modifier_or_type = matches!(
+            n.kind(),
+            "static"
+                | "late"
+                | "external"
+                | "covariant"
+                | "abstract"
+                | "type_identifier"
+                | "type_arguments"
+                | "nullable_type"
+                | "?"
+                | "function_type"
+                | "void_type"
+        );
+        if !modifier_or_type {
+            return None;
+        }
+        prev = n.prev_sibling();
+    }
+    None
 }
 
 fn is_http_status_code(num: i64) -> bool {

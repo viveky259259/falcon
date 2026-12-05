@@ -156,6 +156,8 @@ What the running-app tools have been run on:
 | Flutter web | `screenshot` is not supported; the other tools are not tested |
 | Profile and release builds | `widget_tree` and `interact` do not work; they need a debug build |
 
+Every MCP call is recorded under `.falcon-data/sessions/`. `falcon x session report .` turns the newest session into a page: each step Falcon took, with its arguments, results, timing and screenshots. The same view runs inside Flutter DevTools as a **Falcon** tab, live while the agent works, when the app has `falcon_cli` as a dev dependency. See [docs/mcp.md](docs/mcp.md#session-recording-and-report).
+
 Falcon runs the app, sends taps and text, returns the logs, reloads and runs tests. It does not write the fix: the agent does, with its own editing tools. The evidence page lists what one recorded run does and does not show.
 
 ## CI/CD Integration

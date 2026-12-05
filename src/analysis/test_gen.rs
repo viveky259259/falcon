@@ -1,7 +1,8 @@
 //! Generate meaningful test stubs from code analysis.
 
 use colored::Colorize;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// A generated test case stub.
 #[derive(Debug, Clone)]
@@ -36,9 +37,28 @@ impl std::fmt::Display for TestCategory {
     }
 }
 
+/// The directory generated test paths are relative to.
+///
+/// For a project directory that is the directory itself. For a single Dart
+/// file it is the nearest ancestor holding a `pubspec.yaml` (or the file's
+/// folder), so `lib/a.dart` still maps to `test/a_test.dart` instead of an
+/// empty path.
+pub fn output_root(root: &Path) -> PathBuf {
+    if !root.is_file() {
+        return root.to_path_buf();
+    }
+    let parent = root.parent().unwrap_or(Path::new("."));
+    parent
+        .ancestors()
+        .find(|dir| dir.join("pubspec.yaml").is_file())
+        .unwrap_or(parent)
+        .to_path_buf()
+}
+
 /// Generate test stubs for Dart files in a project.
 pub fn generate_test_stubs(root: &Path) -> Vec<TestStub> {
     let mut stubs = Vec::new();
+    let base = output_root(root);
 
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
@@ -47,7 +67,9 @@ pub fn generate_test_stubs(root: &Path) -> Vec<TestStub> {
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
         .filter(|e| {
             let p = crate::paths::slash(e.path());
-            !p.contains("/test/") && !p.contains(".g.dart") && !p.contains(".freezed.dart")
+            !crate::paths::in_test_dir(root, e.path())
+                && !p.contains(".g.dart")
+                && !p.contains(".freezed.dart")
         })
     {
         let source = match std::fs::read_to_string(entry.path()) {
@@ -55,12 +77,7 @@ pub fn generate_test_stubs(root: &Path) -> Vec<TestStub> {
             Err(_) => continue,
         };
 
-        let rel = entry
-            .path()
-            .strip_prefix(root)
-            .unwrap_or(entry.path())
-            .to_string_lossy()
-            .to_string();
+        let rel = crate::paths::slash(entry.path().strip_prefix(&base).unwrap_or(entry.path()));
 
         if let Some(stub) = generate_stub_for_file(&rel, &source) {
             if !stub.test_cases.is_empty() {
@@ -72,112 +89,207 @@ pub fn generate_test_stubs(root: &Path) -> Vec<TestStub> {
     stubs
 }
 
+/// What a `class` line declares, as far as test generation cares.
+#[derive(PartialEq)]
+enum ClassKind {
+    /// A widget that can be pumped and found by type.
+    Widget,
+    /// The `State<T>` half of a stateful widget: private, not a widget. Holds
+    /// the widget it belongs to.
+    State(String),
+    /// Anything else: a service, model, notifier...
+    Plain,
+}
+
+const WIDGET_BASES: &[&str] = &[
+    "StatelessWidget",
+    "StatefulWidget",
+    "ConsumerWidget",
+    "ConsumerStatefulWidget",
+    "HookWidget",
+    "HookConsumerWidget",
+];
+
+fn parse_class_decl(trimmed: &str) -> Option<(String, ClassKind)> {
+    if !trimmed.starts_with("class ") {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let name = parts.get(1)?.trim_end_matches('{').split('<').next()?;
+    let base = parts
+        .iter()
+        .position(|p| *p == "extends")
+        .and_then(|i| parts.get(i + 1))
+        .map_or("", |b| b.trim_end_matches('{'));
+    let state_of = base
+        .strip_prefix("State<")
+        .or_else(|| base.strip_prefix("ConsumerState<"))
+        .and_then(|rest| rest.strip_suffix('>'));
+    let kind = if WIDGET_BASES.contains(&base) {
+        ClassKind::Widget
+    } else if let Some(widget) = state_of {
+        ClassKind::State(widget.to_string())
+    } else {
+        ClassKind::Plain
+    };
+    Some((name.to_string(), kind))
+}
+
+/// True when this line of a widget class shows its constructor needs
+/// arguments, so `Widget()` in a render test would not compile.
+fn constructor_needs_args(trimmed: &str, class_name: &str) -> bool {
+    if trimmed.contains("required this.") || trimmed.contains("required super.") {
+        return true;
+    }
+    trimmed
+        .trim_start_matches("const ")
+        .strip_prefix(class_name)
+        .and_then(|rest| rest.strip_prefix('('))
+        .is_some_and(|args| args.split('{').next().unwrap_or("").contains("this."))
+}
+
+fn render_test(name: &str) -> TestCase {
+    TestCase {
+        name: format!("renders {} correctly", name),
+        body: format!(
+            "    await tester.pumpWidget(MaterialApp(home: {}()));\n    expect(find.byType({}), findsOneWidget);",
+            name, name
+        ),
+        category: TestCategory::Widget,
+    }
+}
+
+/// `lib/a/b.dart` → `test/a/b_test.dart`; only the `lib` directory itself is
+/// swapped, never a `lib/` that happens to end another folder name.
+fn test_file_for(file_path: &str) -> String {
+    let mapped = if let Some(rest) = file_path.strip_prefix("lib/") {
+        format!("test/{}", rest)
+    } else if let Some((pkg, rest)) = file_path.split_once("/lib/") {
+        format!("{}/test/{}", pkg, rest)
+    } else {
+        format!("test/{}", file_path)
+    };
+    let stem = mapped.strip_suffix(".dart").unwrap_or(&mapped);
+    format!("{}_test.dart", stem)
+}
+
 fn generate_stub_for_file(file_path: &str, source: &str) -> Option<TestStub> {
     let mut test_cases = Vec::new();
     let mut class_name = String::new();
-
-    let is_widget = source.contains("StatelessWidget") || source.contains("StatefulWidget");
-    let _is_service = file_path.contains("service") || file_path.contains("repository");
+    let mut group_name = String::new();
+    let mut class_kind = ClassKind::Plain;
+    // Widgets whose constructor needs arguments, and widgets already given a
+    // render test.
+    let mut needs_args: HashSet<String> = HashSet::new();
+    let mut rendered: HashSet<String> = HashSet::new();
 
     for line in source.lines() {
         let trimmed = line.trim();
 
-        if trimmed.starts_with("class ") {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() > 1 {
-                class_name = parts[1]
-                    .trim_end_matches('{')
-                    .trim_end_matches('<')
-                    .to_string();
-            }
+        if let Some((name, kind)) = parse_class_decl(trimmed) {
+            class_name = name;
+            class_kind = kind;
+            continue;
         }
-
         if class_name.is_empty() {
             continue;
         }
-
-        if (trimmed.starts_with("Future<")
-            || trimmed.starts_with("void ")
-            || trimmed.starts_with("String ")
-            || trimmed.starts_with("int ")
-            || trimmed.starts_with("bool "))
-            && trimmed.contains('(')
-            && !trimmed.starts_with("//")
-        {
-            let method_name = extract_method_name(trimmed);
-            if let Some(name) = method_name {
-                if name.starts_with('_')
-                    || name == "build"
-                    || name == "initState"
-                    || name == "dispose"
-                {
-                    continue;
-                }
-                let Some(args) = sample_call_arguments(trimmed) else {
-                    continue;
-                };
-
-                if is_widget {
-                    test_cases.push(TestCase {
-                        name: format!("renders {} correctly", class_name),
-                        body: format!(
-                            "    await tester.pumpWidget(MaterialApp(home: {}()));\n    expect(find.byType({}), findsOneWidget);",
-                            class_name, class_name
-                        ),
-                        category: TestCategory::Widget,
-                    });
-                    break;
-                }
-
-                if trimmed.contains("Future<") {
-                    let body = if trimmed.starts_with("Future<void>") {
-                        format!(
-                            "    final sut = {}();\n    await sut.{}({});\n    expect(true, isTrue);",
-                            class_name, name, args
-                        )
-                    } else {
-                        format!(
-                            "    final sut = {}();\n    final result = await sut.{}({});\n    expect(result, isNotNull);",
-                            class_name, name, args
-                        )
-                    };
-                    test_cases.push(TestCase {
-                        name: format!("{} completes successfully", name),
-                        body,
-                        category: TestCategory::Unit,
-                    });
-                } else if trimmed.starts_with("void ") {
-                    test_cases.push(TestCase {
-                        name: format!("{} runs without throwing", name),
-                        body: format!(
-                            "    final sut = {}();\n    sut.{}({});\n    expect(true, isTrue);",
-                            class_name, name, args
-                        ),
-                        category: TestCategory::Unit,
-                    });
-                } else {
-                    test_cases.push(TestCase {
-                        name: format!("{} returns expected result", name),
-                        body: format!(
-                            "    final sut = {}();\n    final result = sut.{}({});\n    expect(result, isNotNull);",
-                            class_name, name, args
-                        ),
-                        category: TestCategory::Unit,
-                    });
-                }
-            }
+        if class_kind == ClassKind::Widget && constructor_needs_args(trimmed, &class_name) {
+            needs_args.insert(class_name.clone());
         }
-    }
 
-    let test_file = file_path
-        .replace("lib/", "test/")
-        .replace(".dart", "_test.dart");
+        let Some(case) = method_test_case(trimmed, &class_name) else {
+            continue;
+        };
+        // A public, callable method on a widget (or its State) earns the
+        // widget one render test. Pump the widget itself: the State class is
+        // private and is not a widget.
+        let widget = match &class_kind {
+            ClassKind::Plain => {
+                test_cases.push(case);
+                if group_name.is_empty() {
+                    group_name = class_name.clone();
+                }
+                continue;
+            }
+            ClassKind::Widget => class_name.clone(),
+            ClassKind::State(widget) => widget.clone(),
+        };
+        if widget.starts_with('_')
+            || needs_args.contains(&widget)
+            || !rendered.insert(widget.clone())
+        {
+            continue;
+        }
+        if group_name.is_empty() {
+            group_name = widget.clone();
+        }
+        test_cases.push(render_test(&widget));
+    }
+    if group_name.is_empty() {
+        group_name = class_name;
+    }
 
     Some(TestStub {
         target_file: file_path.to_string(),
-        test_file,
-        class_name,
+        test_file: test_file_for(file_path),
+        class_name: group_name,
         test_cases,
+    })
+}
+
+/// A unit test for one line of a plain class, when the line declares a public
+/// method whose arguments can be filled with sample values.
+fn method_test_case(trimmed: &str, class_name: &str) -> Option<TestCase> {
+    let declares_method = (trimmed.starts_with("Future<")
+        || trimmed.starts_with("void ")
+        || trimmed.starts_with("String ")
+        || trimmed.starts_with("int ")
+        || trimmed.starts_with("bool "))
+        && trimmed.contains('(');
+    if !declares_method {
+        return None;
+    }
+    let name = extract_method_name(trimmed)?;
+    if name.starts_with('_') || name == "build" || name == "initState" || name == "dispose" {
+        return None;
+    }
+    let args = sample_call_arguments(trimmed)?;
+
+    let (test_name, body) = if trimmed.contains("Future<") {
+        let body = if trimmed.starts_with("Future<void>") {
+            format!(
+                "    final sut = {}();\n    await sut.{}({});\n    expect(true, isTrue);",
+                class_name, name, args
+            )
+        } else {
+            format!(
+                "    final sut = {}();\n    final result = await sut.{}({});\n    expect(result, isNotNull);",
+                class_name, name, args
+            )
+        };
+        (format!("{} completes successfully", name), body)
+    } else if trimmed.starts_with("void ") {
+        (
+            format!("{} runs without throwing", name),
+            format!(
+                "    final sut = {}();\n    sut.{}({});\n    expect(true, isTrue);",
+                class_name, name, args
+            ),
+        )
+    } else {
+        (
+            format!("{} returns expected result", name),
+            format!(
+                "    final sut = {}();\n    final result = sut.{}({});\n    expect(result, isNotNull);",
+                class_name, name, args
+            ),
+        )
+    };
+    Some(TestCase {
+        name: test_name,
+        body,
+        category: TestCategory::Unit,
     })
 }
 
@@ -326,4 +438,102 @@ pub fn print_test_gen_summary(stubs: &[TestStub]) {
         }
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME_SCREEN: &str = r#"
+class HomeScreen extends StatefulWidget {
+  @override
+  _HomeScreenState createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  Future<void> load() async {}
+}
+"#;
+
+    #[test]
+    fn stateful_widget_test_targets_the_widget_not_its_state() {
+        let stub = generate_stub_for_file("lib/home.dart", HOME_SCREEN).unwrap();
+        let names: Vec<_> = stub.test_cases.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["renders HomeScreen correctly"]);
+        assert!(!stub.test_cases[0].body.contains("_HomeScreenState"));
+        assert_eq!(stub.class_name, "HomeScreen");
+    }
+
+    #[test]
+    fn non_widget_class_in_a_widget_file_gets_unit_tests() {
+        let source = r#"
+class Counter extends ChangeNotifier {
+  void inc() {}
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+  void refresh() {}
+}
+"#;
+        let stub = generate_stub_for_file("lib/main.dart", source).unwrap();
+        let names: Vec<_> = stub.test_cases.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["inc runs without throwing", "renders MyApp correctly"]
+        );
+        assert!(matches!(stub.test_cases[0].category, TestCategory::Unit));
+        assert!(!stub.test_cases[1].body.contains("Counter()"));
+    }
+
+    #[test]
+    fn widget_without_public_methods_is_left_to_golden_tests() {
+        let source = "class Logo extends StatelessWidget {\n  const Logo({super.key});\n}\n";
+        let stub = generate_stub_for_file("lib/logo.dart", source).unwrap();
+        assert!(stub.test_cases.is_empty(), "{:?}", stub.test_cases);
+    }
+
+    #[test]
+    fn widget_with_required_arguments_gets_no_render_test() {
+        let source = r#"
+class Greeting extends StatelessWidget {
+  const Greeting({
+    super.key,
+    required this.name,
+  });
+  final String name;
+  void wave() {}
+}
+"#;
+        let stub = generate_stub_for_file("lib/greeting.dart", source).unwrap();
+        assert!(stub.test_cases.is_empty(), "{:?}", stub.test_cases);
+    }
+
+    #[test]
+    fn test_path_only_swaps_the_lib_directory() {
+        assert_eq!(
+            test_file_for("lib/calib/glib/x.dart"),
+            "test/calib/glib/x_test.dart"
+        );
+        assert_eq!(
+            test_file_for("packages/core/lib/a.dart"),
+            "packages/core/test/a_test.dart"
+        );
+    }
+
+    #[test]
+    fn single_file_maps_relative_to_its_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib").join("services");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(tmp.path().join("pubspec.yaml"), "name: app\n").unwrap();
+        let file = lib.join("api.dart");
+        std::fs::write(&file, "class Api {\n  Future<void> load() async {}\n}\n").unwrap();
+
+        let stubs = generate_test_stubs(&file);
+        assert_eq!(stubs.len(), 1);
+        assert_eq!(stubs[0].target_file, "lib/services/api.dart");
+        assert_eq!(stubs[0].test_file, "test/services/api_test.dart");
+        assert_eq!(output_root(&file), tmp.path());
+    }
 }

@@ -336,6 +336,53 @@ Every call has a deadline. Over the HTTP bridge (`falcon x api`) the
 running-app tools are not listed, and calls to them are refused.
 `generate_tests` previews there but can't write.
 
+## Session recording and report
+
+`falcon-mcp` records every tool call to `<project>/.falcon-data/sessions/<id>/`:
+
+| File | Contents |
+|---|---|
+| `session.json` | Start and end time, MCP client name and version, Falcon version, project, the app's theme colour, the live server URL |
+| `events.jsonl` | One line per call: tool, arguments, ok/failed, start time, duration, result (results over 256 KB are stored truncated) |
+| `images/` | PNGs the tools returned (`screenshot`, `journey`), named by call number |
+
+The project is the nearest folder with a `pubspec.yaml` above the first `path` argument, or the server's working directory when it is a Flutter project. Calls made before the project is known are kept in memory and written once it is.
+
+Render a session as a DevTools-style page:
+
+```bash
+falcon x session list .               # sessions in this project, newest first
+falcon x session report .             # newest session -> <session>/report.html
+falcon x session report <session-dir> --out run.html   # single file with screenshots inlined
+falcon x session report . --json      # the page's data as JSON
+```
+
+The page is one HTML file with no network requests. It has three tabs:
+
+- **Overview**: call count and failures, tools used out of all 20, session length, screenshots and log errors. A "What Falcon found" section pulls numbers out of the results: score over time, lint and review issue counts, verify pass/fail, widget rebuilds, journey frames, reloads, generated tests and interactions. Workflow coverage shows each stage from the server instructions, with tools never called greyed out. A timeline shows every call by start time and duration.
+- **Steps**: every call in order, filterable by text, stage or failures, with arguments, the result as a collapsible tree, and screenshots. Use <kbd>↑</kbd>/<kbd>↓</kbd> or <kbd>j</kbd>/<kbd>k</kbd> to move and <kbd>/</kbd> to search. `#steps/<n>` links to a call.
+- **Screenshots**: every image from the session; click one to open its call.
+
+The page takes its colours from the app it is about. Falcon reads the app's theme colour from `lib/` (`ColorScheme.fromSeed(seedColor:)`, `colorSchemeSeed:`, `ColorScheme(primary:)`, `primaryColor:` or `primarySwatch:`, written as `Colors.*`, `Color(0x…)`, `Color.fromARGB`/`fromRGBO` or a constant holding one) and derives the accent and tinted surfaces from it, in light and dark. The header shows the colour and the line it came from. With no theme colour found, the page uses Falcon's default palette.
+
+### In Flutter DevTools
+
+The `falcon_cli` package ships a DevTools extension that shows the same page as a **Falcon** tab:
+
+1. `dart pub add dev:falcon_cli` in the app.
+2. Open DevTools for the running app, click the extensions (puzzle) icon and enable `package:falcon_cli`. DevTools saves this in `devtools_options.yaml`.
+3. Open the **Falcon** tab. It opens the newest session for the connected app's project and adds calls as the agent makes them. The dropdown switches between sessions; the arrow button opens the page in a browser.
+
+The tab reads from a session server on `127.0.0.1`. `falcon-mcp` starts one while it records (first free port from 9187; its URL is in `session.json` as `server_url`). For sessions from earlier runs, start one yourself:
+
+```bash
+falcon x session serve .            # http://127.0.0.1:9187/ (first free port from 9187)
+```
+
+The server is read-only and loopback-only. It refuses requests whose `Host` is not a loopback name, sends CORS headers only to `localhost`/`127.0.0.1` origins (so other web pages cannot read the data), and lets only local pages frame the session page. The extension does not need a running app: recorded sessions open without one.
+
+Set `FALCON_SESSION_LOG=0` to turn recording off, `FALCON_SESSION_DIR=<dir>` to write sessions somewhere else, or `FALCON_SESSION_SERVER=0` to record without starting the server. Recordings can contain source paths, app text and screenshots, so add `.falcon-data/` to `.gitignore` if you don't want them committed.
+
 ## Prompts and resources
 
 `prompts/list` offers two workflows:
