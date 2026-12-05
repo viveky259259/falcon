@@ -421,10 +421,12 @@ fn test_ai_report_provenance_stats() {
     std::fs::create_dir_all(&lib).unwrap();
     std::fs::write(lib.join("a.dart"), "class A {}\n").unwrap();
     std::fs::write(
-        lib.join("b.g.dart"),
+        lib.join("b.mapper.dart"),
         "// GENERATED CODE - DO NOT MODIFY BY HAND\nclass B {}\n",
     )
     .unwrap();
+    // `*.g.dart` is in Falcon's default `exclude`, so it is not counted.
+    std::fs::write(lib.join("c.g.dart"), "class C {}\n").unwrap();
 
     std::fs::write(
         tmp.path().join("falcon.yaml"),
@@ -433,7 +435,8 @@ fn test_ai_report_provenance_stats() {
     .unwrap();
 
     let report = falcon::ai_score::report::generate_ai_report(tmp.path()).unwrap();
-    assert!(report.provenance.total_files >= 2);
+    assert_eq!(report.provenance.total_files, 2);
+    assert_eq!(report.provenance.codegen_pct, 50.0);
 }
 
 // ─── Integration: Print functions don't panic ───────────────────────────────
