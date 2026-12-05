@@ -2395,11 +2395,21 @@ fn handle_benchmark_db(path: PathBuf, tool: Option<String>, summary: bool) -> Re
     Ok(())
 }
 
+/// Fail with a clear error when a command's input path is missing, instead of
+/// scanning nothing and reporting a clean result with exit code 0.
+fn require_path(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("Path does not exist: {}", path.display());
+    }
+    Ok(())
+}
+
 fn handle_refactor_sim(
     path: PathBuf,
     scenario: falcon::analysis::refactor_sim::RefactorScenario,
     json: bool,
 ) -> Result<()> {
+    require_path(&path)?;
     let impact = falcon::analysis::refactor_sim::simulate_refactor(&path, &scenario)?;
     if json {
         let j = serde_json::to_string_pretty(&impact)?;
@@ -2411,13 +2421,15 @@ fn handle_refactor_sim(
 }
 
 fn handle_test_gen(path: PathBuf, write: bool) -> Result<()> {
+    require_path(&path)?;
     let stubs = falcon::analysis::test_gen::generate_test_stubs(&path);
     falcon::analysis::test_gen::print_test_gen_summary(&stubs);
 
     if write {
         let mut written = 0;
+        let base = falcon::analysis::test_gen::output_root(&path);
         for stub in &stubs {
-            let test_path = path.join(&stub.test_file);
+            let test_path = base.join(&stub.test_file);
             if !test_path.exists() && !stub.test_cases.is_empty() {
                 if let Some(parent) = test_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -2434,6 +2446,7 @@ fn handle_test_gen(path: PathBuf, write: bool) -> Result<()> {
 }
 
 fn handle_vuln_scan(path: PathBuf) -> Result<()> {
+    require_path(&path)?;
     let findings = falcon::analysis::vuln_radar::scan_vulnerabilities(&path);
     falcon::analysis::vuln_radar::print_vuln_report(&findings);
     if findings
@@ -2446,6 +2459,7 @@ fn handle_vuln_scan(path: PathBuf) -> Result<()> {
 }
 
 fn handle_ai_profile(path: PathBuf) -> Result<()> {
+    require_path(&path)?;
     let db = falcon::ai_score::benchmark_db::load_benchmark_db(&path)?;
     let profiles = falcon::ai_score::ai_profiling::build_tool_profiles(&db);
     falcon::ai_score::ai_profiling::print_tool_profiles(&profiles);
@@ -2453,6 +2467,7 @@ fn handle_ai_profile(path: PathBuf) -> Result<()> {
 }
 
 fn handle_discover_rules(path: PathBuf) -> Result<()> {
+    require_path(&path)?;
     let rules = falcon::ai_score::auto_rules::discover_patterns(&path);
     falcon::ai_score::auto_rules::print_proposed_rules(&rules);
     Ok(())
@@ -2536,6 +2551,7 @@ fn handle_predict(path: PathBuf, json: bool) -> Result<()> {
 }
 
 fn handle_upgrade_check(path: PathBuf) -> Result<()> {
+    require_path(&path)?;
     let findings = falcon::analysis::upgrade_check::check_upgrade_compatibility(&path);
     falcon::analysis::upgrade_check::print_compat_report(&findings);
     if findings.iter().any(|f| f.removed_in.is_some()) {
@@ -2682,6 +2698,9 @@ fn handle_ai_score(path: PathBuf, badge: bool, json: bool) -> Result<()> {
 }
 
 fn handle_ai_report(path: PathBuf, format: DocFormat, output: Option<PathBuf>) -> Result<()> {
+    if output.is_some() && matches!(format, DocFormat::Console) {
+        anyhow::bail!("--output writes markdown; add --format markdown");
+    }
     let report = falcon::ai_score::report::generate_ai_report(&path)?;
     match format {
         DocFormat::Console => falcon::ai_score::report::print_ai_report(&report),
@@ -2689,7 +2708,8 @@ fn handle_ai_report(path: PathBuf, format: DocFormat, output: Option<PathBuf>) -
             let md = falcon::ai_score::report::generate_markdown_report(&report);
             match output {
                 Some(out) => {
-                    std::fs::write(&out, &md)?;
+                    std::fs::write(&out, &md)
+                        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", out.display(), e))?;
                     println!(
                         "  {} AI report written to {}",
                         "✓".green().bold(),
@@ -2704,6 +2724,7 @@ fn handle_ai_report(path: PathBuf, format: DocFormat, output: Option<PathBuf>) -
 }
 
 fn handle_provenance(path: PathBuf, verbose: bool) -> Result<()> {
+    require_path(&path)?;
     let results = falcon::ai_score::provenance::analyze_project_provenance(&path)?;
     let summary = falcon::ai_score::provenance::summarize_provenance(&results);
     falcon::ai_score::provenance::print_provenance_summary(&summary);
@@ -2713,12 +2734,18 @@ fn handle_provenance(path: PathBuf, verbose: bool) -> Result<()> {
             .iter()
             .filter(|r| r.origin == falcon::ai_score::provenance::CodeOrigin::LikelyAiGenerated)
             .collect();
-        if !ai_files.is_empty() {
+        if ai_files.is_empty() {
+            println!("  No files with AI-generation signals.");
+            println!();
+        } else {
             println!("  Files with AI-generation signals:");
             for f in &ai_files {
-                let rel = std::path::Path::new(&f.file)
-                    .strip_prefix(&path)
-                    .unwrap_or(std::path::Path::new(&f.file));
+                let file = std::path::Path::new(&f.file);
+                // A single-file PATH strips to an empty string; show its name.
+                let rel = match file.strip_prefix(&path) {
+                    Ok(rel) if !rel.as_os_str().is_empty() => rel,
+                    _ => file.file_name().map(Path::new).unwrap_or(file),
+                };
                 println!(
                     "    {} {} ({:.0}% confidence)",
                     "→".bright_yellow(),
@@ -2812,6 +2839,7 @@ fn handle_ai(action: AiAction) -> Result<()> {
             println!("  Supported providers: openai, anthropic, gemini, local (Ollama), embedded (in-process SLM)");
         }
         AiAction::Status { path } => {
+            require_path(&path)?;
             let config = FalconConfig::load(&path)?;
             let ai = &config.ai;
             println!();
