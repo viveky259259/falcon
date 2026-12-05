@@ -177,13 +177,17 @@ fn to_action(a: &InteractArgs) -> Result<Action, String> {
 /// The actions of a `steps` call. Each step is a single action: no nested
 /// `steps`, and no `attach`, `path` or `screen` of its own.
 fn to_steps(a: &InteractArgs) -> Result<Vec<Action>, String> {
-    if a.steps.is_empty() {
+    steps_to_actions(&a.steps)
+}
+
+fn steps_to_actions(steps: &[InteractArgs]) -> Result<Vec<Action>, String> {
+    if steps.is_empty() {
         return Err("`steps` needs a non-empty `steps` list".to_string());
     }
-    if a.steps.len() > MAX_STEPS {
+    if steps.len() > MAX_STEPS {
         return Err(format!("`steps` runs at most {MAX_STEPS} steps per call"));
     }
-    a.steps
+    steps
         .iter()
         .enumerate()
         .map(|(i, step)| {
@@ -198,6 +202,27 @@ fn to_steps(a: &InteractArgs) -> Result<Vec<Action>, String> {
             to_action(step).map_err(|e| format!("step {i}: {e}"))
         })
         .collect()
+}
+
+/// Parse a `steps` list given to another tool (`tree_diff`, `app_metrics`,
+/// `journey`), with the same rules as `interact`'s own `steps`.
+pub fn parse_steps(steps: &[Value]) -> Result<Vec<Action>, String> {
+    let args: Vec<InteractArgs> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, v)| serde_json::from_value(v.clone()).map_err(|e| format!("step {i}: {e}")))
+        .collect::<Result<_, _>>()?;
+    steps_to_actions(&args)
+}
+
+/// JSON schema for a `steps` list on tools that record over a window.
+pub fn steps_schema(when: &str) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": MAX_STEPS,
+        "description": format!("Steps to perform in the app {when}, each like an `interact` call's arguments, e.g. [{{\"action\": \"tap\", \"find\": {{\"key\": \"btn_1\"}}}}]. For clients that make one call at a time and so can't act during the window themselves."),
+        "items": { "type": "object", "required": ["action"] }
+    })
 }
 
 pub fn execute(args: &Value, trust: Trust) -> Result<Value, String> {

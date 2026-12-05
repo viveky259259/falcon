@@ -413,6 +413,16 @@ impl VmServiceClient {
         .await
     }
 
+    /// The allocation profile after a full garbage collection, so it counts
+    /// only objects still reachable.
+    pub async fn get_allocation_profile_after_gc(&self) -> Result<Value> {
+        self.call(
+            "getAllocationProfile",
+            json!({"isolateId": self.isolate_id, "gc": true}),
+        )
+        .await
+    }
+
     pub async fn get_process_memory_usage(&self) -> Result<Value> {
         self.call("getProcessMemoryUsage", json!({})).await
     }
