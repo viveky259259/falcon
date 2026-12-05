@@ -110,6 +110,11 @@ pub fn record(
     }
 }
 
+/// The folder this process is recording into, once the project is known.
+pub fn current_dir() -> Option<PathBuf> {
+    state().lock().ok().and_then(|s| s.dir.clone())
+}
+
 /// Mark the session as ended (called when the server shuts down).
 pub fn finish() {
     let Ok(s) = state().lock() else { return };
@@ -172,11 +177,13 @@ fn build_event(
         Err(e) => (false, Value::String(e.clone())),
     };
     let images = take_images(&mut result);
+    let (args, withheld) = super::redact::redact_args(tool, args);
+    let result = super::redact::scrub_value(result, &withheld);
     let (result, result_truncated) = cap_result(result);
     let event = SessionEvent {
         seq,
         tool: tool.to_string(),
-        args: args.clone(),
+        args,
         ok,
         started_unix_ms: unix_ms(started),
         duration_ms: duration.as_millis(),

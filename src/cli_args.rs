@@ -468,12 +468,18 @@ pub enum Commands {
         /// Output file path for the PNG
         #[arg(short, long, default_value = "falcon-screenshot.png")]
         out: PathBuf,
-        /// Target device ID for the `flutter screenshot` device-capture fallback
+        /// Device ID (from `flutter devices`) for native capture and for the
+        /// `flutter screenshot` device-capture fallback
         #[arg(long, conflicts_with = "window")]
         device: Option<String>,
         /// Capture the macOS app window rather than the Flutter-rendered app
         #[arg(long, conflicts_with = "json")]
         window: bool,
+        /// Image source: flutter (what Flutter draws), native (the device
+        /// screen via adb, simctl or the macOS window; needs --device) or auto
+        /// (both, returning the device screen when a system dialog covers the app)
+        #[arg(long, value_enum, default_value = "flutter", conflicts_with = "window")]
+        source: falcon::runtime::combined_capture::CaptureSource,
         /// Print machine-readable capture metadata
         #[arg(long, conflicts_with = "window")]
         json: bool,
@@ -537,6 +543,13 @@ pub enum Commands {
         /// Print machine-readable JSON
         #[arg(long)]
         json: bool,
+    },
+
+    /// Run a multi-step flow (taps, typing, waits, assertions) against a running app
+    #[command(name = "flow", display_order = 8)]
+    Flow {
+        #[command(subcommand)]
+        action: FlowAction,
     },
 
     /// Audit Flutter project assets — find unused, oversized, and WebP-convertible files
@@ -1457,6 +1470,13 @@ pub enum Commands {
         root: PathBuf,
     },
 
+    /// Serve fake backend responses, optionally to a running debug app
+    #[command(name = "mock", display_order = 9)]
+    Mock {
+        #[command(subcommand)]
+        action: MockAction,
+    },
+
     /// Detect convention drift in new or changed code
     #[command(name = "drift", display_order = 4)]
     Drift {
@@ -1563,6 +1583,27 @@ pub enum Commands {
         /// automatic install.
         #[arg(long)]
         offline: bool,
+    },
+
+    /// Quick readiness check before running or screenshotting the app:
+    /// Flutter SDK, devices, project pub get state, VM Service (with
+    /// --attach) and next steps. Takes a few seconds; no screenshot.
+    Preflight {
+        /// Path to the Flutter project (defaults to current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// VM Service URI of a running debug app to check
+        #[arg(long)]
+        attach: Option<String>,
+
+        /// Skip `flutter devices` (the slowest check)
+        #[arg(long)]
+        no_devices: bool,
+
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: DoctorFormat,
     },
 
     /// Experimental / extended commands (see council roadmap)
@@ -1910,6 +1951,42 @@ pub enum PresetAction {
 }
 
 #[derive(Subcommand)]
+pub enum MockAction {
+    /// Run a mock HTTP server from a rules file until Ctrl-C
+    ///
+    /// Each rule maps method + path pattern (+ host, query) to a status,
+    /// headers, body and delay; unmatched requests pass through to the real
+    /// host. With --attach, a running debug app's dart:io HttpClient is
+    /// pointed at the server and restored on Ctrl-C.
+    Serve {
+        /// YAML or JSON rules file: a list of rules or `{ rules: [...] }`
+        #[arg(long)]
+        rules: PathBuf,
+
+        /// Host to bind to
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Port to listen on (0 picks a free one)
+        #[arg(long, default_value = "8787")]
+        port: u16,
+
+        /// Allow binding to a non-loopback host
+        #[arg(long)]
+        allow_remote: bool,
+
+        /// Where unmatched requests go when the client does not say,
+        /// e.g. https://api.example.com (the --attach hook always says)
+        #[arg(long)]
+        upstream: Option<String>,
+
+        /// VM Service URI of a running debug app to hook while serving
+        #[arg(long)]
+        attach: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum DashboardAction {
     /// Capture an analysis snapshot to history
     Snapshot {
@@ -1994,6 +2071,43 @@ pub enum AgentsAction {
         /// Overwrite existing AGENTS.md files
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FlowAction {
+    /// Run a flow file against a running debug app.
+    /// Exit code: 0 all steps passed, 1 a step failed, 2 bad flow or app unreachable.
+    Run {
+        /// Flow file (.yaml, .yml or .json)
+        file: PathBuf,
+        /// VM Service URI of the running debug app, as printed by `flutter run`
+        #[arg(long, visible_alias = "uri", value_name = "VM_SERVICE_URI")]
+        attach: Option<String>,
+        /// Flutter project directory, for the `flutter screenshot` fallback
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Device id, for the `flutter screenshot` fallback
+        #[arg(long)]
+        device: Option<String>,
+        /// Set a variable (repeatable); wins over the flow file and its env
+        #[arg(long = "var", value_name = "NAME=VALUE")]
+        vars: Vec<String>,
+        /// Directory for screenshots
+        #[arg(short, long, default_value = "falcon-flow")]
+        output_dir: PathBuf,
+        /// Also write a JUnit XML report (one test case per step) to this file
+        #[arg(long, value_name = "FILE")]
+        junit: Option<PathBuf>,
+        /// Run every step even after one fails
+        #[arg(long)]
+        continue_on_failure: bool,
+        /// Don't take a screenshot when a step fails
+        #[arg(long)]
+        no_failure_screenshots: bool,
+        /// Print the JSON result instead of the step list
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2514,6 +2628,7 @@ mod tests {
                 out,
                 device,
                 window,
+                source,
                 json,
             } => {
                 assert_eq!(path, PathBuf::from("."));
@@ -2521,10 +2636,39 @@ mod tests {
                 assert_eq!(out, PathBuf::from("falcon-screenshot.png"));
                 assert!(device.is_none());
                 assert!(!window);
+                assert_eq!(
+                    source,
+                    falcon::runtime::combined_capture::CaptureSource::Flutter
+                );
                 assert!(!json);
             }
             _ => panic!("expected screenshot command"),
         }
+    }
+
+    #[test]
+    fn screenshot_source_parses_and_conflicts_with_window() {
+        let cli = parse(&[
+            "falcon",
+            "screenshot",
+            "--source",
+            "auto",
+            "--device",
+            "emulator-5554",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Screenshot { source, device, .. } => {
+                assert_eq!(
+                    source,
+                    falcon::runtime::combined_capture::CaptureSource::Auto
+                );
+                assert_eq!(device.as_deref(), Some("emulator-5554"));
+            }
+            _ => panic!("expected screenshot command"),
+        }
+        assert!(parse(&["falcon", "screenshot", "--source", "both"]).is_err());
+        assert!(parse(&["falcon", "screenshot", "--window", "--source", "native"]).is_err());
     }
 
     #[test]

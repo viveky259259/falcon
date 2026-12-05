@@ -6,6 +6,7 @@ mod config;
 mod enterprise;
 mod environment;
 mod experimental;
+mod flow;
 mod flutter_quality;
 mod intelligence;
 mod runtime;
@@ -96,12 +97,14 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Devtools { .. }
         | Commands::Screenshot { .. }
         | Commands::Journey { .. }
+        | Commands::Flow { .. }
         | Commands::Trace { .. }
         | Commands::Workspace { .. }
         | Commands::Manage { .. }
         | Commands::Mcp
         | Commands::Session { .. }
-        | Commands::Api { .. } => CommandGroup::Runtime,
+        | Commands::Api { .. }
+        | Commands::Mock { .. } => CommandGroup::Runtime,
 
         Commands::AssetAudit { .. }
         | Commands::ThemeAudit { .. }
@@ -154,7 +157,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Partners
         | Commands::Drift { .. } => CommandGroup::Enterprise,
 
-        Commands::Doctor { .. } => CommandGroup::Environment,
+        Commands::Doctor { .. } | Commands::Preflight { .. } => CommandGroup::Environment,
 
         Commands::X { .. } => CommandGroup::Experimental,
     }
