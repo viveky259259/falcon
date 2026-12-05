@@ -850,6 +850,7 @@ fn handle_metrics(
 }
 
 fn handle_check_unused_code(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let falcon = Falcon::new(config)?;
     let issues = falcon.check_unused_code(&path)?;
@@ -863,6 +864,7 @@ fn handle_check_unused_code(path: PathBuf, format: OutputFormat, output: PathBuf
 }
 
 fn handle_check_unused_files(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let falcon = Falcon::new(config)?;
     let issues = falcon.check_unused_files(&path)?;
@@ -1359,7 +1361,17 @@ fn handle_validate(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// Fail with a clear error when a check is pointed at a path that does not
+/// exist, instead of silently reporting a clean result.
+fn require_existing_path(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("Path does not exist: {}", path.display());
+    }
+    Ok(())
+}
+
 fn handle_check_cycles(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1376,10 +1388,12 @@ fn handle_check_cycles(path: PathBuf) -> Result<()> {
     );
 
     if !issues.is_empty() {
+        // A file can sit on several cycles; count each file once.
+        let files: std::collections::HashSet<&PathBuf> = issues.iter().map(|i| &i.file).collect();
         println!(
             "{} {} files involved in cycles",
             "⚠".yellow().bold(),
-            issues.len()
+            files.len()
         );
         process::exit(1);
     }
@@ -1387,6 +1401,7 @@ fn handle_check_cycles(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_unused_params(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1404,6 +1419,7 @@ fn handle_check_unused_params(path: PathBuf, format: OutputFormat, output: PathB
 }
 
 fn handle_check_dead_code(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1485,6 +1501,7 @@ fn handle_check_unused_confidence(
     min_confidence: u8,
     config: Option<PathBuf>,
 ) -> Result<()> {
+    require_existing_path(&path)?;
     let falcon_config = load_command_config(&path, config.as_deref())?;
     let falcon = Falcon::new(falcon_config)?;
     let report = falcon.analyze(&path)?;
@@ -1495,6 +1512,7 @@ fn handle_check_unused_confidence(
 }
 
 fn handle_check_layers(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1542,6 +1560,7 @@ fn handle_check_layers(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_imports(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1629,6 +1648,7 @@ fn handle_cognitive_complexity(path: PathBuf, threshold: u32) -> Result<()> {
 }
 
 fn handle_check_widgets(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1675,6 +1695,7 @@ fn handle_check_widgets(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_async(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1731,12 +1752,30 @@ fn handle_review(
     semantic: bool,
     no_defer_to_analyzer: bool,
 ) -> Result<()> {
+    if !path.is_dir() {
+        anyhow::bail!("project path {} is not a directory", path.display());
+    }
     let config = FalconConfig::load(&path)?;
-    let falcon = Falcon::new(config)?;
     let changed_files = falcon::review::pr_review::changed_dart_files(&path, &diff)?;
+    // `thorough` adds the review observations (error handling, naming,
+    // pattern consistency, missing tests) on top of the lint findings.
+    let observations = if matches!(
+        strictness,
+        falcon::review::pr_review::ReviewStrictness::Thorough
+    ) {
+        falcon::review::pr_review::review_diff(&path, &diff, &config, strictness)?.observations
+    } else {
+        Vec::new()
+    };
+    let falcon = Falcon::new(config)?;
     let mut report = falcon.analyze_files_with_project_context(&path, &changed_files)?;
     report.file_count = changed_files.len();
     report.project_path = Some(path.clone());
+    report.issues.extend(
+        observations
+            .into_iter()
+            .map(falcon::review::pr_review::ReviewObservation::into_issue),
+    );
 
     if matches!(
         strictness,
@@ -1870,12 +1909,49 @@ fn handle_rule_impact(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// Name a project after its directory, resolving `.` and other relative
+/// paths so the name is the real folder name rather than a placeholder.
+fn project_display_name(path: &Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("project")
+        .to_string()
+}
+
+/// Write `content` to `out`, or print it when no output file was given.
+fn write_or_print(content: &str, out: Option<&Path>, what: &str) -> Result<()> {
+    match out {
+        Some(out) => {
+            std::fs::write(out, content)
+                .map_err(|e| anyhow::anyhow!("Cannot write {}: {}", out.display(), e))?;
+            println!(
+                "  {} {} saved to {}",
+                "✓".green().bold(),
+                what,
+                out.display()
+            );
+        }
+        None => {
+            print!("{}", content);
+            if !content.ends_with('\n') {
+                println!();
+            }
+        }
+    }
+    Ok(())
+}
+
 fn handle_export(
     path: PathBuf,
     format: ExportFormat,
     output: Option<PathBuf>,
     webhook_url: Option<String>,
 ) -> Result<()> {
+    if webhook_url.is_some() && !matches!(format, ExportFormat::Webhook) {
+        anyhow::bail!("--webhook-url is only used with --format webhook");
+    }
     let config = FalconConfig::load(&path)?;
     let falcon_inst = Falcon::new(config)?;
     let report = falcon_inst.analyze(&path)?;
@@ -1884,45 +1960,30 @@ fn handle_export(
     match format {
         ExportFormat::Prometheus => {
             let metrics = falcon::dashboard::exports::export_prometheus(&snapshot);
-            match output {
-                Some(out) => {
-                    std::fs::write(&out, &metrics)?;
-                    println!(
-                        "  {} Prometheus metrics saved to {}",
-                        "✓".green().bold(),
-                        out.display()
-                    );
-                }
-                None => print!("{}", metrics),
-            }
+            write_or_print(&metrics, output.as_deref(), "Prometheus metrics")?;
         }
         ExportFormat::Json => {
             let json = falcon::dashboard::exports::export_json(&snapshot)?;
-            match output {
-                Some(out) => {
-                    std::fs::write(&out, &json)?;
-                    println!(
-                        "  {} JSON export saved to {}",
-                        "✓".green().bold(),
-                        out.display()
-                    );
-                }
-                None => println!("{}", json),
-            }
+            write_or_print(&json, output.as_deref(), "JSON export")?;
         }
         ExportFormat::Webhook => {
-            let url = webhook_url
-                .as_deref()
-                .unwrap_or("http://localhost:9000/webhook");
-            let project = path
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("project");
+            let project = project_display_name(&path);
             let payload =
-                falcon::dashboard::exports::WebhookPayload::from_snapshot(&snapshot, project);
-            let json = payload.to_json()?;
-            println!("{}", json);
-            println!("  Webhook payload generated for {}", url.bright_blue());
+                falcon::dashboard::exports::WebhookPayload::from_snapshot(&snapshot, &project);
+            match webhook_url {
+                Some(url) => {
+                    falcon::dashboard::exports::send_webhook(&url, &payload)?;
+                    println!(
+                        "  {} Sent webhook payload to {}",
+                        "✓".green().bold(),
+                        url.bright_blue()
+                    );
+                    if let Some(out) = output.as_deref() {
+                        write_or_print(&payload.to_json()?, Some(out), "Webhook payload")?;
+                    }
+                }
+                None => write_or_print(&payload.to_json()?, output.as_deref(), "Webhook payload")?,
+            }
         }
     }
     Ok(())
@@ -1933,7 +1994,8 @@ fn handle_migrate_from_dcm(config_path: PathBuf, output: PathBuf) -> Result<()> 
     falcon::migration::dcm::print_migration_result(&result);
 
     let output_path = output.join("falcon.yaml");
-    std::fs::write(&output_path, &result.falcon_yaml_content)?;
+    std::fs::write(&output_path, &result.falcon_yaml_content)
+        .map_err(|e| anyhow::anyhow!("Cannot write {}: {}", output_path.display(), e))?;
     println!(
         "  {} falcon.yaml written to {}",
         "✓".green().bold(),
@@ -1966,26 +2028,22 @@ fn handle_compare_reports(
     run2: usize,
     output: Option<PathBuf>,
 ) -> Result<()> {
+    if !path.is_dir() {
+        anyhow::bail!("project path {} is not a directory", path.display());
+    }
     let history = falcon::dashboard::snapshot::load_history(&path)?;
     if history.len() < 2 {
         eprintln!(
-            "  ❌ {} Need at least 2 analysis runs to compare. Run {} first.",
+            "  ❌ {} Need at least 2 analysis runs to compare ({} stored). Run {} first.",
             "error:".bright_red(),
-            "falcon analyze".bright_blue()
+            history.len(),
+            "falcon check".bright_blue()
         );
         process::exit(1);
     }
 
-    let idx1 = if run1 == 0 {
-        history.len() - 2
-    } else {
-        (run1 - 1).min(history.len() - 1)
-    };
-    let idx2 = if run2 == 0 {
-        history.len() - 1
-    } else {
-        (run2 - 1).min(history.len() - 1)
-    };
+    let idx1 = run_index(run1, history.len() - 2, history.len(), "--run1")?;
+    let idx2 = run_index(run2, history.len() - 1, history.len(), "--run2")?;
 
     let snap1 = &history[idx1];
     let snap2 = &history[idx2];
@@ -1997,6 +2055,21 @@ fn handle_compare_reports(
         falcon::dashboard::compare_reports::generate_html_comparison(&result, &out)?;
     }
     Ok(())
+}
+
+/// Map a 1-based run number (0 = `default_idx`) to a history index, refusing
+/// numbers past the end instead of silently comparing a different run.
+fn run_index(run: usize, default_idx: usize, len: usize, flag: &str) -> Result<usize> {
+    match run {
+        0 => Ok(default_idx),
+        n if n <= len => Ok(n - 1),
+        n => anyhow::bail!(
+            "{} {} is out of range: {} run(s) stored (see `falcon x history`)",
+            flag,
+            n,
+            len
+        ),
+    }
 }
 
 fn handle_compare_branches(
@@ -2066,13 +2139,13 @@ fn handle_showcase(paths: Vec<PathBuf>, format: DocFormat, output: Option<PathBu
         eprintln!("Provide at least one project path to analyze.");
         process::exit(1);
     }
+    if output.is_some() && matches!(format, DocFormat::Console) {
+        anyhow::bail!("--output writes a markdown report; add --format markdown");
+    }
 
     let mut analyses = Vec::new();
     for path in &paths {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
+        let name = project_display_name(path);
         match falcon::showcase::analyze_local_project(path, &name) {
             Ok(analysis) => analyses.push(analysis),
             Err(e) => eprintln!(
@@ -2083,6 +2156,12 @@ fn handle_showcase(paths: Vec<PathBuf>, format: DocFormat, output: Option<PathBu
             ),
         }
     }
+    if analyses.is_empty() {
+        anyhow::bail!(
+            "none of the {} project path(s) could be analyzed",
+            paths.len()
+        );
+    }
 
     let report = falcon::showcase::generate_showcase_report(analyses);
 
@@ -2092,7 +2171,8 @@ fn handle_showcase(paths: Vec<PathBuf>, format: DocFormat, output: Option<PathBu
             let md = falcon::showcase::generate_markdown_report(&report);
             match output {
                 Some(out) => {
-                    std::fs::write(&out, &md)?;
+                    std::fs::write(&out, &md)
+                        .map_err(|e| anyhow::anyhow!("Cannot write {}: {}", out.display(), e))?;
                     println!(
                         "  {} Showcase report written to {}",
                         "✓".green().bold(),
@@ -2159,6 +2239,10 @@ fn handle_pr_comment(
     dry_run: bool,
     config: Option<PathBuf>,
 ) -> Result<()> {
+    let target_flags = [owner.is_some(), repo.is_some(), pr.is_some()];
+    if target_flags.contains(&true) && target_flags.contains(&false) {
+        anyhow::bail!("--owner, --repo and --pr must be given together");
+    }
     let falcon_config = load_command_config(&path, config.as_deref())?;
     let falcon = Falcon::new(falcon_config)?;
     let report = falcon.analyze(&path)?;
@@ -2189,13 +2273,14 @@ fn handle_pr_comment(
 }
 
 fn handle_webhook(path: PathBuf, url: String, event: String) -> Result<()> {
+    if !matches!(event.as_str(), "analysis" | "score" | "drift") {
+        anyhow::bail!("Unknown event '{}'. Use: analysis, score, drift", event);
+    }
     let config = FalconConfig::load(&path)?;
     let falcon_inst = Falcon::new(config)?;
     let report = falcon_inst.analyze(&path)?;
-    let project = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or("project");
+    let project_name = project_display_name(&path);
+    let project = project_name.as_str();
 
     match event.as_str() {
         "analysis" => {
@@ -2463,7 +2548,21 @@ fn handle_check_codegen(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_perf(path: PathBuf) -> Result<()> {
-    let report = falcon::analysis::devtools_bridge::analyze_performance(&path);
+    require_existing_path(&path)?;
+    // For a single file, read falcon.yaml from its directory: `load` would
+    // otherwise parse the .dart file itself as the config.
+    let config_dir = if path.is_dir() {
+        path.as_path()
+    } else {
+        path.parent().unwrap_or_else(|| Path::new("."))
+    };
+    let config = FalconConfig::load(config_dir)?;
+    let exclude: Vec<glob::Pattern> = config
+        .exclude
+        .iter()
+        .filter_map(|p| glob::Pattern::new(p).ok())
+        .collect();
+    let report = falcon::analysis::devtools_bridge::analyze_performance_excluding(&path, &exclude);
     falcon::analysis::devtools_bridge::print_perf_report(&report);
     Ok(())
 }
@@ -2921,16 +3020,19 @@ fn handle_dashboard(action: DashboardAction) -> Result<()> {
             falcon::dashboard::server::start_dashboard(&path, port)?;
         }
         DashboardAction::History { path, last } => {
+            if !path.is_dir() {
+                anyhow::bail!("project path {} is not a directory", path.display());
+            }
             let history = falcon::dashboard::snapshot::load_history(&path)?;
             if history.is_empty() {
-                println!("  No snapshots yet. Run: falcon dashboard snapshot");
+                println!("  No snapshots yet. Run: falcon x dashboard snapshot");
             } else {
                 println!();
                 println!(
                     "  {} Analysis History ({} total, showing last {})",
                     "falcon".bright_cyan().bold(),
                     history.len(),
-                    last,
+                    last.min(history.len()),
                 );
                 println!();
                 for snap in history.iter().rev().take(last) {

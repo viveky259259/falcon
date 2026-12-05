@@ -180,18 +180,14 @@ pub fn generate_markdown_report(report: &ShowcaseReport) -> String {
     md.push_str("|---------|------:|-------:|-------:|-----:|\n");
     for repo in &report.repos {
         md.push_str(&format!(
-            "| {} | {} | {} | {:.0    }% board| {}ms |\n",
+            "| {} | {} | {} | {:.0}% | {}ms |\n",
             repo.name, repo.file_count, repo.issue_count, repo.health_score, repo.analysis_time_ms
         ));
     }
     md.push('\n');
 
     md.push_str("## Most Common Issues\n\n");
-    md.push_str(
-        "| Rule | Count 
-
-|\n",
-    );
+    md.push_str("| Rule | Count |\n");
     md.push_str("|------|------:|\n");
     for (rule, count) in &report.most_common_rules {
         md.push_str(&format!("| `{}` | {} |\n", rule, count));
