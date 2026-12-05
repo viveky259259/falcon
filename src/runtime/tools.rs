@@ -710,6 +710,7 @@ pub async fn collect_logging_report(
             &["Stdout", "Stderr", "Logging", "GC", "Extension", "Timer"],
             duration,
             DEFAULT_LOG_EVENT_LIMIT,
+            |_| true,
         )
         .await?;
     let logging_summary = summarize_logging(&events);
@@ -1127,7 +1128,9 @@ pub async fn collect_route_log(
     duration: Duration,
 ) -> Result<RouteLogToolReport> {
     let raw = client
-        .collect_stream_events(&["Extension"], duration, DEFAULT_LOG_EVENT_LIMIT)
+        .collect_stream_events(&["Extension"], duration, DEFAULT_LOG_EVENT_LIMIT, |event| {
+            parse_route_event(event).is_some()
+        })
         .await?;
 
     let mut events: Vec<RouteEvent> = raw.iter().filter_map(parse_route_event).collect();
@@ -1726,6 +1729,11 @@ fn summarize_performance(timeline: &Value) -> PerformanceSummaryData {
         top_event_counts,
         top_duration_events: durations,
     }
+}
+
+/// Hot functions from a `getCpuSamples` response, ranked by top-of-stack samples.
+pub(crate) fn hot_functions_from_cpu_samples(cpu_samples: &Value) -> Vec<HotFunction> {
+    summarize_cpu_samples(cpu_samples).hot_functions
 }
 
 fn summarize_cpu_samples(cpu_samples: &Value) -> CpuSummaryData {
