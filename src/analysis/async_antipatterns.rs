@@ -1,5 +1,5 @@
 use crate::config::Severity;
-use crate::parser::{node_start_line, walk_tree};
+use crate::parser::{dart_ast, node_start_line, walk_tree};
 use crate::reporters::Issue;
 use std::path::Path;
 use tree_sitter::Node;
@@ -43,27 +43,30 @@ fn detect_unawaited_futures(root: Node, source: &str, file: &Path, issues: &mut 
 
 fn detect_async_void(root: Node, source: &str, file: &Path, issues: &mut Vec<Issue>) {
     walk_tree(root, &mut |node| {
-        if node.kind() != "function_signature" && node.kind() != "method_signature" {
+        if node.kind() != "function_signature" {
+            return;
+        }
+        // A method's body follows its enclosing method_signature; a
+        // function's body follows the function_signature itself.
+        let anchor = match node.parent() {
+            Some(p) if p.kind() == "method_signature" => p,
+            _ => node,
+        };
+        let is_async = anchor
+            .next_named_sibling()
+            .filter(|body| body.kind() == "function_body")
+            .and_then(|body| body.child(0))
+            .is_some_and(|first| first.kind() == "async");
+        if !is_async {
             return;
         }
 
-        let text = node.utf8_text(source.as_bytes()).unwrap_or("");
+        let has_void_return = node
+            .child_by_field_name("return_type")
+            .is_some_and(|t| t.kind() == "void_type");
+        let func_name = dart_ast::get_declaration_name(node, source).unwrap_or("anonymous");
 
-        if !text.contains("async") {
-            if let Some(parent) = node.parent() {
-                let parent_text = parent.utf8_text(source.as_bytes()).unwrap_or("");
-                if !parent_text.contains("async") {
-                    return;
-                }
-            } else {
-                return;
-            }
-        }
-
-        let has_void_return = text.trim().starts_with("void ");
-        let func_name = extract_name(node, source);
-
-        if has_void_return && !is_lifecycle_method(&func_name) && !is_event_handler(&func_name) {
+        if has_void_return && !is_lifecycle_method(func_name) && !is_event_handler(func_name) {
             issues.push(Issue {
                 rule: "async-void".to_string(),
                 message: format!(
@@ -72,8 +75,8 @@ fn detect_async_void(root: Node, source: &str, file: &Path, issues: &mut Vec<Iss
                 ),
                 severity: Severity::Warning,
                 file: file.to_path_buf(),
-                line: node_start_line(node),
-                column: node.start_position().column + 1,
+                line: node_start_line(anchor),
+                column: anchor.start_position().column + 1,
             });
         }
     });
@@ -142,7 +145,7 @@ fn detect_sequential_awaits(root: Node, source: &str, file: &Path, issues: &mut 
 }
 
 fn check_independent_awaits(children: &[Node], source: &str, _count: usize) -> bool {
-    let mut assigned_vars = Vec::new();
+    let mut assigned_vars: Vec<String> = Vec::new();
 
     for child in children {
         let text = child.utf8_text(source.as_bytes()).unwrap_or("");
@@ -152,7 +155,7 @@ fn check_independent_awaits(children: &[Node], source: &str, _count: usize) -> b
             if let Some(var_part) = trimmed.split("= await").next() {
                 let var = var_part.split_whitespace().last().unwrap_or("");
                 for prev_var in &assigned_vars {
-                    if trimmed.contains(prev_var) {
+                    if mentions_identifier(trimmed, prev_var) {
                         return false;
                     }
                 }
@@ -194,17 +197,17 @@ fn detect_await_in_loop(root: Node, source: &str, file: &Path, issues: &mut Vec<
     });
 }
 
-fn extract_name(node: Node, source: &str) -> String {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "identifier" {
-            return child
-                .utf8_text(source.as_bytes())
-                .unwrap_or("unknown")
-                .to_string();
-        }
+/// Whole-word search: a variable `a` must not match the `a` in `await`.
+fn mentions_identifier(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
     }
-    "anonymous".to_string()
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + name.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
 }
 
 fn is_lifecycle_method(name: &str) -> bool {

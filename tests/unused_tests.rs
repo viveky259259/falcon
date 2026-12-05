@@ -148,3 +148,35 @@ fn test_no_unused_with_empty_project() {
     assert!(code_issues.is_empty());
     assert!(dep_issues.is_empty());
 }
+
+#[test]
+fn test_unused_code_names_functions_with_return_types() {
+    // Regression: the return type (`dynamic`, `String`) was taken as the
+    // declared name, so `fetchThing` was reported as 'dynamic' and `greet`
+    // was hidden behind the always-referenced 'String'.
+    let dir = setup_project(vec![
+        ("lib/main.dart", "void main() {}\n"),
+        (
+            "lib/helpers.dart",
+            "dynamic fetchThing() => null;\nString greet(String name) => name;\n",
+        ),
+    ]);
+
+    let config = FalconConfig::default();
+    let resolver = ProjectResolver::new(dir.path(), &config).unwrap();
+    let issues = resolver.find_unused_code().unwrap();
+    let messages: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
+
+    assert!(
+        messages.iter().any(|m| m.contains("'fetchThing'")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("'greet'")),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.contains("'dynamic'")),
+        "{messages:?}"
+    );
+}

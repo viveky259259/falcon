@@ -152,8 +152,13 @@ impl WasmSandbox {
 
 /// Generate a template rules.yaml for a new WASM plugin.
 pub fn generate_rules_template() -> String {
+    generate_rules_template_for("my-custom-rule")
+}
+
+/// Generate a template rules.yaml whose single rule is called `rule_name`.
+pub fn generate_rules_template_for(rule_name: &str) -> String {
     let template = vec![WasmRuleDefinition {
-        name: "my-custom-rule".to_string(),
+        name: rule_name.to_string(),
         description: "Describe what this rule checks for".to_string(),
         severity: "warning".to_string(),
         node_kinds: vec!["class_declaration".to_string()],

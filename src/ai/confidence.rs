@@ -915,7 +915,7 @@ pub fn print_confidence_results(results: &[ConfidenceResult], min_confidence: Op
 
     if filtered.is_empty() {
         println!(
-            "  {} No issues above {}% confidence threshold.",
+            "  {} No issues at or above {}% confidence threshold.",
             "✓".green().bold(),
             min
         );

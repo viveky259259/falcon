@@ -1,6 +1,34 @@
 use super::*;
 
+/// Project and platform checks read a Flutter project root. Without this guard
+/// a mistyped path silently reports "no issues" and exits 0.
+fn ensure_project_dir(command: &Commands) -> Result<()> {
+    let path = match command {
+        Commands::CheckDependencies { path, .. }
+        | Commands::CheckAssets { path, .. }
+        | Commands::CheckA11y { path, .. }
+        | Commands::CheckPods { path, .. }
+        | Commands::CheckPlatformDeps { path, .. }
+        | Commands::CheckUnusedL10n { path, .. }
+        | Commands::CheckPromotedDeps { path, .. }
+        | Commands::CheckPlatform { path }
+        | Commands::CheckCodegen { path } => path,
+        _ => return Ok(()),
+    };
+    if !path.exists() {
+        anyhow::bail!("Path does not exist: {}", path.display());
+    }
+    if !path.is_dir() {
+        anyhow::bail!(
+            "Expected a Flutter project directory, got a file: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn handle_command(command: Commands) -> Result<()> {
+    ensure_project_dir(&command)?;
     match command {
         Commands::CheckUnusedCode {
             path,

@@ -318,7 +318,13 @@ pub fn generate_compliance_report(root: &Path) -> anyhow::Result<String> {
     md.push_str("## Policy Compliance\n\n");
     md.push_str("| Policy | Status | Details |\n|---|---|---|\n");
     for r in &results {
-        let status = if r.passed { "✅ PASS" } else { "❌ FAIL" };
+        // Match `enterprise check`: only a failed Block policy is a failure.
+        let status = match (r.passed, r.action) {
+            (true, _) => "✅ PASS",
+            (false, PolicyAction::Block) => "❌ FAIL",
+            (false, PolicyAction::Warn) => "⚠️ WARN",
+            (false, PolicyAction::Audit) => "⚠️ AUDIT",
+        };
         md.push_str(&format!("| {} | {} | {} |\n", r.policy, status, r.message));
     }
 
@@ -1051,6 +1057,36 @@ mod tests {
     }
 
     // ── generate_compliance_report ────────────────────────────────────────────
+
+    #[test]
+    fn test_compliance_report_marks_failed_warn_policy_as_warn() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write_minimal_dart_project(root);
+        let policies = PolicySet {
+            policies: vec![
+                Policy {
+                    name: "strict".to_string(),
+                    description: String::new(),
+                    conditions: vec![PolicyCondition::MinScore(101)],
+                    action: PolicyAction::Warn,
+                    enabled: true,
+                },
+                Policy {
+                    name: "blocking".to_string(),
+                    description: String::new(),
+                    conditions: vec![PolicyCondition::MinScore(101)],
+                    action: PolicyAction::Block,
+                    enabled: true,
+                },
+            ],
+        };
+        save_policies(root, &policies).unwrap();
+
+        let report = generate_compliance_report(root).unwrap();
+        assert!(report.contains("| strict | ⚠️ WARN |"), "{report}");
+        assert!(report.contains("| blocking | ❌ FAIL |"), "{report}");
+    }
 
     #[test]
     fn test_generate_compliance_report_returns_string() {

@@ -108,8 +108,6 @@ pub struct GraphDiagnostic {
 pub(super) struct ParsedFile {
     pub path: String,
     pub digest: String,
-    pub source: String,
-    pub tree: tree_sitter::Tree,
     pub declarations: Vec<Declaration>,
     pub directives: Vec<Directive>,
     pub relations: Vec<Relation>,

@@ -58,18 +58,22 @@ pub fn load_community(root: &Path) -> anyhow::Result<CommunityData> {
     if !path.exists() {
         return Ok(CommunityData::default());
     }
-    let content = std::fs::read_to_string(&path)?;
-    let data: CommunityData = serde_json::from_str(&content)?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", path.display(), e))?;
+    let data: CommunityData = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid JSON in {}: {}", path.display(), e))?;
     Ok(data)
 }
 
 pub fn save_community(root: &Path, data: &CommunityData) -> anyhow::Result<()> {
     let data_dir = root.join(".falcon-data");
-    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| anyhow::anyhow!("Failed to create {}: {}", data_dir.display(), e))?;
 
     let path = root.join(COMMUNITY_FILE);
     let json = serde_json::to_string_pretty(data)?;
-    std::fs::write(&path, json)?;
+    std::fs::write(&path, json)
+        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", path.display(), e))?;
     Ok(())
 }
 
@@ -80,6 +84,12 @@ pub fn submit_rule_request(
     description: &str,
     category: &str,
 ) -> anyhow::Result<String> {
+    if name.trim().is_empty() {
+        anyhow::bail!("--name must not be empty");
+    }
+    if description.trim().is_empty() {
+        anyhow::bail!("--desc must not be empty");
+    }
     let mut data = load_community(root)?;
 
     let id = format!("req-{:04}", data.rule_requests.len() + 1);
@@ -138,7 +148,9 @@ pub fn print_rule_requests(requests: &[RuleRequest]) {
 
     if requests.is_empty() {
         println!("  No rule requests yet.");
-        println!("  Submit one: falcon community request --name <rule-name> --desc <description>");
+        println!(
+            "  Submit one: falcon x community request --name <rule-name> --desc <description>"
+        );
         println!();
         return;
     }
