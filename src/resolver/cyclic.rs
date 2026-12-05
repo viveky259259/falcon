@@ -212,7 +212,10 @@ fn collect_imports_in_dir(dir: &Path) -> HashSet<String> {
         if let Ok(source) = std::fs::read_to_string(entry.path()) {
             for line in source.lines() {
                 let trimmed = line.trim();
-                if trimmed.starts_with("import") && trimmed.contains("package:") {
+                // `export 'package:x/...'` in lib/ needs `x` at runtime too.
+                if (trimmed.starts_with("import") || trimmed.starts_with("export"))
+                    && trimmed.contains("package:")
+                {
                     if let Some(pkg) = extract_package(trimmed) {
                         packages.insert(pkg);
                     }
