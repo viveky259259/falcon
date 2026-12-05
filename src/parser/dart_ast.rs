@@ -102,12 +102,27 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
             return name;
         }
     }
+    // An operator has no identifier: name it `operator ==`, from the keyword
+    // through the symbol, rather than by its return type.
+    if node.kind() == "operator_signature" {
+        if let Some(symbol) = node.child_by_field_name("operator") {
+            let mut cursor = node.walk();
+            let start = node
+                .children(&mut cursor)
+                .find(|c| c.kind() == "operator")
+                .map_or(symbol.start_byte(), |keyword| keyword.start_byte());
+            return Some(&source[start..symbol.end_byte()]);
+        }
+    }
     if node.kind() == "method_signature" {
         let mut cursor = node.walk();
         let inner = node.children(&mut cursor).find(|c| {
             matches!(
                 c.kind(),
-                "function_signature" | "getter_signature" | "setter_signature"
+                "function_signature"
+                    | "getter_signature"
+                    | "setter_signature"
+                    | "operator_signature"
             )
         });
         if let Some(inner) = inner {
@@ -289,6 +304,27 @@ mod tests {
             assert!(is_function_like(n));
             assert!(!is_class_like(n));
         }
+    }
+
+    #[test]
+    fn get_declaration_name_names_operators_not_their_return_type() {
+        let src = "class V {\n\
+                     bool operator ==(Object o) => true;\n\
+                     int operator [](int i) => i;\n\
+                     operator []=(int i, int v) {}\n\
+                     V operator -() => this;\n\
+                   }";
+        let tree = parse(src);
+        let root = tree.root_node();
+        let names = |kind: &str| -> Vec<&str> {
+            find_descendants_by_kind(root, kind)
+                .into_iter()
+                .filter_map(|n| get_declaration_name(n, src))
+                .collect()
+        };
+        let expected = ["operator ==", "operator []", "operator []=", "operator -"];
+        assert_eq!(names("operator_signature"), expected);
+        assert_eq!(names("method_signature"), expected);
     }
 
     #[test]
