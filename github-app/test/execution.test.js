@@ -48,10 +48,13 @@ function loadApp() {
     },
     octokit: {
       async auth({ type }) { assert.equal(type, 'installation'); return { token: TOKEN }; },
-      issues: {
-        async listComments() { return { data: [] }; },
-        async createComment(c) { comments.push(c); },
-        async updateComment() { assert.fail('No existing comment to update'); },
+      // Probot 14's octokit has only the `rest.*` endpoint methods.
+      rest: {
+        issues: {
+          async listComments() { return { data: [] }; },
+          async createComment(c) { comments.push(c); },
+          async updateComment() { assert.fail('No existing comment to update'); },
+        },
       },
     },
   });
