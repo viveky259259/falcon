@@ -18,6 +18,8 @@ const DEFAULT_TOP_TIMELINE_DURATIONS_LIMIT: usize = 10;
 const DEFAULT_TOP_HOT_FUNCTIONS_LIMIT: usize = 10;
 const DEFAULT_STACK_FRAME_LIMIT: usize = 20;
 const DEFAULT_LOG_EVENT_LIMIT: usize = 200;
+/// How long the `flutter screenshot` fallback may run, tool startup included.
+const FLUTTER_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AllocationEntry {
@@ -338,7 +340,7 @@ pub async fn capture_screenshot_file(
                     write(&decode_screenshot(&base64_png)?)?;
                     return Ok("rasterizer".to_string());
                 }
-                Err(e) => failures.push(format!("rasterizer (VM Service): {e}")),
+                Err(e) => failures.push(format!("rasterizer (VM Service): {e:#}")),
             },
             // `ext.flutter.inspector.screenshot` renders the root widget and,
             // unlike `_flutter.screenshot`, works under Impeller.
@@ -353,7 +355,7 @@ pub async fn capture_screenshot_file(
                 )),
             },
             CapturePath::Device => {
-                match capture_device(output_path, project_path, device, &operating_system) {
+                match capture_device(output_path, project_path, device, &operating_system).await {
                     Ok(()) => return Ok("device".to_string()),
                     Err(e) => failures.push(format!("device: {e:#}")),
                 }
@@ -369,7 +371,7 @@ pub async fn capture_screenshot_file(
 
 /// The OS screenshot: `adb exec-out screencap -p` for a known Android
 /// device, else `flutter screenshot`.
-fn capture_device(
+async fn capture_device(
     output_path: &Path,
     project_path: &Path,
     device: Option<&str>,
@@ -383,7 +385,7 @@ fn capture_device(
                 .map_err(anyhow::Error::msg);
         }
     }
-    capture_via_flutter_cli(output_path, project_path, device)
+    capture_via_flutter_cli(output_path, project_path, device).await
 }
 
 /// Cut an inspector screenshot down to the screen. The inspector paints
@@ -424,21 +426,21 @@ fn ensure_parent_dir(output_path: &Path) {
 }
 
 /// Fall back to `flutter screenshot` for OS-level device capture.
-fn capture_via_flutter_cli(
+async fn capture_via_flutter_cli(
     output_path: &Path,
     project_path: &Path,
     device: Option<&str>,
 ) -> Result<()> {
-    let mut command = std::process::Command::new(crate::program::flutter());
+    let mut command = tokio::process::Command::new(crate::program::flutter());
     command.arg("screenshot").current_dir(project_path);
     command.arg(format!("--out={}", output_path.display()));
     if let Some(device) = device {
         command.arg("-d").arg(device);
     }
 
-    let output = command.output().map_err(|e| {
-        anyhow::anyhow!("could not run `flutter screenshot` (is Flutter on PATH?): {e}")
-    })?;
+    let output = output_within(command, FLUTTER_SCREENSHOT_TIMEOUT)
+        .await
+        .map_err(|e| anyhow::anyhow!("`flutter screenshot` {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -452,6 +454,30 @@ fn capture_via_flutter_cli(
         anyhow::bail!("`flutter screenshot` reported success but no file was written");
     }
     Ok(())
+}
+
+/// Run `command` to completion with captured output, killing it if it runs
+/// longer than `timeout`. Errors read as a predicate of the command's name.
+async fn output_within(
+    mut command: tokio::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output> {
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("could not be started (is Flutter on PATH?): {e}"))?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(output) => output.map_err(|e| anyhow::anyhow!("failed while running: {e}")),
+        // Dropping the timed-out future drops the child, which kills it.
+        Err(_) => anyhow::bail!(
+            "did not finish within {}s and was stopped",
+            timeout.as_secs_f32()
+        ),
+    }
 }
 
 pub async fn collect_memory_report(
@@ -2243,6 +2269,32 @@ fn summarize_inspector_node(node: &Value) -> Option<InspectorNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_within_stops_a_command_that_runs_too_long() {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30");
+        let started = std::time::Instant::now();
+        let err = output_within(command, Duration::from_millis(200))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(5), "took too long");
+        assert!(err.contains("did not finish within 0.2s"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_within_returns_the_output_of_a_quick_command() {
+        let mut command = tokio::process::Command::new("echo");
+        command.arg("captured");
+        let output = output_within(command, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "captured");
+    }
 
     #[test]
     fn inspector_widget_name_prefers_the_widget_over_the_node_class() {

@@ -22,6 +22,7 @@ use url::Url;
 use super::vm_events::{
     self, FrameAccumulator, FrameTiming, RebuildTracker, MAX_BUFFERED_NOTIFICATIONS,
 };
+use super::vm_message;
 
 type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const VM_SERVICE_MAX_MESSAGE_SIZE: usize = 256 << 20;
@@ -55,6 +56,15 @@ fn base64_png_dimensions(base64_png: &str) -> Option<(u32, u32)> {
 
 /// Inspector object group for the references Falcon asks the app to hold.
 const INSPECTOR_GROUP: &str = "falcon";
+
+/// How long Falcon waits for the VM service to answer one request. A request
+/// the app never answers (a wedged isolate, an engine RPC the embedder
+/// ignores) fails after this instead of hanging the command.
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a hot reload may take: large apps recompile for a while.
+pub const RELOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the websocket handshake with the VM service may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ──────────────────────────────────────────────────────────────────────
 // Launch helpers
@@ -231,6 +241,8 @@ pub struct VmServiceClient {
     next_id: AtomicU64,
     /// Stream subscriptions and the frame/rebuild/service state built from them.
     events: Mutex<EventState>,
+    /// Deadline for each request; see [`DEFAULT_RPC_TIMEOUT`].
+    rpc_timeout: Duration,
     /// The main isolate ID discovered at connect time.
     pub isolate_id: String,
 }
@@ -250,6 +262,12 @@ impl VmServiceClient {
     /// Connect to the Dart VM Service at the given URI (http://, ws://, or a
     /// DevTools-prefixed URL containing `?uri=`).
     pub async fn connect(uri: &str) -> Result<Self> {
+        Self::connect_with_timeout(uri, DEFAULT_RPC_TIMEOUT).await
+    }
+
+    /// [`connect`](Self::connect), failing any request the VM service doesn't
+    /// answer within `rpc_timeout`.
+    pub async fn connect_with_timeout(uri: &str, rpc_timeout: Duration) -> Result<Self> {
         let normalized_uri = normalize_vm_service_uri(uri)?;
         let websocket_uri = convert_to_websocket_url(&normalized_uri);
 
@@ -259,8 +277,16 @@ impl VmServiceClient {
             ..WebSocketConfig::default()
         };
 
-        let (socket, _) = connect_async_with_config(websocket_uri.as_str(), Some(config), false)
+        let handshake = connect_async_with_config(websocket_uri.as_str(), Some(config), false);
+        let connect_timeout = CONNECT_TIMEOUT.min(rpc_timeout);
+        let (socket, _) = tokio::time::timeout(connect_timeout, handshake)
             .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "VM Service at {websocket_uri} did not accept a connection within {}",
+                    seconds(connect_timeout)
+                )
+            })?
             .with_context(|| format!("Cannot connect to VM Service at {}", websocket_uri))?;
 
         let client = Self {
@@ -268,13 +294,14 @@ impl VmServiceClient {
             notification_buffer: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             events: Mutex::new(EventState::default()),
+            rpc_timeout,
             isolate_id: String::new(),
         };
 
-        client
-            .call("getVersion", json!({}))
-            .await
-            .context("Connected transport but VM service did not respond to getVersion")?;
+        client.call("getVersion", json!({})).await.map_err(|err| {
+            // Inline the cause: the CLI prints only the outermost message.
+            anyhow::anyhow!("Connected to the VM Service, but `getVersion` failed: {err:#}")
+        })?;
 
         let vm_info = client.call("getVM", json!({})).await?;
         let isolate_id = client.detect_main_isolate(&vm_info).await?;
@@ -284,6 +311,7 @@ impl VmServiceClient {
             notification_buffer: client.notification_buffer,
             next_id: client.next_id,
             events: client.events,
+            rpc_timeout,
             isolate_id,
         })
     }
@@ -583,9 +611,7 @@ impl VmServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        tokio::time::timeout(timeout, self.call(method, params))
-            .await
-            .with_context(|| format!("`{method}` did not answer within {}s", timeout.as_secs()))?
+        self.call_with_timeout(method, params, timeout).await
     }
 
     /// Fetch the currently-selected widget node from the inspector, if any.
@@ -605,13 +631,14 @@ impl VmServiceClient {
     /// Trigger a hot reload via `reloadSources`. When `force` is true, the VM reloads
     /// even if no source changes are detected; `pause` keeps execution paused after reload.
     pub async fn reload_sources(&self, force: bool, pause: bool) -> Result<Value> {
-        self.call(
+        self.call_with_timeout(
             "reloadSources",
             json!({
                 "isolateId": self.isolate_id,
                 "force": force,
                 "pause": pause,
             }),
+            RELOAD_TIMEOUT,
         )
         .await
     }
@@ -895,6 +922,7 @@ impl VmServiceClient {
                     &mut socket,
                     "streamListen",
                     json!({ "streamId": stream_id }),
+                    self.rpc_timeout,
                 )
                 .await;
             if listened.is_ok() {
@@ -963,16 +991,34 @@ impl VmServiceClient {
         buffered.push(event);
     }
 
+    /// Send one request and wait for its answer, for at most the client's
+    /// request timeout.
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let mut socket = self.socket.lock().await;
-        self.call_with_socket(&mut socket, method, params).await
+        self.call_with_timeout(method, params, self.rpc_timeout)
+            .await
     }
 
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let mut socket = self.socket.lock().await;
+        self.call_with_socket(&mut socket, method, params, timeout)
+            .await
+    }
+
+    /// Send one request on `socket` and wait up to `timeout` for its answer,
+    /// buffering the stream notifications that arrive meanwhile. An answer
+    /// that comes after the timeout is skipped by later calls, which each wait
+    /// for their own id.
     async fn call_with_socket(
         &self,
         socket: &mut WsStream,
         method: &str,
         params: Value,
+        timeout: Duration,
     ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = json!({
@@ -982,39 +1028,65 @@ impl VmServiceClient {
             "params": params,
         });
         let payload = serde_json::to_string(&request)?;
+        let mut unreadable = None;
+        let exchange = self.exchange(socket, payload, id, &mut unreadable);
+        let Ok(answer) = tokio::time::timeout(timeout, exchange).await else {
+            let mut message = format!(
+                "VM Service did not answer `{method}` within {}",
+                seconds(timeout)
+            );
+            if let Some(err) = unreadable {
+                message.push_str(&format!(
+                    "; it sent a message Falcon could not read ({err})"
+                ));
+            }
+            bail!(message);
+        };
+        answer
+    }
 
+    /// Write `payload`, then read messages until the answer to `id` arrives.
+    /// The last message that could not be parsed is kept in `unreadable`, so a
+    /// timeout can say why no answer was recognized.
+    async fn exchange(
+        &self,
+        socket: &mut WsStream,
+        payload: String,
+        id: u64,
+        unreadable: &mut Option<String>,
+    ) -> Result<Value> {
         socket
             .send(Message::Text(payload))
             .await
             .context("Failed to write to VM Service websocket")?;
 
         while let Some(message) = socket.next().await {
-            match message.context("Failed to read from VM Service websocket")? {
-                Message::Text(text) => {
-                    if let Some(result) = parse_response(&text, id)? {
-                        return Ok(result);
-                    }
-                    if let Some(event) = parse_stream_notification(&text)? {
-                        self.buffer_notification(event).await;
-                    }
-                }
-                Message::Binary(bytes) => {
-                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                        if let Some(result) = parse_response(&text, id)? {
-                            return Ok(result);
-                        }
-                        if let Some(event) = parse_stream_notification(&text)? {
-                            self.buffer_notification(event).await;
-                        }
-                    }
-                }
+            let text = match message.context("Failed to read from VM Service websocket")? {
+                Message::Text(text) => text.to_string(),
+                Message::Binary(bytes) => match String::from_utf8(bytes.to_vec()) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
                 Message::Close(frame) => {
                     if let Some(frame) = frame {
                         bail!("VM Service connection closed: {}", frame.reason);
                     }
                     bail!("VM Service connection closed");
                 }
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            };
+            let value = match vm_message::parse(&text) {
+                Ok(value) => value,
+                Err(err) => {
+                    *unreadable = Some(err);
+                    continue;
+                }
+            };
+            if let Some(result) = response_to(&value, id)? {
+                return Ok(result);
+            }
+            if let Some(event) = stream_notification(&value) {
+                self.buffer_notification(event).await;
             }
         }
 
@@ -1022,11 +1094,24 @@ impl VmServiceClient {
     }
 }
 
-fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
-    let Ok(resp) = serde_json::from_str::<Value>(message) else {
-        return Ok(None);
-    };
+/// A duration in whole seconds, or in milliseconds when under a second.
+fn seconds(duration: Duration) -> String {
+    if duration >= Duration::from_secs(1) {
+        format!("{}s", duration.as_secs())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
+}
 
+fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
+    match vm_message::parse(message) {
+        Ok(resp) => response_to(&resp, expected_id),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The result carried by `resp` if it answers request `expected_id`.
+fn response_to(resp: &Value, expected_id: u64) -> Result<Option<Value>> {
     if resp.get("id").and_then(|id| id.as_u64()) != Some(expected_id) {
         return Ok(None);
     }
@@ -1039,15 +1124,17 @@ fn parse_response(message: &str, expected_id: u64) -> Result<Option<Value>> {
 }
 
 fn parse_stream_notification(message: &str) -> Result<Option<Value>> {
-    let Ok(resp) = serde_json::from_str::<Value>(message) else {
-        return Ok(None);
-    };
+    Ok(vm_message::parse(message)
+        .ok()
+        .and_then(|resp| stream_notification(&resp)))
+}
 
+/// The event carried by `resp` if it is a stream notification.
+fn stream_notification(resp: &Value) -> Option<Value> {
     if resp.get("method").and_then(|method| method.as_str()) != Some("streamNotify") {
-        return Ok(None);
+        return None;
     }
-
-    Ok(resp.get("params").cloned())
+    resp.get("params").cloned()
 }
 
 /// Whether a `getIsolate` response reports the isolate as paused

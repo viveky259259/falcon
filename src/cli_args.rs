@@ -588,7 +588,7 @@ pub enum Commands {
         no_html: bool,
     },
 
-    /// Analyze localization coverage across all ARB locales
+    /// Analyze localization coverage across ARB, slang or easy_localization JSON locales
     #[command(name = "l10n-coverage", display_order = 9)]
     L10nCoverage {
         /// Path to analyze
@@ -993,7 +993,7 @@ pub enum Commands {
     /// Migrate from DCM (Dart Code Metrics) to Falcon
     #[command(name = "migrate-from-dcm", display_order = 11)]
     MigrateFromDcm {
-        /// Path to DCM analysis_options.yaml
+        /// Path to DCM analysis_options.yaml, or a project directory containing one
         #[arg(default_value = "analysis_options.yaml")]
         config_path: PathBuf,
 
@@ -1669,7 +1669,7 @@ pub enum XAction {
         no_html: bool,
     },
 
-    /// Analyze localization coverage across all ARB locales
+    /// Analyze localization coverage across ARB, slang or easy_localization JSON locales
     #[command(name = "l10n-coverage")]
     L10nCoverage {
         /// Path to analyze
