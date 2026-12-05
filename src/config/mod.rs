@@ -92,7 +92,11 @@ impl FalconConfig {
         if is_yaml {
             return Some(path.to_path_buf());
         }
-        path.ancestors()
+        // Walk up from the absolute path, so `main.dart` given inside `lib/`
+        // still reaches the project's `falcon.yaml` one level up.
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        absolute
+            .ancestors()
             .skip(1)
             .map(|dir| dir.join("falcon.yaml"))
             .find(|candidate| candidate.is_file())
