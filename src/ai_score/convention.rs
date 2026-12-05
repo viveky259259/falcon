@@ -133,24 +133,7 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
                     uses_custom_exceptions = true;
                 }
 
-                if trimmed.contains("BlocProvider") || trimmed.contains("extends Bloc") {
-                    *state_mgmt.entry("BLoC".to_string()).or_default() += 1;
-                }
-                if trimmed.contains("ref.watch")
-                    || trimmed.contains("ref.read")
-                    || trimmed.contains("ConsumerWidget")
-                {
-                    *state_mgmt.entry("Riverpod".to_string()).or_default() += 1;
-                }
-                if trimmed.contains("Provider.of") || trimmed.contains("ChangeNotifier") {
-                    *state_mgmt.entry("Provider".to_string()).or_default() += 1;
-                }
-                if trimmed.contains("GetxController") || trimmed.contains("Get.find") {
-                    *state_mgmt.entry("GetX".to_string()).or_default() += 1;
-                }
-                if trimmed.contains("setState(") {
-                    *state_mgmt.entry("setState".to_string()).or_default() += 1;
-                }
+                super::state_management::count_line(trimmed, &mut state_mgmt);
             }
         }
     }
@@ -204,10 +187,8 @@ pub fn detect_conventions(root: &Path) -> anyhow::Result<ConventionReport> {
         "Flat/Custom"
     };
 
-    let dominant_state = state_mgmt
-        .iter()
-        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-        .map(|(k, _)| k.clone());
+    let declared = super::state_management::declared_libraries(root);
+    let dominant_state = super::state_management::pick(&declared, &state_mgmt);
 
     let consistency_score = calculate_consistency(&file_naming, &class_naming, &layers);
 
@@ -331,6 +312,24 @@ mod tests {
         )]);
         let report = detect_conventions(tmp.path()).unwrap();
         assert_eq!(report.naming.class_naming, "PascalCase");
+    }
+
+    /// localsend uses refena_flutter, whose `ref.watch` / `ref.read` look like
+    /// Riverpod; the pubspec says which library it really is.
+    #[test]
+    fn state_management_comes_from_pubspec_dependencies() {
+        let tmp = project(&[
+            (
+                "pubspec.yaml",
+                "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  refena_flutter: 3.5.0\n",
+            ),
+            (
+                "lib/home.dart",
+                "class Home extends StatelessWidget {\n  Widget build(BuildContext context) {\n    final s = context.ref.watch(settingsProvider);\n    context.ref.read(themeProvider);\n    return Text('$s');\n  }\n}\n",
+            ),
+        ]);
+        let report = detect_conventions(tmp.path()).unwrap();
+        assert_eq!(report.state_management.as_deref(), Some("Refena"));
     }
 
     #[test]
