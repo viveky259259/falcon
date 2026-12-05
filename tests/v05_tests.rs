@@ -91,6 +91,25 @@ fn test_cyclic_dependency_detection() {
 }
 
 #[test]
+fn test_cycle_reports_each_file_once() {
+    let dir = TempDir::new().unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+
+    std::fs::write(lib.join("a.dart"), "import 'b.dart';\n").unwrap();
+    std::fs::write(lib.join("b.dart"), "import 'a.dart';\n").unwrap();
+
+    let graph = DependencyGraph::build(dir.path(), &[]);
+    let (issues, cycles) = cyclic::detect_cycles(&graph, dir.path());
+
+    assert_eq!(cycles.len(), 1);
+    // Two files on one cycle: two issues, not three (the closing repeat).
+    assert_eq!(issues.len(), 2, "issues: {issues:?}");
+    let files: std::collections::HashSet<_> = issues.iter().map(|i| &i.file).collect();
+    assert_eq!(files.len(), 2);
+}
+
+#[test]
 fn test_no_cycles_in_clean_graph() {
     let dir = TempDir::new().unwrap();
     let lib = dir.path().join("lib");
@@ -267,6 +286,39 @@ fn test_dead_code_after_return() {
         !dead_issues.is_empty(),
         "Code after return should be detected as dead"
     );
+}
+
+#[test]
+fn test_dead_code_after_throw_and_rethrow() {
+    // Regression: `throw` and `rethrow` parse as expression statements, so
+    // code after them was never reported.
+    let dir = TempDir::new().unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+
+    std::fs::write(
+        lib.join("dead.dart"),
+        "int foo() {\n  throw StateError('x');\n  return 1;\n}\n\
+         void bar() {\n  try {\n  } catch (e) {\n    rethrow;\n    print(e);\n  }\n}\n\
+         void ok(bool b) {\n  if (b) {\n    throw 'x';\n  }\n  print('reachable');\n}\n",
+    )
+    .unwrap();
+
+    let issues = dead_code::detect_dead_code(dir.path(), &[]);
+    let dead: Vec<_> = issues
+        .iter()
+        .filter(|i| i.rule == "dead-code-path")
+        .map(|i| (i.line, i.message.as_str()))
+        .collect();
+    assert!(
+        dead.contains(&(3, "Unreachable code after throw statement.")),
+        "{dead:?}"
+    );
+    assert!(
+        dead.contains(&(9, "Unreachable code after rethrow statement.")),
+        "{dead:?}"
+    );
+    assert!(!dead.iter().any(|(line, _)| *line == 16), "{dead:?}");
 }
 
 #[test]

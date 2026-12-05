@@ -65,6 +65,7 @@ impl AnimationAuditReport {
 
 /// Audits animation code in Dart files for performance anti-patterns
 pub fn audit_animations(path: &Path) -> Result<AnimationAuditReport> {
+    crate::paths::require_existing(path)?;
     let mut files_scanned = 0;
     let mut total_animation_controllers = 0;
     let mut all_issues = Vec::new();
@@ -84,6 +85,7 @@ pub fn audit_animations(path: &Path) -> Result<AnimationAuditReport> {
         if path_str.contains(".g.dart")
             || path_str.contains(".freezed.dart")
             || path_str.contains("/build/")
+            || path_str.contains("/.dart_tool/")
         {
             continue;
         }
@@ -258,9 +260,9 @@ fn check_implicit_animation_duration(path: &Path, lines: &[&str]) -> Vec<Animati
 
     for (idx, line) in lines.iter().enumerate() {
         if line.contains("AnimatedContainer(") || line.contains("AnimatedOpacity(") {
-            // Extract duration from this line or next few lines
-            let search_end = (idx + 10).min(lines.len());
-            let animation_block = lines[idx..search_end].join("\n");
+            // Read the duration from this widget's own argument list only, so a
+            // neighbouring widget's duration is never attributed to it.
+            let animation_block = widget_arguments(lines, idx);
 
             if let Some(duration_str) = extract_duration_ms(&animation_block) {
                 if duration_str < 100 {
@@ -406,27 +408,62 @@ fn check_large_animated_builder(path: &Path, lines: &[&str]) -> Vec<AnimationIss
 }
 
 fn extract_duration_ms(block: &str) -> Option<u32> {
-    for line in block.lines() {
-        if line.contains("duration:") {
-            // Try to extract milliseconds value
-            if let Some(start) = line.find("Duration(milliseconds:") {
-                let rest = &line[start + 22..];
-                if let Some(end) = rest.find(')') {
-                    if let Ok(ms) = rest[..end].trim().parse::<u32>() {
-                        return Some(ms);
+    let start = block.find("duration:")?;
+    let rest = &block[start..];
+    let open = rest.find("Duration(")? + "Duration(".len();
+    let close = rest[open..].find(')')? + open;
+    let mut total: u64 = 0;
+    let mut found = false;
+    for part in rest[open..close].split(',') {
+        let Some((unit, value)) = part.split_once(':') else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<u64>() else {
+            continue;
+        };
+        let factor = match unit.trim() {
+            "milliseconds" => 1,
+            "seconds" => 1_000,
+            "minutes" => 60_000,
+            _ => continue,
+        };
+        total += value * factor;
+        found = true;
+    }
+    found.then(|| total.min(u32::MAX as u64) as u32)
+}
+
+/// Text of the first `AnimatedContainer(...)`/`AnimatedOpacity(...)` call that
+/// starts on `lines[idx]`, up to its balanced closing parenthesis. Reads at
+/// most 40 lines, so an unbalanced call cannot swallow the rest of the file.
+fn widget_arguments(lines: &[&str], idx: usize) -> String {
+    let line = lines[idx];
+    let start = ["AnimatedContainer(", "AnimatedOpacity("]
+        .iter()
+        .filter_map(|w| line.find(w))
+        .min()
+        .unwrap_or(0);
+    let end = (idx + 40).min(lines.len());
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for (n, text) in lines[idx..end].iter().enumerate() {
+        let text = if n == 0 { &text[start..] } else { text };
+        for ch in text.chars() {
+            out.push(ch);
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return out;
                     }
                 }
-            } else if let Some(start) = line.find("milliseconds:") {
-                let rest = &line[start + 13..];
-                if let Some(end) = rest.find(|c: char| !c.is_numeric() && c != ')') {
-                    if let Ok(ms) = rest[..end].trim().parse::<u32>() {
-                        return Some(ms);
-                    }
-                }
+                _ => {}
             }
         }
+        out.push('\n');
     }
-    None
+    out
 }
 
 fn find_class_start(lines: &[&str], from_idx: usize) -> usize {
@@ -721,8 +758,54 @@ mod tests {
 
     #[test]
     fn test_extract_duration_ms_duration_key_no_milliseconds() {
+        // Seconds count too: a 2 s animation is 2000 ms.
         let block = "duration: Duration(seconds: 2),";
-        assert_eq!(extract_duration_ms(block), None);
+        assert_eq!(extract_duration_ms(block), Some(2000));
+    }
+
+    #[test]
+    fn extract_duration_ms_combines_units() {
+        let block = "duration: const Duration(seconds: 1, milliseconds: 500),";
+        assert_eq!(extract_duration_ms(block), Some(1500));
+    }
+
+    #[test]
+    fn implicit_animation_duration_not_borrowed_from_next_widget() {
+        let src = "Column(children: [
+  AnimatedContainer(
+    duration: const Duration(seconds: 5),
+    color: Colors.red,
+  ),
+  AnimatedOpacity(
+    opacity: 0.5,
+    duration: const Duration(milliseconds: 50),
+    child: const SizedBox(),
+  ),
+]);";
+        let lines: Vec<&str> = src.lines().collect();
+        let issues = check_implicit_animation_duration(Path::new("a.dart"), &lines);
+        let found: Vec<(usize, &str)> =
+            issues.iter().map(|i| (i.line, i.detail.as_str())).collect();
+        assert_eq!(issues.len(), 2, "{found:?}");
+        assert!(issues[0].detail.contains("5000ms"), "{found:?}");
+        assert_eq!(issues[0].line, 2);
+        assert!(issues[1].detail.contains("50ms"), "{found:?}");
+        assert_eq!(issues[1].line, 6);
+    }
+
+    #[test]
+    fn audit_skips_dart_tool_and_rejects_missing_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let tool = dir.path().join(".dart_tool/x");
+        std::fs::create_dir_all(&tool).unwrap();
+        std::fs::write(
+            tool.join("gen.dart"),
+            "class G { final c = AnimationController(); }",
+        )
+        .unwrap();
+        let report = audit_animations(dir.path()).unwrap();
+        assert_eq!(report.files_scanned, 0);
+        assert!(audit_animations(&dir.path().join("missing")).is_err());
     }
 
     #[test]
