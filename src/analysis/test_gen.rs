@@ -66,10 +66,8 @@ pub fn generate_test_stubs(root: &Path) -> Vec<TestStub> {
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
         .filter(|e| {
-            let p = crate::paths::slash(e.path());
             !crate::paths::in_test_dir(root, e.path())
-                && !p.contains(".g.dart")
-                && !p.contains(".freezed.dart")
+                && !crate::paths::has_generated_suffix(e.path())
         })
     {
         let source = match std::fs::read_to_string(entry.path()) {
