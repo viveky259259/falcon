@@ -5,9 +5,9 @@
 ![Falcon AI Score](https://img.shields.io/badge/Falcon_AI_Score-72/100-yellow)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Rules](https://img.shields.io/badge/rules-61%2B-brightgreen)
-![Tests](https://img.shields.io/badge/tests-2827-brightgreen)
+![Tests](https://img.shields.io/badge/tests-3201-brightgreen)
 
-Falcon is the only Flutter linter specifically designed to catch the bugs AI tools leave behind — missing dispose() calls, empty catch blocks, unawaited futures, hardcoded credentials, and 60 other rules. It's 10-100x faster than alternatives, scores your code 0-100, and integrates with AI tools via MCP for real-time self-correction.
+Falcon is the only Flutter linter specifically designed to catch the bugs AI tools leave behind — missing dispose() calls, empty catch blocks, unawaited futures, hardcoded credentials, and 60 other rules. It checks a 2,000-file app in about 6 seconds on an 18-core Mac, scores your code 0-100, and integrates with AI tools via MCP for real-time self-correction.
 
 ## Quick Start
 
@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/
 cargo binstall falcon-flutter
 cargo install falcon-flutter
 
-# Score your project (2 seconds)
+# Score your project
 falcon score .
 
 # Review changed Dart files for a PR
@@ -194,15 +194,20 @@ requirement.
 
 ## Performance
 
-Falcon is written in Rust with rayon parallelism and tree-sitter parsing:
+Falcon is written in Rust with rayon parallelism and tree-sitter parsing. Times on
+open-source Flutter apps, measured with a release build on an Apple M5 Max (18
+cores), median of 3 runs:
 
-| Project Size | Analysis Time |
-|---|---|
-| 50 files | ~0.5s |
-| 200 files | ~1.5s |
-| 500 files | ~3s |
+| Project | Dart files | Lines | `falcon check` | `falcon score` | Peak memory (`check`) |
+|---|---:|---:|---:|---:|---:|
+| [provider_shopper](https://github.com/flutter/samples/tree/main/provider_shopper) | 11 | 691 | 0.05 s | 0.02 s | 17 MB |
+| [flutter_todos](https://github.com/felangel/bloc/tree/master/examples/flutter_todos) | 75 | 5,178 | 0.14 s | 0.11 s | 25 MB |
+| [LocalSend](https://github.com/localsend/localsend) | 250 | 29,874 | 0.76 s | 0.69 s | 60 MB |
+| [AppFlowy](https://github.com/AppFlowy-IO/AppFlowy) | 1,974 | 305,635 | 6.4 s | 6.0 s | 303 MB |
 
-Compare: `dart analyze` takes 30-70 seconds on the same projects.
+`falcon check` includes saving the project graph (`.falcon-data/project-graph.json`);
+`falcon graph` alone takes 0.5 s on AppFlowy. Expect slower times on machines with
+fewer cores.
 
 ## Documentation
 
