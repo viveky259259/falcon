@@ -32,6 +32,62 @@ Each of these installs three binaries:
 - `falcon-lsp` — Language Server Protocol for VS Code
 - `falcon-mcp` — MCP server for AI tool integration
 
+### npm (Windows, macOS, Linux)
+
+Needs Node.js 18 or later; no Rust toolchain required.
+
+```bash
+npm install -g falcon-flutter   # installs the `falcon` command
+npx falcon-flutter@latest score .   # or run it once without installing
+```
+
+The package downloads the release archive for your platform (macOS arm64,
+macOS x64, Linux x64 or Windows x64) from GitHub Releases and verifies it
+against `SHA256SUMS`. It puts only `falcon` on your PATH; if you need
+`falcon-lsp` or `falcon-mcp` as commands, use one of the other methods.
+
+### Windows
+
+Falcon ships prebuilt binaries for Windows x64; there is no Windows ARM64
+build yet. The curl install script is macOS/Linux only, so on Windows pick one
+of these:
+
+- **npm** — `npm install -g falcon-flutter` (see [npm](#npm-windows-macos-linux)).
+  Gives you `falcon` only.
+- **Cargo** — `cargo binstall falcon-flutter` fetches the prebuilt `.exe`
+  files; `cargo install falcon-flutter` builds from source and needs the MSVC
+  build tools. Both install all three binaries to `%USERPROFILE%\.cargo\bin`,
+  which rustup already puts on your PATH.
+- **Release zip** — download it yourself. In PowerShell, replacing `0.7.0`
+  with the [latest release](https://github.com/viveky259259/falcon/releases/latest):
+
+  ```powershell
+  $version = "0.7.0"
+  $name = "falcon-$version-windows-x64"
+  $dest = "$env:LOCALAPPDATA\Programs\falcon"
+  $base = "https://github.com/viveky259259/falcon/releases/download/v$version"
+  Invoke-WebRequest "$base/$name.zip" -OutFile "$env:TEMP\$name.zip"
+  Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$env:TEMP\SHA256SUMS"
+
+  # Check the zip against SHA256SUMS before using it
+  $expected = (Select-String -Path "$env:TEMP\SHA256SUMS" -Pattern "$name.zip").Line.Split(" ")[0]
+  if ((Get-FileHash "$env:TEMP\$name.zip" -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch" }
+
+  Expand-Archive "$env:TEMP\$name.zip" -DestinationPath $env:TEMP -Force
+  New-Item -ItemType Directory -Force $dest | Out-Null
+  Move-Item "$env:TEMP\$name\*.exe" $dest -Force
+
+  # Add the folder to your user PATH (takes effect in new terminals)
+  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  if ($userPath -notlike "*$dest*") {
+    [Environment]::SetEnvironmentVariable("Path", "$userPath;$dest", "User")
+  }
+  ```
+
+  Open a new terminal and run `falcon --version`.
+- **WSL** — inside WSL, use the macOS/Linux install script. That installs the
+  Linux binary, so it suits projects you work on inside WSL.
+
 ### Homebrew
 
 Not published yet — the `falcon-lint/homebrew-tap` repository doesn't exist.
@@ -51,6 +107,9 @@ falcon x update              # Update to latest release
 falcon x update --version X  # Install specific version
 ```
 
+`falcon x update` works on Windows too. If you installed with npm, update with
+`npm update -g falcon-flutter` instead, so the package and binary stay in step.
+
 ### macOS: a downloaded archive is blocked
 
 The release binaries are not notarized yet. The install script and `cargo`
@@ -69,7 +128,14 @@ rm -f ~/.local/bin/falcon ~/.local/bin/falcon-lsp ~/.local/bin/falcon-mcp ~/.loc
 
 # Installed with cargo
 cargo uninstall falcon-flutter
+
+# Installed with npm
+npm uninstall -g falcon-flutter
 ```
+
+On Windows, if you installed from the release zip, delete
+`%LOCALAPPDATA%\Programs\falcon` and remove it from your user PATH
+(Settings → System → About → Advanced system settings → Environment Variables).
 
 Falcon also writes reports and caches to a `.falcon-data/` directory in each
 project it analyzes; delete it to remove them.
