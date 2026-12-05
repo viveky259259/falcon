@@ -64,7 +64,7 @@ entry in `src/smells/mod.rs::classify` if the rule should be bucketed.
 
 ## Useful falcon-on-falcon commands
 ```
-falcon analyze .
+falcon check .
 falcon x smells .
 falcon x agents init           # regenerate this file
 ```
@@ -74,10 +74,25 @@ falcon x agents init           # regenerate this file
 
 /// AGENTS.md for the *root* of a Flutter app.
 pub fn render_root_flutter_agents_md(project_root: &Path) -> String {
-    let project_name = project_root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
+    let project_name = pubspec_name(project_root)
+        .or_else(|| {
+            std::fs::canonicalize(project_root)
+                .unwrap_or_else(|_| project_root.to_path_buf())
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        })
         .unwrap_or_else(|| "this app".to_string());
+    let targets_web = project_root.join("web").is_dir();
+    let run_lines = if targets_web {
+        "flutter run -d chrome           # this app targets web\nflutter build web --release"
+    } else {
+        "flutter run"
+    };
+    let web_entry = if targets_web {
+        "\n- `web/` — web entry point and `index.html`"
+    } else {
+        ""
+    };
 
     format!(
         r#"# AGENTS.md — {name}
@@ -91,15 +106,14 @@ scoped to a single feature.
 flutter pub get
 flutter analyze
 flutter test
-flutter run -d chrome           # this app targets web
-flutter build web --release
+{run_lines}
 ```
 
 ## Static analysis
 This project uses **falcon** for AI-aware static analysis on top of
 `flutter analyze`. Run before submitting:
 ```
-falcon analyze .
+falcon check .
 falcon x smells .               # categorized: dead code / code smells / security smells
 falcon x check-unused-files .
 falcon x check-dead-code .
@@ -111,8 +125,7 @@ A non-zero `security smells` count blocks merge. Code smells are advisory.
 - `lib/features/<name>/` (or your equivalent) — one folder per feature, each
   with its own AGENTS.md
 - `test/` — unit + widget tests
-- `integration_test/` — driver tests
-- `web/` — web entry point and `index.html`
+- `integration_test/` — driver tests{web_entry}
 
 ## Conventions
 - Dart 3, null-safety on. Prefer `final`/`const` everywhere it compiles.
@@ -138,12 +151,22 @@ falcon x fvm <args>               # passthrough to fvm
 falcon x devtools memory --attach <ws://…>   # runtime memory snapshot
 ```
 "#,
-        name = project_name
+        name = project_name,
+        run_lines = run_lines,
+        web_entry = web_entry,
     )
 }
 
+/// The `name:` field of `<project_root>/pubspec.yaml`, when it has one.
+fn pubspec_name(project_root: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(project_root.join("pubspec.yaml")).ok()?;
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&contents).ok()?;
+    yaml.get("name")?.as_str().map(str::to_string)
+}
+
 /// AGENTS.md scoped to a single feature directory inside a Flutter app.
-pub fn render_feature_agents_md(feat: &Feature) -> String {
+/// Commands in it use paths relative to `project_root`, where agents run them.
+pub fn render_feature_agents_md(feat: &Feature, project_root: &Path) -> String {
     let layout_note = match feat.source {
         FeatureSource::LibFeatures => {
             "This feature lives under `lib/features/`. Sibling features are at the same level."
@@ -214,6 +237,8 @@ flutter test
         name = feat.name,
         dir = feat
             .dir
+            .strip_prefix(project_root)
+            .unwrap_or(&feat.dir)
             .display()
             .to_string()
             .replace(std::path::MAIN_SEPARATOR, "/"),
@@ -236,6 +261,17 @@ mod tests {
     }
 
     #[test]
+    fn root_flutter_md_mentions_web_only_for_web_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = render_root_flutter_agents_md(dir.path());
+        assert!(!s.contains("targets web"), "{s}");
+        assert!(s.contains("falcon check ."), "{s}");
+        std::fs::create_dir(dir.path().join("web")).unwrap();
+        let s = render_root_flutter_agents_md(dir.path());
+        assert!(s.contains("flutter build web"), "{s}");
+    }
+
+    #[test]
     fn root_flutter_md_uses_project_name() {
         let s = render_root_flutter_agents_md(Path::new("/tmp/my_app"));
         assert!(s.contains("my_app"));
@@ -250,7 +286,7 @@ mod tests {
             source: FeatureSource::LibFeatures,
             top_level_dart_files: vec![PathBuf::from("lib/features/auth/login.dart")],
         };
-        let s = render_feature_agents_md(&feat);
+        let s = render_feature_agents_md(&feat, Path::new(""));
         assert!(s.contains("feature `auth`"));
         assert!(s.contains("lib/features/auth"));
         assert!(s.contains("login.dart"));
@@ -264,7 +300,7 @@ mod tests {
             source: FeatureSource::LibFeatures,
             top_level_dart_files: vec![],
         };
-        let s = render_feature_agents_md(&feat);
+        let s = render_feature_agents_md(&feat, Path::new(""));
         assert!(s.contains("no top-level .dart files yet"));
     }
 }
