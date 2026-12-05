@@ -32,9 +32,9 @@ cargo install falcon-flutter      # build from source
 The extension looks for `falcon-lsp` on your `PATH`. To use a different copy,
 set `falcon.executablePath`.
 
-With falcon 0.7.0, the score lens needs a workspace folder open; it shows
-"Falcon score unavailable" for a single Dart file opened on its own. This is
-fixed in the next falcon release.
+Scoring a single Dart file opened without a workspace folder needs falcon
+0.8.0 or later. With 0.7.0 the score lens shows "Falcon score unavailable" in
+that case; with a workspace folder open it works on 0.7.0 too.
 
 ## Extension Settings
 
