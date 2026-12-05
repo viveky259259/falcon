@@ -38,7 +38,6 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::runtime::connection::VmServiceClient;
-use crate::runtime::interact::dart::dart_str;
 
 const HTTP_LIBRARY: &str = "dart:_http";
 const MAX_CLIENTS: usize = 500;
@@ -168,6 +167,25 @@ const PROBE: &str = r#"(() {
   __HELPERS__
   return '${ours(HttpOverrides._global)} ${Platform.operatingSystem}';
 })()"#;
+
+/// A single-quoted Dart string literal for `s` (escapes `\\`, `'`, `$` and
+/// line breaks), for values spliced into evaluated Dart.
+fn dart_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
 
 /// The install expression for `addr` and `clients` scope names.
 pub fn install_expression(addr: &str, clients: &[String]) -> String {
@@ -364,6 +382,11 @@ pub fn adb_reverse(serial: Option<&str>, port: u16, remove: bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dart_str_escapes_quotes_dollars_and_newlines() {
+        assert_eq!(dart_str("it's $5\n\\"), r"'it\'s \$5\n\\'");
+    }
 
     #[test]
     fn install_expression_fills_placeholders() {
