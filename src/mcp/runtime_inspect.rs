@@ -355,7 +355,7 @@ fn execute_tree_diff(args: &Value) -> Result<Value, String> {
         let (report, steps_out) =
             rt::collect_tree_diff_around(&client, &uri, Duration::ZERO, between).await?;
         let mut v = serde_json::to_value(report)?;
-        v["steps"] = steps_out["steps"].clone();
+        v["acted"] = steps_out["steps"].clone();
         Ok(v)
     })
 }
@@ -414,7 +414,7 @@ fn execute_app_metrics(args: &Value) -> Result<Value, String> {
         };
         let (mut v, steps_out) = act_during(&client, &steps, window, record).await?;
         if let Some(s) = steps_out {
-            v["steps"] = s;
+            v["acted"] = s;
         }
         Ok(v)
     })
@@ -461,7 +461,7 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .collect();
     let mut v = encode(&report)?;
     if let Some(s) = steps_out {
-        v["steps"] = s;
+        v["acted"] = s;
     }
     if !images.is_empty() {
         v[MCP_IMAGES_KEY] = png_images(&images)?;

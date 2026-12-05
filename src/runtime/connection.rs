@@ -574,8 +574,10 @@ impl VmServiceClient {
                 json!({
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
-                    "isSummaryTree": true,
-                    "withPreviews": with_previews,
+                    // Service extension parameters are strings; the
+                    // inspector compares them with 'true'.
+                    "isSummaryTree": "true",
+                    "withPreviews": if with_previews { "true" } else { "false" },
                 }),
             )
             .await
@@ -699,8 +701,8 @@ impl VmServiceClient {
                 json!({
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
-                    "isSummaryTree": true,
-                    "withPreviews": false,
+                    "isSummaryTree": "true",
+                    "withPreviews": "false",
                 }),
             )
             .await

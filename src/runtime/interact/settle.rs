@@ -39,17 +39,30 @@ pub(super) async fn settle(client: &VmServiceClient) -> Result<Value> {
 struct FrameState {
     stamp: i64,
     scheduled: bool,
+    /// `false` while the app's lifecycle stops it drawing (hidden, paused,
+    /// or a window the OS isn't showing, such as behind a locked screen).
+    enabled: bool,
 }
 
-/// Parse [`dart::frame_state`]'s `stamp scheduled`.
-fn parse_frame_state(raw: &str) -> Option<FrameState> {
+/// Parse [`dart::frame_state`]'s `stamp scheduled enabled lifecycle`. The
+/// lifecycle is returned separately; `enabled` defaults to true.
+fn parse_frame_state(raw: &str) -> Option<(FrameState, Option<String>)> {
     let mut parts = raw
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
         .split_whitespace();
     let stamp = parts.next()?.parse().ok()?;
     let scheduled = parts.next()?.parse().ok()?;
-    Some(FrameState { stamp, scheduled })
+    let enabled = parts.next().and_then(|p| p.parse().ok()).unwrap_or(true);
+    let lifecycle = parts.next().map(str::to_string);
+    Some((
+        FrameState {
+            stamp,
+            scheduled,
+            enabled,
+        },
+        lifecycle,
+    ))
 }
 
 /// Whether the app has drawn a frame since `before`, or has none to draw.
@@ -58,7 +71,20 @@ fn frame_done(before: FrameState, now: FrameState) -> bool {
 }
 
 async fn frame_state(client: &VmServiceClient) -> Result<Option<FrameState>> {
-    Ok(parse_frame_state(&call(client, dart::frame_state()).await?))
+    Ok(parse_frame_state(&call(client, dart::frame_state()).await?).map(|(f, _)| f))
+}
+
+/// A warning when the app is not drawing frames, so the screen just read may
+/// be stale: taps still change state, but nothing rebuilds until it draws.
+pub(super) async fn frames_warning(client: &VmServiceClient) -> Result<Option<String>> {
+    let raw = call(client, dart::frame_state()).await?;
+    Ok(match parse_frame_state(&raw) {
+        Some((f, lifecycle)) if !f.enabled => Some(format!(
+            "The app is not drawing frames (lifecycle: {}), so the screen may not show the result yet. Bring the app to the foreground (and unlock the screen) and read it again.",
+            lifecycle.as_deref().unwrap_or("unknown")
+        )),
+        _ => None,
+    })
 }
 
 /// Wait until the app has drawn a frame since this call, or has nothing left
@@ -86,20 +112,23 @@ pub(super) async fn wait_for_frame(client: &VmServiceClient) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn state(stamp: i64, scheduled: bool) -> FrameState {
+        FrameState {
+            stamp,
+            scheduled,
+            enabled: true,
+        }
+    }
+
+    #[test]
     fn frame_state_parses_the_stamp_and_whether_a_frame_is_pending() {
         assert_eq!(
             parse_frame_state("123456 true"),
-            Some(FrameState {
-                stamp: 123456,
-                scheduled: true
-            })
+            Some((state(123456, true), None))
         );
         assert_eq!(
             parse_frame_state("'0 false'"),
-            Some(FrameState {
-                stamp: 0,
-                scheduled: false
-            })
+            Some((state(0, false), None))
         );
         assert_eq!(parse_frame_state("BUSY"), None);
         assert_eq!(parse_frame_state("12 maybe"), None);
@@ -107,29 +136,23 @@ mod tests {
     }
 
     #[test]
+    fn frame_state_reports_disabled_frames_and_the_lifecycle() {
+        let (f, lifecycle) = parse_frame_state("0 false false hidden").unwrap();
+        assert!(!f.enabled);
+        assert_eq!(lifecycle.as_deref(), Some("hidden"));
+        let (f, _) = parse_frame_state("99 true true resumed").unwrap();
+        assert!(f.enabled);
+    }
+
+    #[test]
     fn a_frame_is_done_once_a_new_one_is_drawn_or_none_is_pending() {
-        let pending = FrameState {
-            stamp: 10,
-            scheduled: true,
-        };
+        let pending = state(10, true);
         // Same frame, another still pending: keep waiting.
         assert!(!frame_done(pending, pending));
         // A new frame started (and, between frames, finished).
-        assert!(frame_done(
-            pending,
-            FrameState {
-                stamp: 26,
-                scheduled: true
-            }
-        ));
+        assert!(frame_done(pending, state(26, true)));
         // Nothing left to draw.
-        assert!(frame_done(
-            pending,
-            FrameState {
-                stamp: 10,
-                scheduled: false
-            }
-        ));
+        assert!(frame_done(pending, state(10, false)));
     }
 
     #[test]
@@ -142,5 +165,6 @@ mod tests {
         assert!(helper.contains("p['op'] == 'frame'"));
         assert!(helper.contains("currentSystemFrameTimeStamp.inMicroseconds"));
         assert!(helper.contains("hasScheduledFrame"));
+        assert!(helper.contains("framesEnabled"));
     }
 }

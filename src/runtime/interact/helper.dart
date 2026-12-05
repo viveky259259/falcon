@@ -53,7 +53,7 @@
         (binding.buildOwner?.debugBuilding ?? false)) return 'BUSY';
     if (p['op'] == 'frame') {
       final s = SchedulerBinding.instance;
-      return '${s.currentSystemFrameTimeStamp.inMicroseconds} ${s.hasScheduledFrame}';
+      return '${s.currentSystemFrameTimeStamp.inMicroseconds} ${s.hasScheduledFrame} ${s.framesEnabled} ${s.lifecycleState?.name ?? 'unknown'}';
     }
     double d(String k) => double.parse(p[k] ?? '0');
     int i(String k) => int.parse(p[k] ?? '0');

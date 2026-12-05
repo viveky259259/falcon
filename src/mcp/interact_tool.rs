@@ -220,7 +220,7 @@ pub fn steps_schema(when: &str) -> Value {
     json!({
         "type": "array",
         "maxItems": MAX_STEPS,
-        "description": format!("Steps to perform in the app {when}, each like an `interact` call's arguments, e.g. [{{\"action\": \"tap\", \"find\": {{\"key\": \"btn_1\"}}}}]. For clients that make one call at a time and so can't act during the window themselves."),
+        "description": format!("Steps to perform in the app {when}, each like an `interact` call's arguments, e.g. [{{\"action\": \"tap\", \"find\": {{\"key\": \"btn_1\"}}}}]. For clients that make one call at a time and so can't act during the window themselves. What they did is returned as `acted`."),
         "items": { "type": "object", "required": ["action"] }
     })
 }

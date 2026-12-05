@@ -14,7 +14,7 @@ pub use select::{choose, label_changes, visible_only, Candidate, ScreenDetail};
 use select::{
     describe_finder, hittable, num, parse_candidates, records, screen_outcome, target_json,
 };
-use settle::{settle, wait_for_frame};
+use settle::{frames_warning, settle, wait_for_frame};
 
 use super::connection::VmServiceClient;
 use anyhow::{bail, Context, Result};
@@ -346,6 +346,9 @@ pub async fn perform(
     out.insert("done".into(), true.into());
     out.insert("target".into(), target);
     out.extend(screen_outcome(&before, &after, detail));
+    if let Some(warning) = frames_warning(client).await? {
+        out.insert("warning".into(), warning.into());
+    }
     Ok(Value::Object(out))
 }
 
@@ -380,6 +383,9 @@ pub async fn perform_steps(
     out.insert("done".into(), true.into());
     out.insert("steps".into(), targets.into());
     out.extend(screen_outcome(&before, &after, detail));
+    if let Some(warning) = frames_warning(client).await? {
+        out.insert("warning".into(), warning.into());
+    }
     Ok(Value::Object(out))
 }
 

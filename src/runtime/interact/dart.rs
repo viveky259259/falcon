@@ -171,7 +171,7 @@ pub fn back() -> Params {
     vec![param("op", "back")]
 }
 
-/// The frame clock, as `stamp scheduled`: the start time of the latest frame
+/// The frame clock, as `stamp scheduled enabled lifecycle`: the start time of the latest frame
 /// in microseconds, and whether another frame is pending. Steps run between
 /// frames, never during one, so a changed stamp means a whole new frame has
 /// been built, laid out and painted.
