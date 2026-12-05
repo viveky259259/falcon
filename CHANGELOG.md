@@ -81,7 +81,7 @@ Every command was tested against real projects; these are the problems that test
 - `falcon x partners` lists only integrations that ship in this repository (MCP setups for Claude Code, Cursor and Cline, the VS Code extension, the GitHub Action, GitLab and Bitbucket templates, and SonarQube import), each linking to its docs here. The "Certified" status and `falcon.dev` links are gone; there is no partner certification program.
 - Docs for `falcon x enterprise check` now show its real interface: it takes only a path, and the documented `--policy`, `--report`, `--fail-on`, `--json` and `--license` flags never existed.
 
-## 0.7.0 (2026-11-28)
+## 0.7.0 (2026-12-03)
 
 The running-app MCP tools are new in this version. Falcon 0.6.0 does not have them. They have been run end to end on macOS desktop and the iOS simulator only ([docs/loop-evidence](docs/loop-evidence/README.md)); Android, physical iOS devices, Windows, Linux and Flutter web are untested, and `screenshot` does not support Flutter web.
 
