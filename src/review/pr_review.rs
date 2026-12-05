@@ -115,21 +115,24 @@ pub fn review_diff(
 
 /// Return existing Dart files changed relative to `base_ref...HEAD`.
 pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
+    ensure_git_work_tree(root)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-only",
             "--diff-filter=ACMR",
+            // Paths relative to `root`, so a package inside a larger repo
+            // (a monorepo) resolves its own files.
+            "--relative",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)
         .output()?;
 
     if !output.status.success() {
-        anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(git_diff_error(root, &output.stderr));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -140,27 +143,50 @@ pub fn changed_dart_files(root: &Path, base_ref: &str) -> anyhow::Result<Vec<Pat
         .collect())
 }
 
+/// Fail with a short, actionable error when `root` is not inside a git work
+/// tree. Outside one, `git diff` falls back to `--no-index` mode and prints its
+/// whole usage text, which is useless as an error message.
+pub fn ensure_git_work_tree(root: &Path) -> anyhow::Result<()> {
+    if !root.is_dir() {
+        anyhow::bail!("{} is not a directory", root.display());
+    }
+    let inside = std::process::Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(root)
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false);
+    if !inside {
+        anyhow::bail!(
+            "{} is not inside a git repository, so there is no diff to lint. \
+             Run `git init` and commit a baseline, or use lint_file / review to lint the folder.",
+            root.display()
+        );
+    }
+    Ok(())
+}
+
 /// Return Dart file renames relative to `base_ref...HEAD` as current path -> old path.
 pub fn renamed_dart_files(
     root: &Path,
     base_ref: &str,
 ) -> anyhow::Result<HashMap<PathBuf, PathBuf>> {
+    let base_ref = crate::git_ref::validate(base_ref)?;
     let output = std::process::Command::new("git")
         .args([
             "diff",
             "--name-status",
             "--diff-filter=R",
             "-M",
+            "--relative",
+            "--end-of-options",
             &format!("{}...HEAD", base_ref),
         ])
         .current_dir(root)
         .output()?;
 
     if !output.status.success() {
-        anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(git_diff_error(root, &output.stderr));
     }
 
     let mut renames = HashMap::new();
@@ -175,6 +201,16 @@ pub fn renamed_dart_files(
     }
 
     Ok(renames)
+}
+
+/// Turn a failed `git diff` into a short error. Outside a repository git
+/// falls back to `--no-index` mode and prints its whole usage text.
+fn git_diff_error(root: &Path, stderr: &[u8]) -> anyhow::Error {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.contains("Not a git repository") || stderr.contains("not a git repository") {
+        return anyhow::anyhow!("{} is not inside a git repository", root.display());
+    }
+    anyhow::anyhow!("git diff failed: {}", stderr.trim())
 }
 
 fn relative_to_root(root: &Path, file: &Path) -> PathBuf {
@@ -424,11 +460,54 @@ fn check_missing_tests(
     }
 }
 
+impl ReviewObservation {
+    /// Convert a review observation into a report issue named
+    /// `review-<category>`, so it renders in every review output format.
+    pub fn into_issue(self) -> crate::reporters::Issue {
+        let severity = match self.severity {
+            ObservationSeverity::Critical => crate::config::Severity::Error,
+            ObservationSeverity::Suggestion => crate::config::Severity::Warning,
+            ObservationSeverity::Nitpick => crate::config::Severity::Info,
+        };
+        let category = match self.category {
+            ObservationCategory::PatternConsistency => "pattern-consistency",
+            ObservationCategory::NamingConvention => "naming-convention",
+            ObservationCategory::ErrorHandling => "error-handling",
+            ObservationCategory::MissingTest => "missing-test",
+            ObservationCategory::CodeStyle => "code-style",
+            ObservationCategory::Performance => "performance",
+        };
+        let message = match self.suggestion {
+            Some(suggestion) => format!("{} Suggestion: {}", self.message, suggestion),
+            None => self.message,
+        };
+        crate::reporters::Issue {
+            rule: format!("review-{}", category),
+            message,
+            severity,
+            file: self.file,
+            line: self.line,
+            column: 1,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
     use tempfile::TempDir;
+
+    #[test]
+    fn changed_files_outside_git_gives_short_error() {
+        let dir = TempDir::new().unwrap();
+        let err = changed_dart_files(dir.path(), "main")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not inside a git repository"), "{err}");
+        assert!(!err.contains("usage:"), "{err}");
+        assert!(err.len() < 300, "{err}");
+    }
 
     fn empty_patterns() -> ProjectPatterns {
         ProjectPatterns::default()

@@ -344,16 +344,13 @@ fn test_apply_preset() {
 // ============================================================
 
 #[test]
-fn test_search_registry_all() {
-    let results = falcon::plugins::registry::search_registry("*");
-    assert!(!results.is_empty());
-    assert!(results.len() >= 5);
+fn test_search_registry_all_is_empty_without_a_registry() {
+    assert!(falcon::plugins::registry::search_registry("*").is_empty());
 }
 
 #[test]
-fn test_search_registry_flutter() {
-    let results = falcon::plugins::registry::search_registry("flutter");
-    assert!(!results.is_empty());
+fn test_search_registry_flutter_is_empty_without_a_registry() {
+    assert!(falcon::plugins::registry::search_registry("flutter").is_empty());
 }
 
 #[test]

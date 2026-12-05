@@ -26,6 +26,7 @@ pub mod deeplink;
 pub mod docs;
 pub mod doctor;
 pub mod flutter_run;
+pub mod git_ref;
 pub mod golden_gen;
 pub mod incremental;
 pub mod l10n_coverage;
@@ -48,6 +49,7 @@ pub mod rules;
 pub mod runtime;
 pub mod sdk;
 pub mod self_update;
+pub mod session_log;
 pub mod showcase;
 pub mod smells;
 pub mod stability;
@@ -272,6 +274,7 @@ impl Falcon {
             .with_context(|| format!("Reading analysis root {}", path.display()))?;
         let files: Vec<PathBuf> = WalkDir::new(path)
             .into_iter()
+            .filter_entry(|e| !crate::paths::is_vcs_dir(e))
             .collect::<std::result::Result<Vec<_>, _>>()?
             .into_iter()
             .filter(|e| e.file_type().is_file())

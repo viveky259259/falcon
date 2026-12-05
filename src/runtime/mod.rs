@@ -16,6 +16,7 @@ pub mod screenshot;
 pub mod tools;
 pub mod verify;
 pub mod vm_events;
+pub mod vm_message;
 
 use anyhow::Result;
 use connection::VmServiceClient;

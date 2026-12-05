@@ -223,6 +223,33 @@ fn build_explanation_db() -> HashMap<String, RuleExplanation> {
         references: vec!["Flutter performance best practices".to_string()],
     });
 
+    db.insert("prefer-trailing-comma".to_string(), RuleExplanation {
+        name: "prefer-trailing-comma".to_string(),
+        category: "Dart".to_string(),
+        severity: "info".to_string(),
+        summary: "Argument and parameter lists split across lines should end with a trailing comma.".to_string(),
+        why: "`dart format` uses the trailing comma to decide layout: with it, each argument stays on its own line and diffs touch only the changed line; without it, the formatter may re-pack the list and a one-argument change rewrites several lines.".to_string(),
+        bad_example: "final button = ElevatedButton(\n  onPressed: save,\n  child: const Text('Save')\n);".to_string(),
+        good_example: "final button = ElevatedButton(\n  onPressed: save,\n  child: const Text('Save'),\n);".to_string(),
+        exceptions: vec![
+            "Single-line lists are never flagged.".to_string(),
+            "A last argument that is a block closure or collection hugging the parentheses (`setState(() {...});`, `testWidgets('x', (t) async {...});`) is left without a comma, as `dart format` does.".to_string(),
+        ],
+        references: vec!["Effective Dart: Style".to_string(), "dart format".to_string()],
+    });
+
+    db.insert("avoid-top-level-members-in-tests".to_string(), RuleExplanation {
+        name: "avoid-top-level-members-in-tests".to_string(),
+        category: "Dart".to_string(),
+        severity: "info".to_string(),
+        summary: "Test files should not declare top-level classes or helper functions besides `main`.".to_string(),
+        why: "Top-level helpers in a test file are invisible to other tests, so they get copied between files and drift. Moving them to a shared helper (for example `test/helpers/`) keeps one tested copy; scoping them inside `main` or a `group` keeps the test file self-contained.".to_string(),
+        bad_example: "// calc_test.dart\nFuture<void> _press(WidgetTester t, String key) async {\n  await t.tap(find.byKey(Key(key)));\n}\n\nvoid main() { /* tests use _press */ }".to_string(),
+        good_example: "// test/helpers/keypad.dart\nFuture<void> press(WidgetTester t, String key) async {\n  await t.tap(find.byKey(Key(key)));\n}\n\n// calc_test.dart\nimport 'helpers/keypad.dart';\nvoid main() { /* tests use press */ }".to_string(),
+        exceptions: vec!["`main` itself is allowed.".to_string()],
+        references: vec![],
+    });
+
     db.insert("prefer-const-constructors".to_string(), RuleExplanation {
         name: "prefer-const-constructors".to_string(),
         category: "Flutter".to_string(),
@@ -263,7 +290,7 @@ fn build_explanation_db() -> HashMap<String, RuleExplanation> {
 
     db.insert("avoid-ref-read-inside-build".to_string(), RuleExplanation {
         name: "avoid-ref-read-inside-build".to_string(),
-        category: "Provider/Riverpod".to_string(),
+        category: "Riverpod".to_string(),
         severity: "warning".to_string(),
         summary: "Use `ref.watch` instead of `ref.read` inside build methods.".to_string(),
         why: "`ref.read` only gets the value once and doesn't subscribe to changes. Inside build, this means the widget won't rebuild when the provider's state changes, leading to stale UI. Use `ref.watch` to automatically rebuild.".to_string(),
@@ -419,6 +446,16 @@ mod tests {
     }
 
     #[test]
+    fn dogfood_rules_have_full_explanations() {
+        for name in ["prefer-trailing-comma", "avoid-top-level-members-in-tests"] {
+            let e = explain_rule(name).expect("registered rule");
+            assert!(!e.why.is_empty(), "{name} has no why");
+            assert!(!e.bad_example.is_empty(), "{name} has no bad example");
+            assert!(!e.good_example.is_empty(), "{name} has no good example");
+        }
+    }
+
+    #[test]
     fn explain_rule_unknown_returns_none() {
         assert!(explain_rule("this-rule-does-not-exist").is_none());
     }
@@ -502,7 +539,7 @@ mod tests {
     #[test]
     fn explain_rule_riverpod_ref_read() {
         let exp = explain_rule("avoid-ref-read-inside-build").expect("rule should exist");
-        assert_eq!(exp.category, "Provider/Riverpod");
+        assert_eq!(exp.category, "Riverpod");
         assert!(!exp.references.is_empty());
     }
 

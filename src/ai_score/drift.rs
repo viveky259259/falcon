@@ -125,7 +125,7 @@ fn check_naming_drift(
                 let class_idx = parts.iter().position(|p| *p == "class").unwrap_or(0) + 1;
                 if let Some(class_name) = parts.get(class_idx) {
                     let name = class_name.trim_end_matches('{').trim_end_matches('<');
-                    if !name.is_empty() && !name.chars().next().unwrap_or('a').is_uppercase() {
+                    if !name.is_empty() && !super::convention::is_pascal_case(name) {
                         findings.push(DriftFinding {
                             file: file_name.to_string(),
                             line: i + 1,
@@ -271,31 +271,64 @@ fn check_state_management_drift(
 }
 
 fn get_changed_files(root: &Path, git_ref: &str) -> anyhow::Result<Vec<std::path::PathBuf>> {
-    let output = std::process::Command::new("git")
-        .args(["diff", "--name-only", git_ref])
+    let git_ref = crate::git_ref::validate(git_ref)?;
+    let inside = std::process::Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(root)
         .output()?;
-
-    if !output.status.success() {
+    if !inside.status.success() {
         anyhow::bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "--since needs a git repository, but {} is not inside one",
+            root.display()
         );
     }
 
-    let files: Vec<std::path::PathBuf> = String::from_utf8_lossy(&output.stdout)
+    // `--relative` limits the diff to `root` and prints paths relative to it,
+    // so `root` may be a package inside a larger repository.
+    let diff = run_git(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "--relative",
+            "--end-of-options",
+            git_ref,
+        ],
+    )?;
+    // New files that are not yet staged are new code too.
+    let untracked = run_git(root, &["ls-files", "--others", "--exclude-standard"])?;
+
+    let mut files: Vec<std::path::PathBuf> = diff
         .lines()
+        .chain(untracked.lines())
         .filter(|line| line.ends_with(".dart"))
         .map(|line| root.join(line))
         .filter(|p| p.exists())
         .collect();
-
+    files.sort();
+    files.dedup();
     Ok(files)
+}
+
+fn run_git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn collect_dart_files(root: &Path) -> Vec<std::path::PathBuf> {
     walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !super::convention::is_skipped_dir(e))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "dart"))
@@ -425,10 +458,118 @@ mod tests {
 
     // ── check_naming_drift — file naming ─────────────────────────────────────
 
-    // Note: with since=None, detect_conventions scans the same files that are
-    // analyzed, so a mixed-case filename also flips convention to "mixed" and
-    // suppresses the check. File naming drift is only reliably triggered via
-    // since=Some(git_ref). The tests below verify the guard and exemption logic.
+    // A naming style is the convention when more than half of the names follow
+    // it, so an even split stays "mixed" and suppresses the check, while a
+    // single deviation in an otherwise consistent project is reported.
+
+    #[test]
+    fn test_naming_drift_minority_file_name_flagged() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        write_file(root, "lib/home_page.dart", "class HomePage {}");
+        write_file(root, "lib/user_model.dart", "class UserModel {}");
+        write_file(root, "lib/MyWidget.dart", "class MyWidget {}");
+
+        let report = detect_drift(root, None).unwrap();
+        assert_eq!(report.conventions.naming.file_naming, "snake_case");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.expected == "snake_case" && f.file.ends_with("MyWidget.dart")),
+            "findings: {:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn test_naming_drift_private_state_class_is_pascal_case() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        write_file(
+            root,
+            "lib/home_screen.dart",
+            "class HomeScreen extends StatefulWidget {}\nclass _HomeScreenState extends State<HomeScreen> {}\n",
+        );
+        write_file(root, "lib/bad.dart", "class my_widget_thing {}\n");
+
+        let report = detect_drift(root, None).unwrap();
+        assert_eq!(report.conventions.naming.class_naming, "PascalCase");
+        let class_findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.expected == "PascalCase")
+            .map(|f| f.actual.as_str())
+            .collect();
+        assert_eq!(class_findings, vec!["my_widget_thing"]);
+    }
+
+    #[test]
+    fn test_drift_skips_dart_tool_and_build_output() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        write_file(root, "lib/main.dart", "void main() {}");
+        write_file(
+            root,
+            ".dart_tool/flutter_build/dart_plugin_registrant.dart",
+            "class _PluginRegistrant {}",
+        );
+        write_file(root, "build/Generated.dart", "class x {}");
+
+        let report = detect_drift(root, None).unwrap();
+        assert_eq!(report.files_analyzed, 1, "findings: {:?}", report.findings);
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.email=qa@example.com", "-c", "user.name=qa"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn test_since_works_for_a_package_inside_a_larger_repo() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        let pkg = repo.join("packages/app");
+        write_file(&pkg, "lib/main.dart", "void main() {}\n");
+        git(repo, &["init", "-q"]);
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-qm", "init"]);
+
+        write_file(&pkg, "lib/main.dart", "void main() {}\n// edited\n");
+        write_file(&pkg, "lib/new_screen.dart", "class NewScreen {}\n");
+
+        let report = detect_drift(&pkg, Some("HEAD")).unwrap();
+        assert_eq!(
+            report.files_analyzed, 2,
+            "edited and untracked files should both count"
+        );
+    }
+
+    #[test]
+    fn test_since_outside_git_repo_has_a_clear_error() {
+        let tmp = TempDir::new().unwrap();
+        write_file(tmp.path(), "lib/main.dart", "void main() {}");
+        let in_repo = std::process::Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(tmp.path())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if in_repo {
+            return; // the temp directory sits inside a repository on this machine
+        }
+        let err = detect_drift(tmp.path(), Some("HEAD"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not inside one"), "{err}");
+    }
 
     #[test]
     fn test_naming_drift_mixed_convention_no_file_findings() {

@@ -27,15 +27,16 @@ jobs:
     name: Format & Clippy
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -70,13 +71,15 @@ jobs:
       - name: Disable CRLF conversion
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -142,17 +145,118 @@ jobs:
           $out = falcon --version
           if ($out -notmatch [regex]::Escape($env:FALCON_VERSION)) { throw "unexpected version: $out" }
 
+  # The test job uses fake SDKs. This one installs real Flutter on Windows and
+  # runs the Falcon commands that launch flutter.bat and dart.bat.
+  flutter-windows:
+    name: Falcon with Flutter (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - name: Disable CRLF conversion
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-flutter-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-
+            ${{ runner.os }}-test-
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build falcon
+        run: cargo build --locked --bin falcon
+
+      - name: Create a sample app
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'ciapp'
+          flutter create --empty --project-name ciapp $app
+          if ($LASTEXITCODE -ne 0) { throw 'flutter create failed' }
+          # An unused private function, which dart analyze flags, with Falcon
+          # findings on the same lines, plus a type error.
+          $extra = "`nvoid _unused(String s) {`n  print(s);`n  int x = 'not an int';`n}`n"
+          [IO.File]::AppendAllText((Join-Path $app 'lib\main.dart'), $extra)
+          "CIAPP=$app" >> $env:GITHUB_ENV
+          "FALCON=$((Resolve-Path target\debug\falcon.exe).Path)" >> $env:GITHUB_ENV
+
+      - name: falcon x flutter --version (runs flutter.bat)
+        shell: pwsh
+        run: |
+          $out = & $env:FALCON x flutter --version | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'Flutter \d') { throw 'falcon could not run flutter' }
+
+      - name: falcon doctor (finds flutter and dart)
+        shell: pwsh
+        run: |
+          $json = & $env:FALCON doctor $env:CIAPP --offline --format json --only flutter,dart | Out-String
+          Write-Host $json
+          $report = $json | ConvertFrom-Json
+          foreach ($id in 'flutter', 'dart') {
+            $check = $report.checks | Where-Object { $_.id -eq $id }
+            if ($check.status.state -ne 'ok') { throw "doctor reports $id as $($check.status.state)" }
+          }
+
+      # What falcon's analyzer bridge reads, for diagnosing the next step.
+      - name: dart analyze output
+        shell: pwsh
+        working-directory: ${{ env.CIAPP }}
+        run: |
+          dart analyze --format=json
+          # dart analyze exits 1-3 when it finds issues; that's expected here.
+          Write-Host "exit code: $LASTEXITCODE"
+          exit 0
+
+      - name: falcon check --semantic (runs dart analyze and defers to it)
+        shell: pwsh
+        env:
+          RUST_LOG: falcon::analyzer_bridge=debug
+        run: |
+          function Get-Rules([string[]]$Extra) {
+            $json = & $env:FALCON check $env:CIAPP --semantic --format json --no-graph @Extra | Out-String
+            @(($json | ConvertFrom-Json).issues | ForEach-Object { "$($_.line) $($_.rule)" })
+          }
+          $deferred = Get-Rules @()
+          $all = Get-Rules @('--no-defer-to-analyzer')
+          Write-Host "With deferral:`n$($deferred -join "`n")`nWithout:`n$($all -join "`n")"
+          # Falcon drops findings on lines dart analyze also flags, so these
+          # differ only if dart.bat ran and its paths matched Falcon's.
+          if ($all.Count -eq 0) { throw 'falcon check found nothing' }
+          if ($deferred.Count -ge $all.Count) { throw 'no findings were deferred: dart analyze did not run, or its paths did not match' }
+          if (-not ($all -match 'avoid-print-in-production') -or ($deferred -match 'avoid-print-in-production')) {
+            throw 'expected avoid-print-in-production to be deferred to dart analyze'
+          }
+
   feature-build:
     name: Build with ai-local feature
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -170,8 +274,8 @@ jobs:
     name: GitHub adapter contracts
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
       - name: Test shell-free webhook execution

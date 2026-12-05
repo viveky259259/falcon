@@ -12,4 +12,12 @@ try {
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(JSON.parse(result.stdout),['check','project with spaces/$(echo injected)','--format','json','--fail-on','error','--since','HEAD~1','--baseline',baseline,'--config','config folder/falcon.yaml']);
   console.log('Action literal arguments and baseline filename regression passed');
+
+  // Inputs may reach shell only through env vars: `${{ inputs.* }}` is allowed
+  // in an env entry (NAME: ${{ inputs.x }}) or an `if:` condition, never in a
+  // `run:` script, where GitHub would splice it in as shell code.
+  const actionYml=fs.readFileSync(path.join(__dirname,'../action.yml'),'utf8');
+  const unsafe=actionYml.split('\n').filter(line=>line.includes('${{')&&!/^\s*#/.test(line)&&!/^\s+[A-Z][A-Z0-9_]*: \$\{\{ inputs\.[a-z-]+ \}\}\s*$/.test(line)&&!/^\s+if: /.test(line));
+  assert.deepEqual(unsafe,[],'Inputs interpolated outside env/if:\n'+unsafe.join('\n'));
+  console.log('Action inputs never interpolated into shell scripts');
 } finally { fs.rmSync(temp,{recursive:true,force:true}); }

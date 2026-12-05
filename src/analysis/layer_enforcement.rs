@@ -109,12 +109,13 @@ pub fn enforce_layers(
 
     for file in &dart_files {
         let rel = file.strip_prefix(base).unwrap_or(file);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = crate::paths::slash(rel);
 
-        let file_layer = layers.iter().find(|l| {
-            rel_str.starts_with(&l.path_pattern)
-                || rel_str.starts_with(&format!("{}/", l.path_pattern))
-        });
+        // Match the layer directory itself: `data/` must not also claim
+        // `data_utils.dart` or `database/`.
+        let file_layer = layers
+            .iter()
+            .find(|l| rel_str.starts_with(&format!("{}/", l.path_pattern)));
 
         let file_layer = match file_layer {
             Some(l) => l,

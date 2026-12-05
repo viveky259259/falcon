@@ -299,19 +299,17 @@ fn test_enterprise_audit_log() {
 
 // ─── Platform: Marketplace ──────────────────────────────────────────────────
 
+// No hosted marketplace exists, so browsing must never return invented listings.
 #[test]
-fn test_marketplace_browse_all() {
+fn test_marketplace_browse_all_is_empty() {
     let listings = falcon::platform::marketplace::browse_marketplace(None);
-    assert!(listings.len() >= 5);
+    assert!(listings.is_empty());
 }
 
 #[test]
-fn test_marketplace_search() {
+fn test_marketplace_search_is_empty() {
     let listings = falcon::platform::marketplace::browse_marketplace(Some("security"));
-    assert!(!listings.is_empty());
-    assert!(listings
-        .iter()
-        .any(|l| l.name.contains("security") || l.description.to_lowercase().contains("security")));
+    assert!(listings.is_empty());
 }
 
 #[test]
@@ -340,6 +338,26 @@ fn test_certification_evaluation() {
     assert!(result.badge_markdown.contains("Falcon"));
 }
 
+#[test]
+fn test_certification_refuses_a_directory_without_dart_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = falcon::platform::certification::evaluate_certification(tmp.path())
+        .expect_err("an empty directory must not be certified")
+        .to_string();
+    assert!(err.contains("No Dart files"), "{err}");
+}
+
+#[test]
+fn test_certification_rejects_a_file_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("app.dart");
+    std::fs::write(&file, "class App {}\n").unwrap();
+    let err = falcon::platform::certification::evaluate_certification(&file)
+        .expect_err("a file is not a project")
+        .to_string();
+    assert!(err.contains("Not a directory"), "{err}");
+}
+
 // ─── Platform: Partner ──────────────────────────────────────────────────────
 
 #[test]
@@ -349,5 +367,6 @@ fn test_partner_list() {
     assert!(partners.iter().any(|p| p.name == "Cursor"));
     assert!(partners
         .iter()
-        .any(|p| p.status == falcon::platform::partner::PartnerStatus::Certified));
+        .all(|p| p.status == falcon::platform::partner::PartnerStatus::Available));
+    assert!(partners.iter().all(|p| !p.docs_url.contains("falcon.dev")));
 }

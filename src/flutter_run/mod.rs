@@ -104,6 +104,12 @@ impl FlutterRunReport {
 /// markdown files, and notify on completion.
 // LCOV_EXCL_START — spawns `flutter` subprocess; integration-tested via `falcon run` smoke; not unit-testable.
 pub fn run_flutter_app(config: &FlutterRunConfig) -> Result<FlutterRunReport> {
+    if !config.project_path.is_dir() {
+        anyhow::bail!(
+            "Flutter project directory does not exist: {}",
+            config.project_path.display()
+        );
+    }
     std::fs::create_dir_all(&config.output_dir)
         .context("Failed to create output directory for error reports")?;
 
@@ -578,32 +584,7 @@ fn send_webhook(report: &FlutterRunReport, url: &str, project_path: &Path) -> Re
     };
 
     let json = serde_json::to_string(&payload)?;
-
-    let status = Command::new("curl")
-        .args([
-            "-s",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json,
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .status()
-        .context("Failed to invoke curl for webhook")?;
-
-    if !status.success() {
-        anyhow::bail!("curl exited with non-zero status");
-    }
-
-    Ok(())
+    crate::ci::webhook_post::post_json(url, &json)
 }
 // LCOV_EXCL_STOP
 

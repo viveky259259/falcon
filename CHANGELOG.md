@@ -1,5 +1,86 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- JSON output from `falcon check --format json`, `falcon review --format json` and `falcon score --json` now starts with `schema_version` (currently `1`), `kind` and `falcon_version`. JSON Schemas for all three formats are published in `docs/schemas/`, and a test checks real output against them.
+- `falcon.yaml` is checked for unknown keys and unknown rule names on every load, with a "did you mean" suggestion. They are warnings by default and errors when `FALCON_STRICT_CONFIG=1` is set. Previously a typo such as `metric:` or `avoid-dynamics` silently disabled the setting or rule.
+- `falcon-mcp` records each session (tool calls, results and screenshots) to `.falcon-data/sessions/`, and `falcon x session list|report|serve` turns a session into a self-contained HTML report. A Flutter DevTools extension shows the same report inside DevTools.
+- `falcon x l10n-coverage` checks slang (`*.i18n.json`, or the `input_directory` from `build.yaml`/`slang.yaml`) and easy_localization (`assets/translations/*.json`) JSON translations as well as ARB: missing, extra and empty keys and placeholder mismatches against the base locale. Slang YAML/CSV is named as unsupported instead of failing.
+- `falcon x migrate-from-dcm` accepts a project directory and reads DCM 1.x's `dcm:` key as well as `dart_code_metrics:`.
+
+### Performance
+
+- `falcon graph` and the graph that `falcon check` saves are much faster on large projects: on AppFlowy (1,974 Dart files) `graph` went from 71 s to 0.6 s and `check` from 85 s to 6.5 s, with about half the peak memory. The graph JSON was written one system call per token; it is now buffered, cross-file linking uses indexes instead of scanning every file per reference, and files are parsed in parallel. The graph output is byte-for-byte unchanged.
+- `interact` waits for the frame its action caused and then for two screen reads 100 ms apart to agree, instead of two fixed 250 ms sleeps. That removes at least 400 ms of idle waiting from every step; on iOS the rest of a step takes about 70 ms.
+- `interact` and `widget_tree` install one Dart helper per isolate as a service extension instead of compiling a new expression in the app for every step.
+
+### Fixed
+
+Every command was tested against real projects; these are the problems that testing found.
+
+- **Hangs.** `falcon x screenshot` and `falcon x journey` no longer hang on apps with deep widget trees. The inspector's reply nested deeper than the JSON parser's 128-level limit, the parse error was dropped, and Falcon waited forever for a reply it had already received. Replies up to 1,024 levels deep are now read, and every VM service request has a deadline (30 s, 120 s for hot reload) with an error naming the request.
+- **Missing or wrong paths.** Commands across `x history`, `x trends`, `x rule-impact`, `x perf-track`, `x score-track`, `x fix-track`, `x enterprise`, `x cloud`, `x certify`, `x validate`, `x suppress`, `x workspace`, `x watch`, `x manage`, `x codebase-intel`, `x dep-graph`, `x arch-map`, `x vuln-scan`, `x upgrade-check`, `x refactor-sim`, `x discover-rules`, `x provenance`, `x ai-profile`, `x dashboard history` and the Flutter audits used to exit 0 on a path that does not exist, often with a perfect score, and some created the missing directory. They now fail with `path does not exist` and create nothing. A file passed where a project directory is expected gets a clear error instead of `expected struct FalconConfig`.
+- **Monorepos.** `falcon review` and `falcon x drift --since` reviewed 0 files when the project was a package inside a larger repository; git paths are now taken relative to the project. `drift` also includes untracked files.
+- **Test and generated files.** `integration_test/` and `test_driver/` are treated as test code like `test/` by `vuln-scan`, `upgrade-check`, `test-gen`, `refactor-sim` and `discover-rules`, and a project inside a folder named `test` is no longer skipped entirely. Generated files are recognised by their suffix (`.g`, `.freezed`, `.gen`, `.gr`, `.mocks`, `.mapper`, `.chopper`, protobuf) or the `GENERATED CODE - DO NOT MODIFY` header, not by a `part 'x.g.dart';` line.
+- **False positives.**
+  - `upgrade-check` matches removed APIs only where the Flutter API is really used, so a local `accentColor` variable or a custom theme's `.caption` is no longer reported.
+  - `conventions` reads the state-management library from `pubspec.yaml`, so refena is no longer reported as Riverpod; Refena, MobX, Redux, Signals, states_rebuilder and Stacked are recognised.
+  - `check-async` no longer flags a sync function containing the word "async", and `check-perf` no longer matches `opacity: 0.5`.
+  - `check-layers` no longer puts `lib/data_utils.dart` in the `data` layer, and `check-a11y` no longer counts a sibling `Semantics` as wrapping a widget.
+  - `check-dependencies` counts `export` as a use and no longer flags `cupertino_icons`, and `check-promoted-deps` no longer suggests moving a re-exported package to `dev_dependencies`.
+  - `check-platform` and `check-codegen` skip build output, Pods and `.dart_tool`, and `l10n-coverage` handles ICU plural/select messages and `pt_BR`-style locales.
+- **Missed findings.**
+  - `check-unused-code` used the return type as the declared name, so functions returning `String` or `int` were never reported.
+  - `check-unused-params` matched any later use of the name in the file, so most unused parameters went unreported.
+  - `check-widgets` could never report nesting over 8, and `check-dead-code` never reported code after `throw`.
+  - `check-unused-l10n` counted every key as used after `flutter pub get`, and the asset audit ignored assets declared by directory.
+  - `check-pods` read `s.platform = :ios, '15.0'` as iOS 9.0.
+- **Metrics.** Every top-level function was scored from the first function's body, methods were listed twice, `&&`/`||` and `switch` cases were not counted in cyclomatic complexity, and cognitive complexity was inflated and named every method `anonymous`.
+- **Output.**
+  - `falcon score --json --badge`, `x live --json` and `x smells --format json` now print valid JSON on stdout.
+  - Several commands' `-o` is no longer silently ignored without `--format markdown`, and write errors name the file.
+  - Ties in `discover-rules`, `ai-report`, `learn` and `conventions` are ordered the same on every run.
+  - `x provenance` counts the same files as `falcon check`.
+- **Commands that did nothing or misreported.**
+  - `x export --format webhook` now sends the webhook instead of printing it.
+  - `x compare` says `n/a` instead of "0 issues" when `dart` is missing.
+  - `x compare-reports` rejects run numbers out of range instead of comparing the wrong runs.
+  - `pr-comment` appends to `GITHUB_STEP_SUMMARY` instead of overwriting it.
+  - `x agents init` no longer writes Falcon's own AGENTS.md into other repositories.
+  - The `falcon.yaml` written by `x migrate-from-dcm` passes `x validate`.
+  - `x migrate-from-dcm` no longer overwrites `falcon.yaml` with an empty file when `analysis_options.yaml` has no DCM section.
+  - `x l10n-coverage` reports "nothing to check" instead of failing on a project without localization.
+  - `x runtime-check` resolves CPU samples to function names, and the devtools `logging` and `route-log` commands ignore replayed history.
+- **Crashes and robustness.**
+  - `x history` no longer panics on branch names with multi-byte characters.
+  - Walks skip `.git`, `.hg` and `.svn`, so `falcon review` right after `git commit` no longer fails while `git gc` rewrites `.git`.
+  - `falcon score lib/main.dart` uses the nearest `falcon.yaml` instead of parsing the Dart file as YAML.
+  - Operators are named `operator ==` instead of their return type.
+- `falcon x validate` no longer reports the valid `preflight` and `analyze` sections as unknown keys, and now reports unknown nested keys and unknown rule names as errors. It uses the same check as every config load, derived from the config types instead of a hand-written key list.
+
+### Security
+
+- Release archives and `SHA256SUMS` now carry signed SLSA build provenance. Verify a download with `gh attestation verify <file> --repo viveky259259/falcon`.
+- `cargo deny` checks every pull request and runs weekly against RustSec advisories, a license allow-list and the allowed registries (`deny.toml`).
+- Updated dependencies with security advisories: `rustls` 0.23.48, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `url` 2.5.9, `crossbeam-epoch` 0.9.21, `tokio` 1.54.1, `rustix` 1.1.6, `memmap2` 0.9.12 and `anyhow` 1.0.105, and replaced the yanked `pin-project-lite` 0.2.17 with 0.2.19.
+- Every GitHub Action in CI, the release workflow and the composite Action is pinned to a commit SHA. Dependabot proposes weekly updates for Cargo, npm and those actions.
+
+- Git revisions from `--since`, `review --diff`/`--base-ref`, `compare-branches`, the GitHub Action and the MCP `lint_diff` tool are validated (no leading `-`, whitespace or control characters) and passed after `--end-of-options`, so a value like `--output=/path` can no longer be read by git as an option.
+- Webhooks are signed when `FALCON_WEBHOOK_SECRET` is set (`X-Falcon-Signature-256: sha256=<HMAC-SHA256 of the body>`). The body goes to curl on stdin instead of its command line, only `http`/`https` URLs are accepted, and HTTP error responses now count as failures instead of success. `falcon run --webhook` and the dashboard export share the same sender.
+- `falcon compare-branches` analyzes each branch in a temporary `git worktree` instead of stashing your changes and checking out branches in your working tree, so an interrupted run can no longer leave you on the wrong branch with a dangling stash.
+- The `falcon x dashboard serve` page encodes commit hashes, rule names and timestamps from snapshot files before embedding them in HTML and JavaScript, and builds treemap tiles with `textContent` instead of `innerHTML`.
+- The GitHub Action passes `version` and `path` to its shell steps through environment variables instead of `${{ }}` interpolation, and its tests fail if an input is interpolated into a `run:` script again.
+- `falcon x api` only analyzes directories inside `--root` (default: the directory it starts in). Paths outside it, including through `..` or symlinks, get `403`.
+
+### Changed
+
+- Product claims now match the code. The README and docs no longer advertise paid Team ($9/seat) or Enterprise ($29/seat) tiers with SSO, SLAs or a hosted team cloud, none of which exist; everything is free and MIT-licensed, and hosted team features are described as not built yet.
+- `falcon x marketplace`, `falcon x plugin search` and `falcon x community contributed` no longer print invented listings (fake download counts, ratings, third-party authors and `github.com/example` links). They now say that no hosted marketplace, plugin registry or published rule packs exist yet and point to the local alternatives.
+- `falcon x partners` lists only integrations that ship in this repository (MCP setups for Claude Code, Cursor and Cline, the VS Code extension, the GitHub Action, GitLab and Bitbucket templates, and SonarQube import), each linking to its docs here. The "Certified" status and `falcon.dev` links are gone; there is no partner certification program.
+- Docs for `falcon x enterprise check` now show its real interface: it takes only a path, and the documented `--policy`, `--report`, `--fail-on`, `--json` and `--license` flags never existed.
+
 ## 0.7.0 (2026-12-03)
 
 The running-app MCP tools are new in this version. Falcon 0.6.0 does not have them. They have been run end to end on macOS desktop and the iOS simulator only ([docs/loop-evidence](docs/loop-evidence/README.md)); Android, physical iOS devices, Windows, Linux and Flutter web are untested, and `screenshot` does not support Flutter web.

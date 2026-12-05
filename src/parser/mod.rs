@@ -35,6 +35,56 @@ pub fn node_end_line(node: Node) -> usize {
     node.end_position().row + 1
 }
 
+/// Where to insert a trailing comma in an argument, parameter or collection
+/// list that lacks one. Returns `None` for lists that already end with a comma
+/// and for argument lists whose last argument is a block-like closure or
+/// collection hugging the parentheses (`setState(() {\n...\n});`), which
+/// `dart format` leaves without a comma.
+pub(crate) fn trailing_comma_insert_offset(list: Node) -> Option<usize> {
+    if list.kind() == "arguments" && hugs_block_argument(list) {
+        return None;
+    }
+    missing_trailing_comma_offset(list)
+}
+
+fn hugs_block_argument(args: Node) -> bool {
+    let mut cursor = args.walk();
+    let Some(last) = args
+        .named_children(&mut cursor)
+        .filter(|c| !c.is_extra())
+        .last()
+    else {
+        return false;
+    };
+    let value_holder = match last.named_child(0) {
+        Some(named) if named.kind() == "named_argument" => named,
+        _ => last,
+    };
+    let mut c = value_holder.walk();
+    let parts: Vec<Node> = value_holder
+        .named_children(&mut c)
+        .filter(|n| n.kind() != "label")
+        .collect();
+    let [value] = parts.as_slice() else {
+        return false;
+    };
+    let block_like = match value.kind() {
+        "function_expression" => {
+            let mut fc = value.walk();
+            let body = value
+                .children(&mut fc)
+                .find(|n| n.kind() == "function_expression_body");
+            body.and_then(|b| b.named_child(0))
+                .is_some_and(|b| b.kind() == "block")
+        }
+        "list_literal" | "set_or_map_literal" => true,
+        _ => false,
+    };
+    block_like
+        && value.start_position().row == args.start_position().row
+        && value.end_position().row == args.end_position().row
+}
+
 /// Locate the comma after the final item, inside optional parameter delimiters.
 pub(crate) fn missing_trailing_comma_offset(mut list: Node) -> Option<usize> {
     loop {

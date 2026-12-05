@@ -8,6 +8,7 @@ pub use types::{
 };
 
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -30,34 +31,16 @@ pub(crate) fn build(root: &Path, files: Vec<PathBuf>, excludes: &[String]) -> Re
         &root
     };
     let package_name = package_name(base)?;
-    let mut parsed = Vec::new();
-    for path in files {
-        let canonical = path
-            .canonicalize()
-            .with_context(|| format!("Reading graph file {}", path.display()))?;
-        let relative = canonical
-            .strip_prefix(base)
-            .with_context(|| format!("Graph file {} escapes project root", path.display()))?;
-        let relative = relative
-            .to_str()
-            .context("Graph paths must be UTF-8")?
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        let source = fs::read_to_string(&canonical)
-            .with_context(|| format!("Reading graph source {}", path.display()))?;
-        let tree = crate::parser::DartParser::new()?
-            .parse(&source)
-            .with_context(|| format!("Parsing graph source {}", path.display()))?;
-        parsed.push(ParsedFile {
-            path: relative,
-            digest: digest(source.as_bytes()),
-            source,
-            tree,
-            declarations: Vec::new(),
-            directives: Vec::new(),
-            relations: Vec::new(),
-        });
-    }
-    parsed.sort_by(|a, b| a.path.cmp(&b.path));
+    let project_id = identity(&["project"]);
+    // Files are independent until linking: each worker parses, extracts and drops its syntax
+    // tree. Collecting in input order keeps the first reported error and the stable sort.
+    let mut outputs = files
+        .par_iter()
+        .map(|path| analyze_file(path, base, &project_id))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    outputs.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     let mut excluded_patterns = excludes.to_vec();
     excluded_patterns.sort();
     excluded_patterns.dedup();
@@ -65,12 +48,11 @@ pub(crate) fn build(root: &Path, files: Vec<PathBuf>, excludes: &[String]) -> Re
         EXTRACTOR_VERSION,
         &package_name,
         &excluded_patterns,
-        parsed
+        outputs
             .iter()
-            .map(|f| (&f.path, &f.digest))
+            .map(|f| (&f.file.path, &f.file.digest))
             .collect::<Vec<_>>(),
     ))?;
-    let project_id = identity(&["project"]);
     let mut graph = ProjectGraph {
         schema_version: 1,
         extractor_version: EXTRACTOR_VERSION.into(),
@@ -89,9 +71,12 @@ pub(crate) fn build(root: &Path, files: Vec<PathBuf>, excludes: &[String]) -> Re
         edges: Vec::new(),
         diagnostics: Vec::new(),
     };
-    for file in &mut parsed {
-        extract::extract(file);
-        append_file(file, &project_id, &mut graph);
+    let mut parsed = Vec::with_capacity(outputs.len());
+    for output in outputs {
+        graph.nodes.extend(output.nodes);
+        graph.edges.extend(output.edges);
+        graph.diagnostics.extend(output.diagnostics);
+        parsed.push(output.file);
     }
     resolve::link(&mut parsed, package_name.as_deref(), &mut graph);
     graph.nodes.sort_by(|a, b| a.id.cmp(&b.id));
@@ -107,10 +92,50 @@ pub(crate) fn build(root: &Path, files: Vec<PathBuf>, excludes: &[String]) -> Re
     });
     Ok(graph)
 }
-fn append_file(file: &ParsedFile, project_id: &str, graph: &mut ProjectGraph) {
+/// One file's facts plus the graph records it contributes before cross-file linking.
+struct FileOutput {
+    file: ParsedFile,
+    nodes: Vec<GraphNode>,
+    edges: Vec<GraphEdge>,
+    diagnostics: Vec<GraphDiagnostic>,
+}
+fn analyze_file(path: &Path, base: &Path, project_id: &str) -> Result<FileOutput> {
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("Reading graph file {}", path.display()))?;
+    let relative = canonical
+        .strip_prefix(base)
+        .with_context(|| format!("Graph file {} escapes project root", path.display()))?;
+    let relative = relative
+        .to_str()
+        .context("Graph paths must be UTF-8")?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let source = fs::read_to_string(&canonical)
+        .with_context(|| format!("Reading graph source {}", path.display()))?;
+    let tree = crate::parser::DartParser::new()?
+        .parse(&source)
+        .with_context(|| format!("Parsing graph source {}", path.display()))?;
+    let mut output = FileOutput {
+        file: ParsedFile {
+            path: relative,
+            digest: digest(source.as_bytes()),
+            declarations: Vec::new(),
+            directives: Vec::new(),
+            relations: Vec::new(),
+        },
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    extract::extract(&mut output.file, &source, tree.root_node());
+    append_file(&mut output, tree.root_node(), project_id);
+    Ok(output)
+}
+fn append_file(output: &mut FileOutput, root: tree_sitter::Node, project_id: &str) {
+    let file = &output.file;
     let file_id = identity(&["file", &file.path]);
-    let span = SourceSpan::at(file.tree.root_node());
-    graph.nodes.push(GraphNode {
+    let span = SourceSpan::at(root);
+    output.nodes.push(GraphNode {
         id: file_id.clone(),
         kind: NodeKind::File,
         name: file.path.clone(),
@@ -119,7 +144,7 @@ fn append_file(file: &ParsedFile, project_id: &str, graph: &mut ProjectGraph) {
         source_digest: Some(file.digest.clone()),
         span: Some(span.clone()),
     });
-    graph.edges.push(resolve::edge(
+    output.edges.push(resolve::edge(
         EdgeKind::Contains,
         project_id,
         &file_id,
@@ -128,7 +153,7 @@ fn append_file(file: &ParsedFile, project_id: &str, graph: &mut ProjectGraph) {
         EvidenceKind::Observed,
     ));
     for declaration in &file.declarations {
-        graph.nodes.push(GraphNode {
+        output.nodes.push(GraphNode {
             id: declaration.id.clone(),
             kind: declaration.kind,
             name: declaration.name.clone(),
@@ -137,7 +162,7 @@ fn append_file(file: &ParsedFile, project_id: &str, graph: &mut ProjectGraph) {
             source_digest: Some(file.digest.clone()),
             span: Some(declaration.span.clone()),
         });
-        graph.edges.push(resolve::edge(
+        output.edges.push(resolve::edge(
             EdgeKind::Contains,
             &declaration.owner,
             &declaration.id,
@@ -146,9 +171,9 @@ fn append_file(file: &ParsedFile, project_id: &str, graph: &mut ProjectGraph) {
             EvidenceKind::Observed,
         ));
     }
-    crate::parser::walk_tree(file.tree.root_node(), &mut |node| {
+    crate::parser::walk_tree(root, &mut |node| {
         if node.is_error() || node.is_missing() {
-            graph.diagnostics.push(resolve::diagnostic(
+            output.diagnostics.push(resolve::diagnostic(
                 "syntax_error",
                 &file.path,
                 node.kind(),
@@ -206,8 +231,12 @@ impl ProjectGraph {
             .open(&temp)
             .with_context(|| format!("Creating graph temp file for {}", path.display()))?;
         let result = (|| -> Result<()> {
-            serde_json::to_writer_pretty(&mut output, self)?;
-            output.write_all(b"\n")?;
+            // Pretty JSON is millions of tiny writes; unbuffered, each one is a syscall.
+            let mut writer = std::io::BufWriter::with_capacity(1 << 20, &mut output);
+            serde_json::to_writer_pretty(&mut writer, self)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            drop(writer);
             output.sync_all()?;
             fs::rename(&temp, path)?;
             Ok(())

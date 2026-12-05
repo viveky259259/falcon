@@ -94,7 +94,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "tree_diff",
-            "Compare the widget tree before and after a short window (duration_secs, during which you or the app can act) and report which widgets appeared or disappeared.",
+            "Compare the widget tree before and after a short window (duration_secs, during which you or the app can act) and report which widgets appeared or disappeared. Text widgets include their rendered text, so a label or display change shows up as one removed and one added entry.",
             runtime_schema(json!({ "duration_secs": { "type": "integer", "default": 5, "description": "Seconds between the two snapshots (max 120)" } }), &[]),
         ),
         def(
@@ -103,7 +103,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
             runtime_schema(
                 json!({
                     "kind": { "type": "string", "enum": METRIC_KINDS, "description": "What to measure" },
-                    "duration_secs": { "type": "integer", "default": 5, "description": "Recording window for network, performance, profiler, trace and routes (max 120)" },
+                    "duration_secs": { "type": "integer", "default": 5, "description": "Seconds to record (default 5, max 120). Used by every kind except memory; for rebuilds, act in the app during this window, since only rebuilds inside it are counted." },
                     "jank_ms": { "type": "number", "default": 16, "description": "Frame time that counts as jank (trace)" }
                 }),
                 &["kind"],

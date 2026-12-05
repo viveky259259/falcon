@@ -22,11 +22,23 @@ pub fn analyze_platform_channels(root: &Path) -> Vec<Issue> {
     issues
 }
 
+/// Build output, CocoaPods sources and Flutter's plugin symlinks hold
+/// generated or third-party code the project cannot fix.
+fn is_vendor_or_build_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.depth() > 0
+        && entry.file_type().is_dir()
+        && matches!(
+            entry.file_name().to_str(),
+            Some("build" | ".gradle" | ".cxx" | "Pods" | ".symlinks" | "ephemeral" | ".git")
+        )
+}
+
 fn analyze_kotlin_files(dir: &Path, _root: &Path) -> Vec<Issue> {
     let mut issues = Vec::new();
 
     for entry in walkdir::WalkDir::new(dir)
         .into_iter()
+        .filter_entry(|e| !is_vendor_or_build_dir(e))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| {
@@ -51,6 +63,7 @@ fn analyze_swift_files(dir: &Path, _root: &Path) -> Vec<Issue> {
 
     for entry in walkdir::WalkDir::new(dir)
         .into_iter()
+        .filter_entry(|e| !is_vendor_or_build_dir(e))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "swift"))
@@ -511,6 +524,25 @@ mod tests {
         let issues = analyze_platform_channels(root.path());
         assert!(!issues.is_empty());
         assert!(issues.iter().any(|i| i.rule == "platform-channel-naming"));
+    }
+
+    #[test]
+    fn orchestrator_skips_build_output_and_pods() {
+        let root = TempDir::new().unwrap();
+        let bad_kt = r#"val ch = MethodChannel(executor, "badname")"#;
+        let bad_swift = r#"let ch = FlutterMethodChannel(name: "badname", binaryMessenger: m)"#;
+        write_file(root.path(), "android/app/build/generated/Gen.kt", bad_kt);
+        write_file(root.path(), "android/.gradle/x/Cache.java", bad_kt);
+        write_file(root.path(), "ios/Pods/Vendor/Vendor.swift", bad_swift);
+        write_file(
+            root.path(),
+            "ios/.symlinks/plugins/p/ios/P.swift",
+            bad_swift,
+        );
+        assert!(analyze_platform_channels(root.path()).is_empty());
+
+        write_file(root.path(), "android/app/src/main/kotlin/Main.kt", bad_kt);
+        assert_eq!(analyze_platform_channels(root.path()).len(), 1);
     }
 
     #[test]

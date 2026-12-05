@@ -15,6 +15,25 @@ const DEFAULT_MEMORY_WARN_MB: f64 = 200.0;
 const DEFAULT_MEMORY_ERROR_MB: f64 = 350.0;
 const DEFAULT_SLOW_REQUEST_MS: f64 = 1500.0;
 
+/// Print a line of the human-readable session log: to stdout normally, or to
+/// stderr when stdout is reserved for the `--json` report.
+macro_rules! say {
+    ($to_stderr:expr) => {
+        if $to_stderr {
+            eprintln!()
+        } else {
+            println!()
+        }
+    };
+    ($to_stderr:expr, $($arg:tt)*) => {
+        if $to_stderr {
+            eprintln!($($arg)*)
+        } else {
+            println!($($arg)*)
+        }
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveConfig {
     pub project_path: PathBuf,
@@ -24,6 +43,8 @@ pub struct LiveConfig {
     pub memory_warn_mb: f64,
     pub memory_error_mb: f64,
     pub slow_request_ms: f64,
+    /// Print the session log to stderr so stdout carries only the JSON report.
+    pub json: bool,
 }
 
 impl Default for LiveConfig {
@@ -36,6 +57,7 @@ impl Default for LiveConfig {
             memory_warn_mb: DEFAULT_MEMORY_WARN_MB,
             memory_error_mb: DEFAULT_MEMORY_ERROR_MB,
             slow_request_ms: DEFAULT_SLOW_REQUEST_MS,
+            json: false,
         }
     }
 }
@@ -87,23 +109,28 @@ pub struct LiveReport {
 
 pub async fn run_live_session(config: &LiveConfig) -> Result<LiveReport> {
     let (vm_uri, _) = connect_client(&config.project_path, config.attach_uri.as_deref()).await?;
+    let to_stderr = config.json;
 
-    println!();
-    println!(
+    say!(to_stderr);
+    say!(
+        to_stderr,
         "{}",
         "╔══════════════════════════════════════════════════╗".bright_cyan()
     );
-    println!(
+    say!(
+        to_stderr,
         "{}",
         "║              FALCON Live Runtime               ║".bright_cyan()
     );
-    println!(
+    say!(
+        to_stderr,
         "{}",
         "╚══════════════════════════════════════════════════╝".bright_cyan()
     );
-    println!();
-    println!("{} {}", "VM Service:".bright_cyan(), vm_uri);
-    println!(
+    say!(to_stderr);
+    say!(to_stderr, "{} {}", "VM Service:".bright_cyan(), vm_uri);
+    say!(
+        to_stderr,
         "{} {}s (window {}s)",
         "Session:".bright_cyan(),
         config.duration.as_secs(),
@@ -120,8 +147,9 @@ pub async fn run_live_session(config: &LiveConfig) -> Result<LiveReport> {
     let mut iteration_reports = Vec::new();
 
     for iteration in 0..iterations {
-        println!();
-        println!(
+        say!(to_stderr);
+        say!(
+            to_stderr,
             "{} {}",
             "Window".bright_white().bold(),
             format!("#{}", iteration + 1).bright_white()
@@ -154,13 +182,14 @@ pub async fn run_live_session(config: &LiveConfig) -> Result<LiveReport> {
         for issue in detected {
             if seen.insert(issue.fingerprint.clone()) {
                 new_issue_count += 1;
-                print_issue(&issue);
+                print_issue(&issue, to_stderr);
                 issues.push(issue);
             }
         }
 
         if new_issue_count == 0 {
-            println!(
+            say!(
+                to_stderr,
                 "{} No new runtime issues detected in this window",
                 "✓".green()
             );
@@ -175,8 +204,8 @@ pub async fn run_live_session(config: &LiveConfig) -> Result<LiveReport> {
         });
     }
 
-    println!();
-    print_summary(&issues);
+    say!(to_stderr);
+    print_summary(&issues, to_stderr);
 
     Ok(LiveReport {
         vm_service_uri: vm_uri,
@@ -486,31 +515,37 @@ fn infer_project_source_hint(project_path: &Path, summary: &str) -> Option<Strin
     Some(project_path.join(path).display().to_string())
 }
 
-fn print_issue(issue: &LiveIssue) {
+fn print_issue(issue: &LiveIssue, to_stderr: bool) {
     let severity = match issue.severity {
         LiveIssueSeverity::Warning => "WARNING".yellow().bold(),
         LiveIssueSeverity::Error => "ERROR".red().bold(),
     };
-    println!(
+    say!(
+        to_stderr,
         "{} {} [{}]",
         severity,
         issue.title.bold(),
         format!("{:?}", issue.category).to_lowercase()
     );
-    println!("  {}", issue.summary);
+    say!(to_stderr, "  {}", issue.summary);
     if let Some(source_hint) = &issue.source_hint {
-        println!("  {} {}", "Source:".bright_cyan(), source_hint);
+        say!(to_stderr, "  {} {}", "Source:".bright_cyan(), source_hint);
     }
     if !issue.evidence.is_empty() {
-        println!("  {}", "Evidence:".bright_cyan());
+        say!(to_stderr, "  {}", "Evidence:".bright_cyan());
         for line in issue.evidence.iter().take(4) {
-            println!("    - {}", line);
+            say!(to_stderr, "    - {}", line);
         }
     }
-    println!("  {} {}", "Next:".bright_cyan(), issue.suggested_fix);
+    say!(
+        to_stderr,
+        "  {} {}",
+        "Next:".bright_cyan(),
+        issue.suggested_fix
+    );
 }
 
-fn print_summary(issues: &[LiveIssue]) {
+fn print_summary(issues: &[LiveIssue], to_stderr: bool) {
     let warnings = issues
         .iter()
         .filter(|issue| issue.severity == LiveIssueSeverity::Warning)
@@ -520,10 +555,19 @@ fn print_summary(issues: &[LiveIssue]) {
         .filter(|issue| issue.severity == LiveIssueSeverity::Error)
         .count();
 
-    println!("{}", "Live session summary".bright_white().bold());
-    println!("  {} {}", "Total issues:".bright_cyan(), issues.len());
-    println!("  {} {}", "Errors:".bright_cyan(), errors);
-    println!("  {} {}", "Warnings:".bright_cyan(), warnings);
+    say!(
+        to_stderr,
+        "{}",
+        "Live session summary".bright_white().bold()
+    );
+    say!(
+        to_stderr,
+        "  {} {}",
+        "Total issues:".bright_cyan(),
+        issues.len()
+    );
+    say!(to_stderr, "  {} {}", "Errors:".bright_cyan(), errors);
+    say!(to_stderr, "  {} {}", "Warnings:".bright_cyan(), warnings);
 }
 
 #[cfg(test)]

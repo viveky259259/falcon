@@ -23,6 +23,16 @@ pub fn get_preset(name: &str) -> Option<RulePreset> {
     }
 }
 
+/// Error text for a preset name `get_preset` does not know, listing the valid ones.
+pub fn unknown_preset_message(name: &str) -> String {
+    let names: Vec<String> = list_presets().into_iter().map(|p| p.name).collect();
+    format!(
+        "Unknown preset '{}'. Available presets: {}",
+        name,
+        names.join(", ")
+    )
+}
+
 pub fn list_presets() -> Vec<RulePreset> {
     vec![
         preset_recommended(),

@@ -59,7 +59,10 @@ pub fn export_prometheus(snapshot: &AnalysisSnapshot) -> String {
 
     output.push_str("# HELP falcon_rule_violations Violations per rule\n");
     output.push_str("# TYPE falcon_rule_violations gauge\n");
-    for (rule, count) in &snapshot.rule_counts {
+    // Sorted, so repeated exports produce identical, diffable output.
+    let mut rules: Vec<_> = snapshot.rule_counts.iter().collect();
+    rules.sort();
+    for (rule, count) in rules {
         output.push_str(&format!(
             "falcon_rule_violations{{rule=\"{}\"}} {}\n",
             rule, count
@@ -127,26 +130,7 @@ impl WebhookPayload {
 /// Send a webhook notification.
 pub fn send_webhook(url: &str, payload: &WebhookPayload) -> anyhow::Result<()> {
     let json = payload.to_json()?;
-
-    let output = std::process::Command::new("curl")
-        .args([
-            "-s",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json,
-            url,
-        ])
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Webhook failed: {}", stderr);
-    }
-
-    Ok(())
+    crate::ci::webhook_post::post_json(url, &json)
 }
 
 /// Save Prometheus metrics to a file for scraping.

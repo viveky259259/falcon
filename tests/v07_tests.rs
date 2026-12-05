@@ -73,6 +73,32 @@ fn test_layer_allowed_import() {
     assert!(issues.is_empty());
 }
 
+#[test]
+fn test_layer_match_requires_the_layer_directory() {
+    // Regression: `lib/data_utils.dart` was treated as part of the `data`
+    // layer because only a string prefix was compared.
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(lib.join("data")).unwrap();
+    std::fs::create_dir_all(lib.join("presentation")).unwrap();
+
+    std::fs::write(
+        lib.join("data_utils.dart"),
+        "import 'package:app/presentation/home.dart';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("data/repo.dart"),
+        "import 'package:app/presentation/home.dart';\n",
+    )
+    .unwrap();
+
+    let layers = falcon::analysis::layer_enforcement::LayerConfig::clean_architecture();
+    let issues = falcon::analysis::layer_enforcement::enforce_layers(dir.path(), &layers, &[]);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].file.ends_with("data/repo.dart"));
+}
+
 // ============================================================
 // Import Rules Tests
 // ============================================================
@@ -371,6 +397,72 @@ void process() {
         !unawaited.is_empty(),
         "Should detect unawaited future chain"
     );
+}
+
+fn async_issues(source: &str, rule: &str) -> Vec<(usize, String)> {
+    let mut parser = falcon::parser::DartParser::new().unwrap();
+    let tree = parser.parse(source).unwrap();
+    falcon::analysis::async_antipatterns::detect_async_antipatterns(
+        tree.root_node(),
+        source,
+        &PathBuf::from("test.dart"),
+    )
+    .into_iter()
+    .filter(|i| i.rule == rule)
+    .map(|i| (i.line, i.message))
+    .collect()
+}
+
+#[test]
+fn test_async_void_only_flags_async_bodies_once() {
+    // Regression: a sync function whose body merely contained the text
+    // "async" (a closure, a string) was flagged, and async methods were
+    // reported twice, once as 'anonymous'.
+    let source = r#"
+void syncWithAsyncClosure() {
+  final cb = () async {};
+  cb();
+}
+
+void syncMentionsAsync() {
+  print('not async');
+}
+
+class Svc {
+  void asyncMethod() async {
+    await Future.value(1);
+  }
+}
+"#;
+    let found = async_issues(source, "async-void");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, 12);
+    assert!(found[0].1.contains("'asyncMethod'"), "{found:?}");
+}
+
+#[test]
+fn test_sequential_awaits_with_short_variable_names() {
+    // Regression: `a` matched the `a` inside `await`, so these independent
+    // awaits looked dependent.
+    let source = r#"
+Future<void> load() async {
+  final a = await Future.value(1);
+  final b = await Future.value(2);
+  final c = await Future.value(3);
+  print('$a$b$c');
+}
+"#;
+    assert_eq!(async_issues(source, "sequential-awaits").len(), 1);
+
+    let dependent = r#"
+Future<void> load() async {
+  final user = await fetchUser();
+  final posts = await fetchPosts(user);
+  final feed = await buildFeed(posts);
+  print(feed);
+}
+"#;
+    assert!(async_issues(dependent, "sequential-awaits").is_empty());
 }
 
 // ============================================================
