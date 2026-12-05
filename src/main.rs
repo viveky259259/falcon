@@ -240,6 +240,7 @@ fn x_help() -> String {
         "showcase",
         "community",
         "mcp",
+        "session",
         "api",
         "init",
         "agents",
@@ -3673,10 +3674,7 @@ fn require_project_dir(path: &Path) -> Result<()> {
 fn load_command_config(project: &Path, explicit: Option<&Path>) -> Result<FalconConfig> {
     match explicit {
         Some(path) => FalconConfig::load_explicit(path),
-        None => FalconConfig::load(if project.is_file() {
-            project.parent().unwrap_or(project)
-        } else {
-            project
-        }),
+        // A single file uses the nearest falcon.yaml above it.
+        None => FalconConfig::load(project),
     }
 }

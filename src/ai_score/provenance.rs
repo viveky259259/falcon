@@ -141,6 +141,7 @@ pub fn project_dart_files(root: &Path) -> (Vec<PathBuf>, usize) {
     let mut excluded = 0;
     let files = walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| !crate::paths::is_vcs_dir(e))
         .filter_map(|e| match e {
             Ok(entry) => Some(entry),
             Err(err) => {

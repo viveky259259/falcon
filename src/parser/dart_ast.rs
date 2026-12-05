@@ -107,6 +107,11 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
             return name;
         }
     }
+    if node.kind() == "operator_signature" {
+        if let Some(name) = operator_name(node, source) {
+            return Some(name);
+        }
+    }
     if node.kind() == "method_signature" {
         let mut cursor = node.walk();
         let inner = node.children(&mut cursor).find(|c| {
@@ -140,19 +145,8 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
                 return Some(&source[first.start_byte()..last.end_byte()]);
             }
             if child.kind() == "operator_signature" {
-                // `bool operator ==(Object other)` → "operator ==".
-                let mut start = None;
-                let mut end = child.end_byte();
-                let mut c = child.walk();
-                for part in child.children(&mut c) {
-                    match part.kind() {
-                        "operator" => start = Some(part.start_byte()),
-                        "formal_parameter_list" => end = part.start_byte(),
-                        _ => {}
-                    }
-                }
-                if let Some(start) = start {
-                    return Some(source[start..end].trim());
+                if let Some(name) = operator_name(child, source) {
+                    return Some(name);
                 }
             }
             let mut inner = child.walk();
@@ -164,6 +158,23 @@ pub fn get_declaration_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a s
         }
     }
     None
+}
+
+/// `bool operator ==(Object other)` → `"operator =="`: an operator has no
+/// identifier, so name it from the keyword up to its parameters rather than
+/// by its return type.
+fn operator_name<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    let mut start = None;
+    let mut end = node.end_byte();
+    let mut cursor = node.walk();
+    for part in node.children(&mut cursor) {
+        match part.kind() {
+            "operator" => start = Some(part.start_byte()),
+            "formal_parameter_list" => end = part.start_byte(),
+            _ => {}
+        }
+    }
+    start.map(|start| source[start..end].trim())
 }
 
 /// The signature node that owns a function's parameters: the nested
@@ -338,6 +349,27 @@ mod tests {
             assert!(is_function_like(n));
             assert!(!is_class_like(n));
         }
+    }
+
+    #[test]
+    fn get_declaration_name_names_operators_not_their_return_type() {
+        let src = "class V {\n\
+                     bool operator ==(Object o) => true;\n\
+                     int operator [](int i) => i;\n\
+                     operator []=(int i, int v) {}\n\
+                     V operator -() => this;\n\
+                   }";
+        let tree = parse(src);
+        let root = tree.root_node();
+        let names = |kind: &str| -> Vec<&str> {
+            find_descendants_by_kind(root, kind)
+                .into_iter()
+                .filter_map(|n| get_declaration_name(n, src))
+                .collect()
+        };
+        let expected = ["operator ==", "operator []", "operator []=", "operator -"];
+        assert_eq!(names("operator_signature"), expected);
+        assert_eq!(names("method_signature"), expected);
     }
 
     #[test]
