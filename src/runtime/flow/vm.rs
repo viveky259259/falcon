@@ -47,7 +47,7 @@ impl VmExecutor {
     }
 
     async fn perform(&self, action: Action) -> Result<Value> {
-        interact::perform(&self.client, &action).await
+        interact::perform(&self.client, &action, interact::ScreenDetail::Changes).await
     }
 
     /// The visible widgets matching `finder` right now.

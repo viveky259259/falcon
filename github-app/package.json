@@ -9,7 +9,7 @@
     "test": "node test/execution.test.js"
   },
   "dependencies": {
-    "probot": "^13.0.0"
+    "probot": "^14.3.7"
   },
   "devDependencies": {
     "nodemon": "^3.0.0"

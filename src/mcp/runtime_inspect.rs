@@ -12,7 +12,52 @@ use super::runtime_tools::{
     connect, png_images, refuse_remote, resolve_target, run_async, temp_output, MCP_IMAGES_KEY,
 };
 use crate::doctor::Trust;
+use crate::runtime::connection::VmServiceClient;
+use crate::runtime::interact::{self, Action, ScreenDetail};
 use crate::runtime::tools as rt;
+
+/// How far into a recording window `steps` start, so recording is running
+/// before the app is touched.
+const STEPS_DELAY: Duration = Duration::from_millis(500);
+
+fn window_steps(steps: &[Value]) -> Result<Vec<Action>, String> {
+    if steps.is_empty() {
+        Ok(Vec::new())
+    } else {
+        super::interact_tool::parse_steps(steps)
+    }
+}
+
+/// Run `record` and, when there are steps, perform them in the app
+/// [`STEPS_DELAY`] into it. Returns what `record` produced and the steps'
+/// result, with how long they took; a step error is reported, not raised,
+/// so the recording is still returned.
+async fn act_during<T>(
+    client: &VmServiceClient,
+    steps: &[Action],
+    window: Duration,
+    record: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<(T, Option<Value>)> {
+    if steps.is_empty() {
+        return Ok((record.await?, None));
+    }
+    let act = async {
+        tokio::time::sleep(STEPS_DELAY).await;
+        let started = std::time::Instant::now();
+        let out = interact::perform_steps(client, steps, ScreenDetail::Changes).await;
+        (out, started.elapsed())
+    };
+    let (recorded, (out, took)) = tokio::join!(record, act);
+    let mut steps_out = match out {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    steps_out["secs"] = json!((took.as_secs_f64() * 10.0).round() / 10.0);
+    if took + STEPS_DELAY > window {
+        steps_out["note"] = json!("The steps ran past the end of the window, so part of them was not recorded; raise duration_secs.");
+    }
+    Ok((recorded?, Some(steps_out)))
+}
 
 fn parse<T: for<'de> Deserialize<'de>>(tool: &str, args: &Value) -> Result<T, String> {
     serde_json::from_value(args.clone()).map_err(|e| format!("Invalid {} arguments: {}", tool, e))
@@ -105,6 +150,10 @@ struct TimedArgs {
     duration_secs: u64,
     #[serde(default = "default_jank")]
     jank_ms: f64,
+    #[serde(default)]
+    gc: bool,
+    #[serde(default)]
+    steps: Vec<Value>,
 }
 
 fn default_duration() -> u64 {
@@ -132,6 +181,8 @@ struct JourneyArgs {
     output_dir: Option<String>,
     #[serde(default = "default_max_images")]
     max_images: usize,
+    #[serde(default)]
+    steps: Vec<Value>,
 }
 
 fn default_journey_duration() -> u64 {
@@ -297,13 +348,30 @@ fn execute_tree_diff(args: &Value) -> Result<Value, String> {
     if a.kind.is_some() {
         return Err("Invalid tree_diff arguments: unknown field `kind`".to_string());
     }
+    if a.gc {
+        return Err("Invalid tree_diff arguments: unknown field `gc`".to_string());
+    }
+    let steps = window_steps(&a.steps)?;
     let (uri, _) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
     let secs = a.duration_secs.clamp(1, MAX_WINDOW_SECS);
-    let report = run_async("Tree diff", secs + 30, async {
+    if steps.is_empty() {
+        let report = run_async("Tree diff", secs + 30, async {
+            let client = connect(&uri).await?;
+            rt::collect_tree_diff(&client, &uri, Duration::from_secs(secs)).await
+        })?;
+        return encode(&report);
+    }
+    // With steps, the second snapshot is taken once they have settled.
+    let deadline = 30 + 5 * steps.len() as u64;
+    run_async("Tree diff", deadline, async {
         let client = connect(&uri).await?;
-        rt::collect_tree_diff(&client, &uri, Duration::from_secs(secs)).await
-    })?;
-    encode(&report)
+        let between = interact::perform_steps(&client, &steps, ScreenDetail::None);
+        let (report, steps_out) =
+            rt::collect_tree_diff_around(&client, &uri, Duration::ZERO, between).await?;
+        let mut v = serde_json::to_value(report)?;
+        v["acted"] = steps_out["steps"].clone();
+        Ok(v)
+    })
 }
 
 fn execute_app_metrics(args: &Value) -> Result<Value, String> {
@@ -322,27 +390,47 @@ fn execute_app_metrics(args: &Value) -> Result<Value, String> {
     let secs = a.duration_secs.clamp(1, MAX_WINDOW_SECS);
     let window = Duration::from_secs(secs);
     let jank = a.jank_ms;
+    if a.gc && kind != "memory" {
+        return Err("`gc` only applies to kind memory".to_string());
+    }
+    let gc = a.gc;
+    let steps = window_steps(&a.steps)?;
+    if !steps.is_empty() && kind == "memory" {
+        return Err(
+            "kind memory is a snapshot; `steps` need a window kind such as rebuilds or performance"
+                .to_string(),
+        );
+    }
     run_async("Measuring the app", secs + 30, async {
         let client = connect(&uri).await?;
-        Ok(match kind.as_str() {
-            "memory" => serde_json::to_value(rt::collect_memory_report(&client, &uri).await?)?,
-            "network" => {
-                serde_json::to_value(rt::collect_network_report(&client, &uri, window).await?)?
-            }
-            "performance" => {
-                serde_json::to_value(rt::collect_performance_report(&client, &uri, window).await?)?
-            }
-            "profiler" => {
-                serde_json::to_value(rt::collect_profiler_report(&client, &uri, window).await?)?
-            }
-            "rebuilds" => {
-                serde_json::to_value(rt::collect_rebuilds_report(&client, &uri, window).await?)?
-            }
-            "trace" => {
-                serde_json::to_value(rt::collect_trace_report(&client, &uri, window, jank).await?)?
-            }
-            _ => serde_json::to_value(rt::collect_route_log(&client, &uri, window).await?)?,
-        })
+        let record = async {
+            Ok(match kind.as_str() {
+                "memory" => {
+                    serde_json::to_value(rt::collect_memory_report_with(&client, &uri, gc).await?)?
+                }
+                "network" => {
+                    serde_json::to_value(rt::collect_network_report(&client, &uri, window).await?)?
+                }
+                "performance" => serde_json::to_value(
+                    rt::collect_performance_report(&client, &uri, window).await?,
+                )?,
+                "profiler" => {
+                    serde_json::to_value(rt::collect_profiler_report(&client, &uri, window).await?)?
+                }
+                "rebuilds" => {
+                    serde_json::to_value(rt::collect_rebuilds_report(&client, &uri, window).await?)?
+                }
+                "trace" => serde_json::to_value(
+                    rt::collect_trace_report(&client, &uri, window, jank).await?,
+                )?,
+                _ => serde_json::to_value(rt::collect_route_log(&client, &uri, window).await?)?,
+            })
+        };
+        let (mut v, steps_out) = act_during(&client, &steps, window, record).await?;
+        if let Some(s) = steps_out {
+            v["acted"] = s;
+        }
+        Ok(v)
     })
 }
 
@@ -362,10 +450,12 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         output_dir: output_dir.clone(),
         write_html: true,
     };
+    let steps = window_steps(&a.steps)?;
     super::progress::report(0.0, Some(secs as f64), "recording journey");
-    let report = run_async("Journey", secs + 60, async {
+    let (report, steps_out) = run_async("Journey", secs + 60, async {
         let client = connect(&uri).await?;
-        crate::runtime::journey::record_journey(&client, &uri, &config).await
+        let record = crate::runtime::journey::record_journey(&client, &uri, &config);
+        act_during(&client, &steps, config.duration, record).await
     })?;
     let images: Vec<PathBuf> = report
         .steps
@@ -384,6 +474,9 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .take(a.max_images.min(10))
         .collect();
     let mut v = encode(&report)?;
+    if let Some(s) = steps_out {
+        v["acted"] = s;
+    }
     if !images.is_empty() {
         v[MCP_IMAGES_KEY] = png_images(&images)?;
     }

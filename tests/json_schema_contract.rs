@@ -48,24 +48,22 @@ fn falcon_json(dir: &Path, args: &[&str]) -> Value {
     })
 }
 
-fn schema(name: &str) -> jsonschema::JSONSchema {
+fn schema(name: &str) -> jsonschema::Validator {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("docs/schemas/{name}.v1.schema.json"));
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    jsonschema::JSONSchema::options()
-        .with_draft(jsonschema::Draft::Draft7)
-        .compile(&schema)
-        .unwrap()
+    jsonschema::draft7::new(&schema).unwrap()
 }
 
 fn assert_valid(name: &str, doc: &Value) {
     let compiled = schema(name);
-    let messages: Vec<String> = match compiled.validate(doc) {
-        Ok(()) => return,
-        Err(errors) => errors
-            .map(|e| format!("{} at {}", e, e.instance_path))
-            .collect(),
-    };
+    let messages: Vec<String> = compiled
+        .iter_errors(doc)
+        .map(|e| format!("{} at {}", e, e.instance_path()))
+        .collect();
+    if messages.is_empty() {
+        return;
+    }
     panic!(
         "{name} output does not match its schema:\n{}",
         messages.join("\n")

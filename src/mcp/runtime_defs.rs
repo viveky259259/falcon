@@ -44,7 +44,7 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false,
                 "properties": {
                     "path": { "type": "string", "default": ".", "description": "Flutter project directory" },
-                    "device": { "type": "string", "description": "Device id from `flutter devices`, e.g. emulator-5554, macos, chrome, or flutter-tester for a headless run" },
+                    "device": { "type": "string", "description": "Device id from `flutter devices`: an Android emulator or device id (emulator-5554), an iOS simulator UDID (5CAA6989-ACDC-4820-9353-F91B07BA0174) or iPhone id, macos, chrome, or flutter-tester for a headless run" },
                     "target": { "type": "string", "description": "Entry point, e.g. lib/main_dev.dart" },
                     "flavor": { "type": "string", "description": "Build flavor, passed as --flavor" },
                     "extra_args": { "type": "array", "items": { "type": "string" }, "description": "More `flutter run` arguments, e.g. [\"--dart-define=ENV=dev\"]" },
@@ -102,8 +102,11 @@ fn observe_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "tree_diff",
-            "Compare the widget tree before and after a short window (duration_secs, during which you or the app can act) and report which widgets appeared or disappeared. Text widgets include their rendered text, so a label or display change shows up as one removed and one added entry.",
-            runtime_schema(json!({ "duration_secs": { "type": "integer", "default": 5, "description": "Seconds between the two snapshots (max 120)" } }), &[]),
+            "Compare the widget tree before and after a short window (duration_secs, during which you or the app can act, or `steps` to perform) and report which widgets appeared or disappeared. Text widgets include their rendered text, so a label or display change shows up as one removed and one added entry.",
+            runtime_schema(json!({
+                "duration_secs": { "type": "integer", "default": 5, "description": "Seconds between the two snapshots (max 120); not used with `steps`" },
+                "steps": super::interact_tool::steps_schema("between the two snapshots (the second is taken once they settle)")
+            }), &[]),
         ),
         def(
             "app_metrics",
@@ -111,7 +114,9 @@ fn observe_definitions() -> Vec<ToolDefinition> {
             runtime_schema(
                 json!({
                     "kind": { "type": "string", "enum": METRIC_KINDS, "description": "What to measure" },
+                    "gc": { "type": "boolean", "default": false, "description": "memory: run a full garbage collection first, so the heap counts only live objects. Use it to tell a leak (heap stays up after GC) from garbage not yet collected" },
                     "duration_secs": { "type": "integer", "default": 5, "description": "Seconds to record (default 5, max 120). Used by every kind except memory; for rebuilds, act in the app during this window, since only rebuilds inside it are counted." },
+                    "steps": super::interact_tool::steps_schema("during the window, starting 0.5 s in (not with kind memory). Rebuilds only count inside the window, so this is how to measure a flow"),
                     "jank_ms": { "type": "number", "default": 16, "description": "Frame time that counts as jank (trace)" }
                 }),
                 &["kind"],
@@ -124,6 +129,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
                 json!({
                     "device": { "type": "string", "description": "Device id for the `flutter screenshot` fallback" },
                     "duration_secs": { "type": "integer", "default": 15, "description": "Max 120" },
+                    "steps": super::interact_tool::steps_schema("while recording, starting 0.5 s in, so the journey captures a flow"),
                     "interval_secs": { "type": "integer", "default": 3, "description": "Seconds between screenshots" },
                     "output_dir": { "type": "string", "description": "Defaults to a new temp directory" },
                     "max_images": { "type": "integer", "default": 4, "description": "Most new-screen screenshots to return inline (max 10)" }

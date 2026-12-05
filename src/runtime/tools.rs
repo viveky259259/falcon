@@ -43,6 +43,9 @@ pub struct MemoryToolReport {
     pub heap_usage_mb: f64,
     pub heap_capacity_mb: f64,
     pub external_usage_mb: f64,
+    /// Whether a full garbage collection ran first, so the heap figures
+    /// count only live objects.
+    pub after_gc: bool,
     pub top_process_buckets: Vec<ProcessBucketEntry>,
     pub top_allocations: Vec<AllocationEntry>,
 }
@@ -252,6 +255,20 @@ pub struct ScreenshotToolReport {
     /// Android) or `device` (the OS framebuffer, through adb on a known
     /// Android device or else the `flutter screenshot` CLI).
     pub method: String,
+    /// What the image shows, for captures that are not a full device screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+}
+
+/// What a capture made by `method` shows, when it is not the whole device
+/// screen. `rasterizer` and `inspector` render only Flutter's own surface.
+pub fn screenshot_note(method: &str) -> Option<&'static str> {
+    match method {
+        "rasterizer" | "inspector" => Some(
+            "Flutter-rendered app surface only: no status bar, notch or system UI. Good for checking layout; not a device screenshot.",
+        ),
+        _ => None,
+    }
 }
 
 /// Decode a base64-encoded PNG returned by `_flutter.screenshot` into raw bytes.
@@ -301,6 +318,7 @@ pub async fn collect_screenshot(
         isolate_id: client.isolate_id.clone(),
         output_path: output_path.display().to_string(),
         byte_count,
+        note: screenshot_note(&method),
         method,
     })
 }
@@ -484,12 +502,28 @@ pub async fn collect_memory_report(
     client: &VmServiceClient,
     vm_service_uri: &str,
 ) -> Result<MemoryToolReport> {
+    collect_memory_report_with(client, vm_service_uri, false).await
+}
+
+/// [`collect_memory_report`], optionally running a full garbage collection
+/// first. Without it, the heap includes garbage not yet collected, so a
+/// growing heap may not be a leak; with it, what remains is still reachable.
+pub async fn collect_memory_report_with(
+    client: &VmServiceClient,
+    vm_service_uri: &str,
+    gc: bool,
+) -> Result<MemoryToolReport> {
+    // The GC runs inside getAllocationProfile, so read the heap after it.
+    let allocation_profile = if gc {
+        client.get_allocation_profile_after_gc().await?
+    } else {
+        client.get_allocation_profile().await.unwrap_or(Value::Null)
+    };
     let memory = client.get_memory_usage().await?;
     let process_memory = client
         .get_process_memory_usage()
         .await
         .unwrap_or(Value::Null);
-    let allocation_profile = client.get_allocation_profile().await.unwrap_or(Value::Null);
 
     Ok(MemoryToolReport {
         vm_service_uri: vm_service_uri.to_string(),
@@ -497,6 +531,7 @@ pub async fn collect_memory_report(
         heap_usage_mb: memory.heap_usage_mb(),
         heap_capacity_mb: memory.heap_capacity_mb(),
         external_usage_mb: memory.external_usage_mb(),
+        after_gc: gc,
         top_process_buckets: extract_process_buckets(
             &process_memory,
             DEFAULT_TOP_PROCESS_BUCKETS_LIMIT,
@@ -1561,12 +1596,31 @@ pub async fn collect_tree_diff(
     vm_service_uri: &str,
     settle: Duration,
 ) -> Result<TreeDiffToolReport> {
+    let wait = async {
+        tokio::time::sleep(settle).await;
+        Ok(())
+    };
+    Ok(
+        collect_tree_diff_around(client, vm_service_uri, settle, wait)
+            .await?
+            .0,
+    )
+}
+
+/// [`collect_tree_diff`] with `between` run after the first snapshot and
+/// before the second, e.g. steps that act in the app. Returns its output too.
+pub async fn collect_tree_diff_around<T>(
+    client: &VmServiceClient,
+    vm_service_uri: &str,
+    settle: Duration,
+    between: impl std::future::Future<Output = Result<T>>,
+) -> Result<(TreeDiffToolReport, T)> {
     let before = client
         .get_root_widget_tree_with_text()
         .await
         .unwrap_or(Value::Null);
     let before_counts = collect_tree_signatures(&before);
-    tokio::time::sleep(settle).await;
+    let between = between.await?;
     let after = client
         .get_root_widget_tree_with_text()
         .await
@@ -1577,7 +1631,7 @@ pub async fn collect_tree_diff(
     let after_nodes = after_counts.values().map(|v| *v as usize).sum();
     let (added, removed) = diff_tree_signatures(&before_counts, &after_counts);
 
-    Ok(TreeDiffToolReport {
+    let report = TreeDiffToolReport {
         vm_service_uri: vm_service_uri.to_string(),
         isolate_id: client.isolate_id.clone(),
         settle_secs: settle.as_secs(),
@@ -1585,7 +1639,8 @@ pub async fn collect_tree_diff(
         after_nodes,
         added,
         removed,
-    })
+    };
+    Ok((report, between))
 }
 
 pub fn print_tree_diff(report: &TreeDiffToolReport) {

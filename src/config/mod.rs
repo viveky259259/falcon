@@ -170,15 +170,30 @@ impl RuleConfig {
         }
     }
 
+    /// The configured severity, with a rule listed by name alone shown as
+    /// Warning. To get the severity a rule actually runs at, use
+    /// [`RuleConfig::effective_severity`].
     pub fn severity(&self) -> Severity {
+        self.explicit_severity().unwrap_or(Severity::Warning)
+    }
+
+    /// The severity written in the config, or `None` for a rule listed by
+    /// name alone.
+    pub fn explicit_severity(&self) -> Option<Severity> {
         match self {
-            RuleConfig::Simple(_) => Severity::Warning,
-            RuleConfig::WithSeverity { entries } => entries
-                .values()
-                .next()
-                .map(|s| s.severity)
-                .unwrap_or(Severity::Warning),
+            RuleConfig::Simple(_) => None,
+            RuleConfig::WithSeverity { entries } => entries.values().next().map(|s| s.severity),
         }
+    }
+
+    /// The severity the rule runs at. A rule listed by name alone keeps its
+    /// own default (`rule_default`), capped at Warning: style rules that
+    /// default to Info stay Info, and Error is only ever opted into.
+    pub fn effective_severity(&self, rule_default: Severity) -> Severity {
+        self.explicit_severity().unwrap_or(match rule_default {
+            Severity::Info => Severity::Info,
+            Severity::Warning | Severity::Error => Severity::Warning,
+        })
     }
 
     pub fn options(&self) -> HashMap<String, serde_yaml::Value> {

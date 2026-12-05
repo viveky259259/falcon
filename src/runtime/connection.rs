@@ -413,6 +413,16 @@ impl VmServiceClient {
         .await
     }
 
+    /// The allocation profile after a full garbage collection, so it counts
+    /// only objects still reachable.
+    pub async fn get_allocation_profile_after_gc(&self) -> Result<Value> {
+        self.call(
+            "getAllocationProfile",
+            json!({"isolateId": self.isolate_id, "gc": true}),
+        )
+        .await
+    }
+
     pub async fn get_process_memory_usage(&self) -> Result<Value> {
         self.call("getProcessMemoryUsage", json!({})).await
     }
@@ -564,8 +574,10 @@ impl VmServiceClient {
                 json!({
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
-                    "isSummaryTree": true,
-                    "withPreviews": with_previews,
+                    // Service extension parameters are strings; the
+                    // inspector compares them with 'true'.
+                    "isSummaryTree": "true",
+                    "withPreviews": if with_previews { "true" } else { "false" },
                 }),
             )
             .await
@@ -689,8 +701,8 @@ impl VmServiceClient {
                 json!({
                     "isolateId": self.isolate_id,
                     "groupName": INSPECTOR_GROUP,
-                    "isSummaryTree": true,
-                    "withPreviews": false,
+                    "isSummaryTree": "true",
+                    "withPreviews": "false",
                 }),
             )
             .await

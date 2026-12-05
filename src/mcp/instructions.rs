@@ -34,16 +34,22 @@ changed against a git ref.
    - run_app {path, device} once, not `flutter run` in a shell; it keeps one app alive for the \
 other tools. permissions pre-grants camera, photos and similar prompts.
    - reload after each edit (full_restart:true for state changes) instead of pressing r or R. \
-A reload of 0 libraries means your edit was not picked up.
+If reload says 0 libraries changed, read its hint: the edit may not have been picked up.
    - widget_tree to read the screen; it is far cheaper than a screenshot. interact to tap, type \
-and scroll by key or text, not `adb shell input`; it refuses ambiguous matches. tree_diff to \
-see what one action changed. run_flow runs a whole multi-step check in one call.
+and scroll by key or text, not `adb shell input`; it refuses ambiguous matches and returns what \
+changed (`changed` shows keyed text such as a display going 0 -> 15); pass screen:\"full\" only \
+when you need every element. A sequence of taps fits one interact call with action:\"steps\"; \
+run_flow runs a whole multi-step check with assertions and one report.
+   - tree_diff, app_metrics (rebuilds, performance, ...) and journey record over a window: \
+give them `steps` to perform the flow during it, since you can't act while the call runs.
    - logs {errors_only:true, since:<next_cursor>} after each flow. screenshot only to judge \
-layout (images cost many tokens), with source=auto after an action that may open a system \
-dialog; don't use adb, `xcrun simctl io screenshot` or `flutter screenshot`.
+layout (images cost many tokens; its `note` says when the image is the Flutter surface only), \
+with source=auto after an action that may open a system dialog; don't use adb, \
+`xcrun simctl io screenshot` or `flutter screenshot`.
    - mock_api fakes backend responses (empty, huge, errors) without code changes.
-   - app_metrics kind=rebuilds and kind=performance after the main flow, to catch \
-needless rebuilds and jank.
+   - app_metrics kind=rebuilds and kind=performance with the main flow as `steps`, to catch \
+needless rebuilds and jank. app_metrics kind=memory gc:true before and after a flow tells a \
+leak (heap stays up after GC) from garbage not yet collected.
    - journey to record a multi-screen flow as screenshots with heap and dropped-frame figures.
    - generate_report writes an HTML record of the session; stop_app when finished.
 
@@ -69,8 +75,8 @@ mod tests {
     use super::*;
 
     /// Upper bound on the instructions, which clients put in the prompt.
-    const MAX_WORDS: usize = 650;
-    const MAX_CHARS: usize = 4400;
+    const MAX_WORDS: usize = 720;
+    const MAX_CHARS: usize = 4900;
 
     #[test]
     fn instructions_stay_bounded() {

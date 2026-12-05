@@ -37,3 +37,4 @@ Thumbs.db
 
 # Built Falcon DevTools extension (scripts/build_devtools_extension.sh)
 falcon-dart/extension/devtools/build/
+.falcon-mcp-session

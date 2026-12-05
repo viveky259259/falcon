@@ -43,10 +43,13 @@ pub struct Gray {
 /// Decode any 8- or 16-bit PNG (grey, grey+alpha, RGB, RGBA, palette) to
 /// greyscale using Rec. 601 luma. Alpha is ignored.
 pub fn decode_gray(png_bytes: &[u8]) -> Result<Gray> {
-    let mut decoder = png::Decoder::new(png_bytes);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().context("not a readable PNG")?;
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let size = reader
+        .output_buffer_size()
+        .context("PNG is too large to decode")?;
+    let mut buf = vec![0; size];
     let frame = reader
         .next_frame(&mut buf)
         .context("PNG could not be decoded")?;
