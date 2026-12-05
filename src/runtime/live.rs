@@ -656,6 +656,7 @@ mod tests {
             heap_usage_mb: 275.0,
             heap_capacity_mb: 320.0,
             external_usage_mb: 18.0,
+            after_gc: false,
             top_process_buckets: vec![ProcessBucketEntry {
                 name: "Dart Heap".to_string(),
                 description: Some("managed".to_string()),
@@ -690,6 +691,7 @@ mod tests {
             heap_usage_mb: heap_mb,
             heap_capacity_mb: heap_mb + 50.0,
             external_usage_mb: 5.0,
+            after_gc: false,
             top_process_buckets: Vec::new(),
             top_allocations: Vec::new(),
         }

@@ -268,17 +268,29 @@ fn score_convention(ic: &IssueCounts, file_count: usize) -> DimensionScore {
     if file_name > 0 {
         findings.push(format!("{} file naming mismatches", file_name));
     }
-    if trailing_comma > 0 {
-        findings.push(format!("{} missing trailing commas", trailing_comma));
+    if bool_params > 0 {
+        findings.push(format!("{} positional boolean parameters", bool_params));
     }
 
+    let scored = naming + file_name + bool_params;
     let per_file = if file_count > 0 {
-        (naming + file_name + bool_params) as f64 / file_count as f64
+        scored as f64 / file_count as f64
     } else {
         0.0
     };
     let penalty = (per_file * 20.0).min(50.0) as u32;
     let score = 100u32.saturating_sub(penalty);
+    if scored > 0 {
+        findings.push(format!(
+            "-{penalty}: {scored} naming issue(s) across {file_count} file(s), 20 points per issue per file, at most 50"
+        ));
+    }
+    // Formatting is dart format's job, so it is reported but not scored.
+    if trailing_comma > 0 {
+        findings.push(format!(
+            "{trailing_comma} missing trailing commas (formatting; not scored)"
+        ));
+    }
     DimensionScore::new(score, findings)
 }
 
@@ -431,6 +443,27 @@ pub fn generate_badge(score: &AiCodeScore) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn convention_findings_say_what_was_scored() {
+        let counts = |pairs: &[(&str, usize)]| IssueCounts {
+            counts: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        };
+        let only_commas = score_convention(&counts(&[("prefer-trailing-comma", 8)]), 1);
+        assert_eq!(only_commas.score, 100);
+        assert!(only_commas
+            .findings
+            .iter()
+            .any(|f| f.contains("not scored")));
+        let bools = score_convention(&counts(&[("prefer-named-boolean-parameters", 2)]), 4);
+        assert_eq!(bools.score, 90);
+        assert!(bools
+            .findings
+            .iter()
+            .any(|f| f.contains("positional boolean")));
+        assert!(bools.findings.iter().any(|f| f.starts_with("-10:")));
+    }
+
     use super::*;
 
     fn counts(pairs: &[(&str, usize)]) -> IssueCounts {
