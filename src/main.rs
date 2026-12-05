@@ -850,6 +850,7 @@ fn handle_metrics(
 }
 
 fn handle_check_unused_code(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let falcon = Falcon::new(config)?;
     let issues = falcon.check_unused_code(&path)?;
@@ -863,6 +864,7 @@ fn handle_check_unused_code(path: PathBuf, format: OutputFormat, output: PathBuf
 }
 
 fn handle_check_unused_files(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let falcon = Falcon::new(config)?;
     let issues = falcon.check_unused_files(&path)?;
@@ -1359,7 +1361,17 @@ fn handle_validate(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// Fail with a clear error when a check is pointed at a path that does not
+/// exist, instead of silently reporting a clean result.
+fn require_existing_path(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("Path does not exist: {}", path.display());
+    }
+    Ok(())
+}
+
 fn handle_check_cycles(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1376,10 +1388,12 @@ fn handle_check_cycles(path: PathBuf) -> Result<()> {
     );
 
     if !issues.is_empty() {
+        // A file can sit on several cycles; count each file once.
+        let files: std::collections::HashSet<&PathBuf> = issues.iter().map(|i| &i.file).collect();
         println!(
             "{} {} files involved in cycles",
             "⚠".yellow().bold(),
-            issues.len()
+            files.len()
         );
         process::exit(1);
     }
@@ -1387,6 +1401,7 @@ fn handle_check_cycles(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_unused_params(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1404,6 +1419,7 @@ fn handle_check_unused_params(path: PathBuf, format: OutputFormat, output: PathB
 }
 
 fn handle_check_dead_code(path: PathBuf, format: OutputFormat, output: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1485,6 +1501,7 @@ fn handle_check_unused_confidence(
     min_confidence: u8,
     config: Option<PathBuf>,
 ) -> Result<()> {
+    require_existing_path(&path)?;
     let falcon_config = load_command_config(&path, config.as_deref())?;
     let falcon = Falcon::new(falcon_config)?;
     let report = falcon.analyze(&path)?;
@@ -1495,6 +1512,7 @@ fn handle_check_unused_confidence(
 }
 
 fn handle_check_layers(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1542,6 +1560,7 @@ fn handle_check_layers(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_imports(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1629,6 +1648,7 @@ fn handle_cognitive_complexity(path: PathBuf, threshold: u32) -> Result<()> {
 }
 
 fn handle_check_widgets(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -1675,6 +1695,7 @@ fn handle_check_widgets(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_async(path: PathBuf) -> Result<()> {
+    require_existing_path(&path)?;
     let config = FalconConfig::load(&path)?;
     let exclude: Vec<glob::Pattern> = config
         .exclude
@@ -2511,7 +2532,21 @@ fn handle_check_codegen(path: PathBuf) -> Result<()> {
 }
 
 fn handle_check_perf(path: PathBuf) -> Result<()> {
-    let report = falcon::analysis::devtools_bridge::analyze_performance(&path);
+    require_existing_path(&path)?;
+    // For a single file, read falcon.yaml from its directory: `load` would
+    // otherwise parse the .dart file itself as the config.
+    let config_dir = if path.is_dir() {
+        path.as_path()
+    } else {
+        path.parent().unwrap_or_else(|| Path::new("."))
+    };
+    let config = FalconConfig::load(config_dir)?;
+    let exclude: Vec<glob::Pattern> = config
+        .exclude
+        .iter()
+        .filter_map(|p| glob::Pattern::new(p).ok())
+        .collect();
+    let report = falcon::analysis::devtools_bridge::analyze_performance_excluding(&path, &exclude);
     falcon::analysis::devtools_bridge::print_perf_report(&report);
     Ok(())
 }

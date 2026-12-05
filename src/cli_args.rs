@@ -819,7 +819,7 @@ pub enum Commands {
         path: PathBuf,
 
         /// Minimum confidence threshold (0-100)
-        #[arg(long, default_value = "0")]
+        #[arg(long, default_value = "0", value_parser = clap::value_parser!(u8).range(0..=100))]
         min_confidence: u8,
 
         /// Path to falcon.yaml config
@@ -835,7 +835,7 @@ pub enum Commands {
         path: PathBuf,
     },
 
-    /// Check import restriction rules
+    /// Check package boundaries: files outside lib/src/ importing package:<self>/src/
     #[command(name = "check-imports", display_order = 2)]
     CheckImports {
         /// Path to analyze

@@ -129,6 +129,11 @@ fn collect_declaration_name_positions(root: Node, _source: &str) -> HashSet<usiz
 }
 
 fn first_identifier_child(node: Node) -> Option<Node> {
+    // The `name` field, when present, is the declared name; the first
+    // identifier child may be a return type (`String greet()`).
+    if let Some(name) = node.child_by_field_name("name") {
+        return Some(name);
+    }
     let mut cursor = node.walk();
     // `.find()` cannot be used: the yielded `Node` borrows from `cursor`,
     // so returning it from a closure outlives the cursor (E0597).
