@@ -9,6 +9,19 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
+/// Server-side command ids advertised in `executeCommandProvider`.
+///
+/// `vscode-languageclient` registers an editor command for every advertised
+/// id, so these must not collide with commands an extension contributes
+/// itself (the VS Code extension owns `falcon.fixAll`). Hence the `server.`
+/// namespace.
+pub const CMD_FIX_ALL: &str = "falcon.server.fixAll";
+pub const CMD_ANALYZE: &str = "falcon.server.analyze";
+
+/// Pre-0.7 command ids, still accepted so older clients keep working.
+const LEGACY_CMD_FIX_ALL: &str = "falcon.fixAll";
+const LEGACY_CMD_ANALYZE: &str = "falcon.analyze";
+
 pub struct FalconLspServer {
     pub client: Client,
     pub config: tokio::sync::RwLock<FalconConfig>,
@@ -81,7 +94,7 @@ impl LanguageServer for FalconLspServer {
                     },
                 )),
                 execute_command_provider: Some(ExecuteCommandOptions {
-                    commands: vec!["falcon.fixAll".to_string(), "falcon.analyze".to_string()],
+                    commands: vec![CMD_FIX_ALL.to_string(), CMD_ANALYZE.to_string()],
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -184,7 +197,7 @@ impl LanguageServer for FalconLspServer {
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
         match params.command.as_str() {
-            "falcon.analyze" => {
+            CMD_ANALYZE | LEGACY_CMD_ANALYZE => {
                 for entry in self.documents.iter() {
                     let uri = entry.key().clone();
                     let source = entry.value().clone();
@@ -194,7 +207,7 @@ impl LanguageServer for FalconLspServer {
                     .log_message(MessageType::INFO, "Falcon: Re-analyzed all open files")
                     .await;
             }
-            "falcon.fixAll" => {
+            CMD_FIX_ALL | LEGACY_CMD_FIX_ALL => {
                 let documents: Vec<_> = self
                     .documents
                     .iter()

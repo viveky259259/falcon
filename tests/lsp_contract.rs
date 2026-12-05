@@ -11,6 +11,7 @@ struct Session {
     child: Child,
     stdin: ChildStdin,
     messages: Receiver<Value>,
+    capabilities: Value,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -58,11 +59,13 @@ impl Session {
             child,
             stdin,
             messages,
+            capabilities: Value::Null,
         };
         session.send(
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}),
         );
-        session.until(|message| message["id"] == 1);
+        let init = session.until(|message| message["id"] == 1);
+        session.capabilities = init["result"]["capabilities"].clone();
         session.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
         session
     }
@@ -117,13 +120,12 @@ fn unicode_positions_and_fix_ranges_use_utf16() {
     );
     assert_eq!(edit["newText"], ".first");
 }
-#[test]
-fn fix_all_requests_non_overlapping_edits_for_open_documents() {
+fn assert_fix_all_edits(command: &str) {
     let mut session = Session::new();
     session.open(
         "void main() { final xs = [1]; final a = xs[0]; final b = xs[0]; final label = '[0]'; }\n",
     );
-    session.send(json!({"jsonrpc":"2.0","id":2,"method":"workspace/executeCommand","params":{"command":"falcon.fixAll"}}));
+    session.send(json!({"jsonrpc":"2.0","id":2,"method":"workspace/executeCommand","params":{"command":command}}));
     let edit_request =
         session.until(|message| message["method"] == "workspace/applyEdit" || message["id"] == 2);
     assert_eq!(
@@ -138,4 +140,57 @@ fn fix_all_requests_non_overlapping_edits_for_open_documents() {
     session.send(json!({"jsonrpc":"2.0","id":edit_request["id"],"result":{"applied":true}}));
     let result = session.until(|message| message["id"] == 2);
     assert!(result.get("error").is_none());
+}
+#[test]
+fn fix_all_requests_non_overlapping_edits_for_open_documents() {
+    assert_fix_all_edits("falcon.server.fixAll");
+}
+#[test]
+fn legacy_fix_all_command_id_still_works() {
+    assert_fix_all_edits("falcon.fixAll");
+}
+/// vscode-languageclient registers an editor command for every id in
+/// `executeCommandProvider.commands`; if one matches a command the VS Code
+/// extension registers itself, client start-up fails with "command already
+/// exists" and no diagnostics ever reach the editor.
+#[test]
+fn advertised_commands_do_not_clash_with_vscode_extension_commands() {
+    let session = Session::new();
+    let advertised: Vec<String> = session.capabilities["executeCommandProvider"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect();
+    assert!(!advertised.is_empty());
+
+    let root = env!("CARGO_MANIFEST_DIR");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{root}/editors/vscode/package.json")).unwrap(),
+    )
+    .unwrap();
+    let mut extension_commands: Vec<String> = manifest["contributes"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["command"].as_str().unwrap().to_string())
+        .collect();
+    let mut src = String::new();
+    for entry in std::fs::read_dir(format!("{root}/editors/vscode/src")).unwrap() {
+        src.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
+    for chunk in src.split("registerCommand(").skip(1) {
+        let quoted = chunk.trim_start();
+        if let Some(rest) = quoted.strip_prefix('"') {
+            extension_commands.push(rest[..rest.find('"').unwrap()].to_string());
+        }
+    }
+    assert!(extension_commands.iter().any(|c| c == "falcon.fixAll"));
+
+    for command in &advertised {
+        assert!(
+            !extension_commands.contains(command),
+            "server advertises `{command}`, which the VS Code extension also registers"
+        );
+    }
 }

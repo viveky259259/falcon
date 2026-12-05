@@ -42,6 +42,11 @@ const node_1 = require("vscode-languageclient/node");
 const chatParticipant_1 = require("./chatParticipant");
 const diagnosticsMiddleware_1 = require("./diagnosticsMiddleware");
 const scoreLens_1 = require("./scoreLens");
+// Server-side command ids (see `CMD_*` in src/lsp/server.rs). They live in a
+// `falcon.server.` namespace because vscode-languageclient registers an editor
+// command for each one, and the extension already owns `falcon.fixAll`.
+const SERVER_CMD_FIX_ALL = "falcon.server.fixAll";
+const SERVER_CMD_ANALYZE = "falcon.server.analyze";
 let client;
 let statusBarItem;
 let outputChannel;
@@ -62,7 +67,7 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand("falcon.analyzeWorkspace", () => {
         if (client) {
             client.sendRequest("workspace/executeCommand", {
-                command: "falcon.analyze",
+                command: SERVER_CMD_ANALYZE,
             });
             vscode.window.showInformationMessage("Falcon: Re-analyzing workspace...");
         }
@@ -70,7 +75,7 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand("falcon.fixAll", () => {
         if (client) {
             client.sendRequest("workspace/executeCommand", {
-                command: "falcon.fixAll",
+                command: SERVER_CMD_FIX_ALL,
             });
         }
     }));
