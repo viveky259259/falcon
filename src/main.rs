@@ -2726,9 +2726,11 @@ fn handle_ai_report(path: PathBuf, format: DocFormat, output: Option<PathBuf>) -
 
 fn handle_provenance(path: PathBuf, verbose: bool) -> Result<()> {
     require_path(&path)?;
-    let results = falcon::ai_score::provenance::analyze_project_provenance(&path)?;
+    let (files, excluded) = falcon::ai_score::provenance::project_dart_files(&path);
+    let results = falcon::ai_score::provenance::analyze_files(&files);
     let summary = falcon::ai_score::provenance::summarize_provenance(&results);
     falcon::ai_score::provenance::print_provenance_summary(&summary);
+    falcon::ai_score::provenance::print_excluded_note(excluded);
 
     if verbose {
         let ai_files: Vec<_> = results
