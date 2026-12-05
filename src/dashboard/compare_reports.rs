@@ -640,7 +640,7 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
     if history.is_empty() {
         println!(
             "  📭 No analysis history found. Run {} to start recording.",
-            "falcon analyze".bright_blue()
+            "falcon check".bright_blue()
         );
         return Ok(());
     }
@@ -667,11 +667,9 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
 
     for (i, snap) in history.iter().enumerate().rev() {
         let branch = snap.branch.as_deref().unwrap_or("—");
-        let branch_display = if branch.len() > 10 {
-            &branch[..10]
-        } else {
-            branch
-        };
+        // Truncate on a char boundary: byte slicing panicked on branch
+        // names with multi-byte characters (e.g. `feat/ab-日本語`).
+        let branch_display: String = branch.chars().take(10).collect();
         let commit = snap.commit_hash.as_deref().unwrap_or("—");
         let health_colored = if snap.health_score >= 80.0 {
             format!("{:.0}", snap.health_score).green().to_string()
@@ -696,12 +694,12 @@ pub fn list_history(root: &Path) -> anyhow::Result<()> {
     println!(
         "  💡 {} Use {} to compare two runs.",
         "tip:".dimmed(),
-        "falcon compare-reports <path> --run1 N --run2 M".bright_blue()
+        "falcon x compare-reports <path> --run1 N --run2 M".bright_blue()
     );
     println!(
         "     {} Use {} to compare branches.",
         "   ".dimmed(),
-        "falcon compare-branches <path> --base main --branch dev".bright_blue()
+        "falcon x compare-branches <path> --base main --branch dev".bright_blue()
     );
     println!();
     Ok(())
