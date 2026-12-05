@@ -1071,6 +1071,7 @@ fn handle_live(
         attach_uri: attach,
         duration: std::time::Duration::from_secs(duration),
         interval: std::time::Duration::from_secs(interval.max(1)),
+        json,
         ..Default::default()
     };
 
