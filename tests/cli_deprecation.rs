@@ -417,6 +417,7 @@ fn legacy_setup_ai_commands_warn_and_still_run() {
     assert!(init_dir.path().join("falcon.yaml").is_file());
 
     let agents_dir = tempfile::tempdir().unwrap();
+    std::fs::write(agents_dir.path().join("pubspec.yaml"), "name: agents_app\n").unwrap();
     let output = falcon_cmd()
         .args(["agents", "init", agents_dir.path().to_str().unwrap()])
         .output()
