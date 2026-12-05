@@ -44,7 +44,8 @@ npx falcon-flutter@latest score .   # or run it once without installing
 The package downloads the release archive for your platform (macOS arm64,
 macOS x64, Linux x64 or Windows x64) from GitHub Releases and verifies it
 against `SHA256SUMS`. It puts only `falcon` on your PATH; if you need
-`falcon-lsp` or `falcon-mcp` as commands, use one of the other methods.
+`falcon-lsp` (for the [VS Code extension](#vs-code-extension)) or `falcon-mcp`
+as commands, use one of the other methods.
 
 ### Windows
 
@@ -87,6 +88,44 @@ of these:
   Open a new terminal and run `falcon --version`.
 - **WSL** — inside WSL, use the macOS/Linux install script. That installs the
   Linux binary, so it suits projects you work on inside WSL.
+
+### VS Code extension
+
+The extension shows Falcon diagnostics as you type, offers quick fixes and Fix
+All, adds a score lens at the top of each Dart file, and answers `@falcon` in
+VS Code Chat. It is not on the VS Code Marketplace or Open VSX yet, so you
+install it from a `.vsix` file you build yourself. The same file installs in
+Cursor, Windsurf and VSCodium, though `@falcon` chat needs VS Code's Chat view.
+
+**1. Install the language server.** The extension runs `falcon-lsp`, which
+the install script, Cargo and the Windows release zip all provide. The npm
+package does not put `falcon-lsp` on your PATH, so use one of the others.
+
+**2. Build and install the extension** (needs Node.js 18 or later):
+
+```bash
+git clone https://github.com/viveky259259/falcon
+cd falcon/editors/vscode
+npm install
+npx vsce package
+code --install-extension falcon-vscode-0.1.0.vsix
+```
+
+`vsce package` compiles the extension and writes `falcon-vscode-<version>.vsix`
+next to `package.json`. In Cursor, run `cursor --install-extension` instead; in
+any editor you can also open the Extensions view, choose **…** → **Install from
+VSIX…**, and pick the file.
+
+**3. Check it is running.** Open a Flutter or Dart project, then run
+**Falcon: Show Output** from the Command Palette. The output should say
+`Falcon LSP server running.`
+
+If the extension cannot find `falcon-lsp` — common when the editor was opened
+from the Dock or Start menu and did not pick up your shell's PATH — set
+`falcon.executablePath` to its full path, for example
+`/Users/you/.local/bin/falcon-lsp` or
+`C:\Users\you\.cargo\bin\falcon-lsp.exe`, then run
+**Falcon: Restart Language Server**.
 
 ### Homebrew
 
@@ -131,6 +170,9 @@ cargo uninstall falcon-flutter
 
 # Installed with npm
 npm uninstall -g falcon-flutter
+
+# VS Code extension
+code --uninstall-extension falcon-lint.falcon-vscode
 ```
 
 On Windows, if you installed from the release zip, delete
