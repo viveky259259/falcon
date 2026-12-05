@@ -33,6 +33,9 @@ impl Default for PreferCorrectIdentifierLength {
                 "io".into(),
                 "ui".into(),
                 "ok".into(),
+                "op".into(),
+                "dx".into(),
+                "dy".into(),
             ],
         }
     }
