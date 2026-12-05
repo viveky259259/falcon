@@ -312,7 +312,10 @@ without `find`: that is the element `widget_tree` lists at that index. Nothing i
 whose matches are all covered by another screen or dialog is refused. An
 explicit `index` or an `x`/`y` tap is not checked for cover. After each action the result says
 what it hit, which labels `appeared` and `disappeared` once the screen settled,
-and what is on screen now:
+and what is on screen now. The screen counts as settled once the frame the
+action caused is drawn and two reads 100 ms apart agree, so page transitions
+finish first but an ink ripple doesn't hold it up. Something that arrives later,
+such as a network reply, may not be there yet: follow with `wait` for it.
 
 ```json
 {
