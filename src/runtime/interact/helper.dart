@@ -241,7 +241,7 @@
     final out = <String>['OK'];
     for (final k in cands) {
       out.add([tn(k.el.widget), clean(labelIn(k.el)), k.r.left.toStringAsFixed(1), k.r.top.toStringAsFixed(1),
-        k.r.width.toStringAsFixed(1), k.r.height.toStringAsFixed(1), hit(k.ro, k.r)].join(sep));
+        k.r.width.toStringAsFixed(1), k.r.height.toStringAsFixed(1), hit(k.ro, k.r), clean(keyOf(k.el.widget))].join(sep));
     }
     return out.join(rs);
   }

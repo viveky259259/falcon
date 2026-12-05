@@ -23,8 +23,8 @@ pub const RECORD_SEP: char = '\u{1e}';
 /// The service extension the helper registers. Bump the version whenever
 /// [`HELPER`] changes: an app keeps the first helper registered under a name
 /// for the life of its isolate, so a newer Falcon must not reuse an old name.
-pub const EXTENSION: &str = "ext.flutter.falconInteractV2";
-const EXTENSION_NAME: &str = "falconInteractV2";
+pub const EXTENSION: &str = "ext.flutter.falconInteractV3";
+const EXTENSION_NAME: &str = "falconInteractV3";
 
 /// Parameters for one call to [`EXTENSION`]. Service extension parameters
 /// are strings.
@@ -105,7 +105,7 @@ pub fn describe(limit: usize) -> Params {
 }
 
 /// Find widgets matching `finder`, outermost match only. Returns `OK` then one
-/// record per candidate: `type, label, x, y, w, h, hittable`. A candidate is
+/// record per candidate: `type, label, x, y, w, h, hittable, key`. A candidate is
 /// hittable when a pointer at its centre or one of four inner points reaches
 /// it (overlays often cover only the centre). With `act`, performs it on the
 /// candidate at that index instead and returns `DONE, x, y`.
