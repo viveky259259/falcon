@@ -59,11 +59,11 @@ of these:
   files; `cargo install falcon-flutter` builds from source and needs the MSVC
   build tools. Both install all three binaries to `%USERPROFILE%\.cargo\bin`,
   which rustup already puts on your PATH.
-- **Release zip** — download it yourself. In PowerShell, replacing `0.7.0`
+- **Release zip** — download it yourself. In PowerShell, replacing `0.8.0`
   with the [latest release](https://github.com/viveky259259/falcon/releases/latest):
 
   ```powershell
-  $version = "0.7.0"
+  $version = "0.8.0"
   $name = "falcon-$version-windows-x64"
   $dest = "$env:LOCALAPPDATA\Programs\falcon"
   $base = "https://github.com/viveky259259/falcon/releases/download/v$version"
