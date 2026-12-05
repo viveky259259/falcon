@@ -185,18 +185,18 @@ fn test_sarif_output_validates_against_schema() {
     let sarif: serde_json::Value = serde_json::from_str(&contents).unwrap();
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/schemas/sarif-schema-2.1.0.json")).unwrap();
-    let compiled = jsonschema::JSONSchema::options()
-        .with_draft(jsonschema::Draft::Draft4)
-        .compile(&schema)
-        .unwrap();
+    let compiled = jsonschema::draft4::new(&schema).unwrap();
 
-    if let Err(errors) = compiled.validate(&sarif) {
-        let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+    let messages = compiled
+        .iter_errors(&sarif)
+        .map(|error| error.to_string())
+        .collect::<Vec<_>>();
+    if !messages.is_empty() {
         panic!(
             "generated SARIF did not validate against SARIF 2.1.0 schema:\n{}",
             messages.join("\n")
         );
-    };
+    }
 }
 
 // --- CodeClimate Reporter Tests ---

@@ -105,7 +105,8 @@ ai-local = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers", "dep
 [dev-dependencies]
 tempfile = "3"
 pretty_assertions = "1"
-jsonschema = "0.18"
+# Schemas are local files; no remote $ref fetching (and no TLS stack) needed.
+jsonschema = { version = "0.49", default-features = false }
 
 [profile.release]
 opt-level = 3
