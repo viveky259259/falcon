@@ -63,21 +63,21 @@ async function checkoutPullRequest(dir, repo, pr, env) {
 }
 
 async function upsertComment(context, owner, repoName, number, body) {
-  const existing = await context.octokit.issues.listComments({
+  const existing = await context.octokit.rest.issues.listComments({
     owner,
     repo: repoName,
     issue_number: number,
   });
   const previous = existing.data.find((c) => c.body && c.body.includes(MARKER));
   if (previous) {
-    await context.octokit.issues.updateComment({
+    await context.octokit.rest.issues.updateComment({
       owner,
       repo: repoName,
       comment_id: previous.id,
       body,
     });
   } else {
-    await context.octokit.issues.createComment({
+    await context.octokit.rest.issues.createComment({
       owner,
       repo: repoName,
       issue_number: number,
