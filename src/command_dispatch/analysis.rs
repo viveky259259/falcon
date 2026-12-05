@@ -44,9 +44,11 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                 graph.write_to(&output)?;
             } else {
                 use std::io::Write;
-                let mut stdout = std::io::stdout().lock();
+                // Stdout is line-buffered; pretty JSON would flush on every line.
+                let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
                 serde_json::to_writer_pretty(&mut stdout, &graph)?;
                 writeln!(stdout)?;
+                stdout.flush()?;
             }
         }
         Commands::Smells {
