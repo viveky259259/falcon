@@ -17,6 +17,8 @@ pub struct LintDiffArgs {
     pub path: String,
     #[serde(default = "default_base_ref")]
     pub base_ref: String,
+    #[serde(default)]
+    pub triage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,11 @@ pub fn lint_diff_input_schema() -> Value {
                 "type": "string",
                 "description": "Git ref to diff against (default: origin/main)",
                 "default": "origin/main"
+            },
+            "triage": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also return a review: verdict, must_fix (bugs: security, lifecycle, lost errors), should_fix (risks), style counts, manual_checks, and `markdown` ready to post"
             }
         },
         "required": ["path"]

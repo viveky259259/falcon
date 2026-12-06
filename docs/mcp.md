@@ -119,6 +119,9 @@ Response:
 If no Dart files changed, the tool returns zero counts and an empty issue
 list. If the base ref is missing, the git error is returned to the caller.
 
+
+With `triage: true`, `lint_diff` also returns `review`: a `verdict` (`request_changes`, `approve_with_suggestions` or `approve`), `must_fix` (findings from rules whose own default is Error: security, lifecycle, lost errors), `should_fix` (Warning rules), `style` (Info rules, counted per rule), `manual_checks` chosen from what the changed code contains, and `markdown` ready to post on a pull request. Duplicate findings collapse. The same review is `falcon review <path> --diff <ref> --format review`.
+
 ### `review`
 
 `review` runs full-project Falcon analysis. `preset` is optional and may be one
