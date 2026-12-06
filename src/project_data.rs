@@ -321,8 +321,12 @@ pub fn record_output(
             .create(true)
             .append(true)
             .open(&index)?;
+        // A failed write may have left part of a line: start on a new one,
+        // so this record never merges into it. (The fragment stays, and
+        // stops pruning until it's removed: it may have been a pin.)
+        let lead = if ends_mid_line(&index)? { "\n" } else { "" };
         // One write per record, so concurrent appends don't interleave.
-        f.write_all(format!("{line}\n").as_bytes())?;
+        f.write_all(format!("{lead}{line}\n").as_bytes())?;
     }
     let keep = OUTPUT_KINDS
         .iter()
@@ -389,6 +393,47 @@ fn read_index(project: &Path) -> Vec<OutputRecord> {
         .collect()
 }
 
+/// The index, or why it can't be trusted for pruning: any line that isn't
+/// a whole record (a partial write, say) might have been a pin.
+fn read_index_strict(project: &Path) -> Result<Vec<OutputRecord>, String> {
+    let file = outputs_dir(project).join("index.jsonl");
+    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let mut records = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(line) {
+            Ok(r) => records.push(r),
+            Err(_) => {
+                return Err(format!(
+                    "line {} of the index isn't a whole record (an interrupted write?); \
+                     nothing pruned until it is fixed or removed",
+                    n + 1
+                ))
+            }
+        }
+    }
+    Ok(records)
+}
+
+/// Whether `file` is non-empty and doesn't end with a newline.
+fn ends_mid_line(file: &Path) -> io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match std::fs::File::open(file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if f.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    f.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
+}
+
 /// What [`prune_kind`] did.
 #[derive(Debug, Default)]
 pub struct Pruned {
@@ -440,7 +485,13 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
             return result;
         }
     }
-    let index = read_index(project);
+    let index = match read_index_strict(project) {
+        Ok(index) => index,
+        Err(why) => {
+            result.failed.push((index_file, why));
+            return result;
+        }
+    };
     let pinned: Vec<PathBuf> = index
         .iter()
         .filter(|r| !r.managed)
@@ -773,6 +824,44 @@ mod tests {
         let pruned = prune_kind(p.path(), "screenshots", 1);
         assert_eq!(pruned.removed, 1, "{pruned:?}");
         assert_eq!(std::fs::read(&shots[0]).unwrap(), b"report");
+        assert!(!shots[1].exists() && shots[2].exists());
+    }
+
+    #[test]
+    fn a_partial_index_write_stops_pruning_but_not_pinning() {
+        let p = project();
+        let shots: Vec<_> = (0..3)
+            .map(|i| {
+                let f = output_path(p.path(), "screenshots", &format!("s{i}"), "png").unwrap();
+                std::fs::write(&f, b"x").unwrap();
+                record_output(p.path(), "screenshots", &f, "mcp:screenshot", true).unwrap();
+                f
+            })
+            .collect();
+        // A pin whose write was cut short...
+        let index = p.path().join(".falcon-data/outputs/index.jsonl");
+        let mut text = std::fs::read_to_string(&index).unwrap();
+        text.push_str(r#"{"kind":"reports","path":".falcon-data/outputs/scr"#);
+        std::fs::write(&index, text).unwrap();
+        // ...then a retry that succeeds, on a line of its own.
+        pin_output_at(&shots[0], "reports", "cli:check").unwrap();
+        assert!(list_outputs(p.path(), Some("reports"))
+            .iter()
+            .any(|r| shots[0].ends_with(&r.path)));
+        let pruned = prune_kind(p.path(), "screenshots", 1);
+        assert_eq!(pruned.removed, 0);
+        assert!(
+            pruned.failed[0].1.contains("isn't a whole record"),
+            "{pruned:?}"
+        );
+        assert!(shots.iter().all(|s| s.exists()));
+        // With the fragment removed, pruning resumes and honours the pin.
+        let text = std::fs::read_to_string(&index).unwrap();
+        let kept: Vec<_> = text.lines().filter(|l| !l.ends_with("/scr")).collect();
+        std::fs::write(&index, kept.join("\n") + "\n").unwrap();
+        let pruned = prune_kind(p.path(), "screenshots", 1);
+        assert_eq!(pruned.removed, 1, "{pruned:?}");
+        assert!(shots[0].exists(), "pinned");
         assert!(!shots[1].exists() && shots[2].exists());
     }
 
