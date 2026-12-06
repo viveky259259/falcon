@@ -23,7 +23,7 @@ The folder gets a `README.md` and a `.gitignore` (for `cache/`, `runtime/` and `
 
 ## Outputs
 
-Every output is named `<UTC timestamp>-<label>`, so a folder lists oldest to newest. Falcon keeps the newest 200 screenshots, 30 journeys, 30 verify runs and 50 reports and deletes older ones as new ones arrive. Only outputs Falcon placed itself are deleted, as `outputs/index.jsonl` records them: a path you passed (`out`, `output_dir`, `-o`) is never pruned, nor is a folder that holds one.
+Every output is named `<UTC timestamp>-<label>`, so a folder lists oldest to newest. Falcon keeps the newest 200 screenshots, 30 journeys, 30 verify runs and 50 reports and deletes older ones as new ones arrive. Only outputs Falcon placed itself are deleted, as `outputs/index.jsonl` records them: a path you passed (`out`, `output_dir`, `-o`) is never pruned, nor is a folder that holds one, and an output is only deleted while it holds exactly what Falcon recorded (anything added or changed in it later keeps it).
 
 ```bash
 falcon x outputs list .                    # newest first: kind, tool, path

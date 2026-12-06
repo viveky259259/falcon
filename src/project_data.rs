@@ -210,6 +210,11 @@ pub struct OutputRecord {
     /// Outputs written where a caller asked are never pruned.
     #[serde(default)]
     pub managed: bool,
+    /// For a managed output, what it held when recorded (see
+    /// [`fingerprint`]). It is pruned only while it still holds exactly
+    /// that, so nothing added or changed later is ever deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<Vec<String>>,
 }
 
 fn outputs_dir(project: &Path) -> PathBuf {
@@ -303,6 +308,7 @@ pub fn record_output(
             .unwrap_or(0),
         tool: tool.to_string(),
         managed,
+        contents: if managed { fingerprint(path) } else { None },
     };
     let index = outputs_dir(project).join("index.jsonl");
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
@@ -423,18 +429,12 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
         if candidates.contains(&p) || p.parent() != Some(dir.as_path()) || !p.exists() {
             continue;
         }
-        // Falcon writes an output before recording it, so anything changed
-        // after its latest record was put there by someone else, whether or
-        // not that was recorded (an index write may have failed): keep it.
-        let recorded = managed
-            .iter()
-            .filter(|o| o.path == r.path)
-            .map(|o| o.created_unix)
-            .max()
-            .unwrap_or(r.created_unix);
-        let since =
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(recorded + RECORD_SLACK_SECS);
-        if !holds_pinned(&p) && !changed_after(&p, since) {
+        // Prune it only while it holds exactly what its latest record saw:
+        // anything added or changed since was put there by someone else,
+        // whether or not that was recorded (an index write may have failed).
+        let latest = managed.iter().rev().find(|o| o.path == r.path).unwrap_or(r);
+        let unchanged = latest.contents.is_some() && latest.contents == fingerprint(&p);
+        if unchanged && !holds_pinned(&p) {
             candidates.push(p);
         }
     }
@@ -456,28 +456,30 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
     result
 }
 
-/// Seconds after a record during which its output's files may still be
-/// written by Falcon (records are stamped in whole seconds).
-const RECORD_SLACK_SECS: u64 = 2;
-
-/// Whether `path`, or anything under it, was modified after `since`. Links
-/// are not followed. Anything unreadable counts as changed, so it is kept.
-fn changed_after(path: &Path, since: std::time::SystemTime) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return true;
-    };
-    if meta.modified().map_or(true, |m| m > since) {
-        return true;
+/// Every entry under `path` (itself included) as `relative|size|mtime_ns`,
+/// sorted. Links are not followed. `None` if anything can't be read.
+fn fingerprint(path: &Path) -> Option<Vec<String>> {
+    fn walk(root: &Path, path: &Path, out: &mut Vec<String>) -> Option<()> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        let rel = path.strip_prefix(root).ok()?.display().to_string();
+        out.push(format!("{rel}|{}|{mtime}", meta.len()));
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path).ok()? {
+                walk(root, &entry.ok()?.path(), out)?;
+            }
+        }
+        Some(())
     }
-    if !meta.is_dir() {
-        return false;
-    }
-    match std::fs::read_dir(path) {
-        Ok(entries) => entries
-            .map(|e| e.map(|e| e.path()))
-            .any(|e| e.map_or(true, |e| changed_after(&e, since))),
-        Err(_) => true,
-    }
+    let mut out = Vec::new();
+    walk(path, path, &mut out)?;
+    out.sort();
+    Some(out)
 }
 
 /// Whether `path` lies inside the folder `dir`.
@@ -706,15 +708,9 @@ mod tests {
         assert_eq!(pruned.failed.len(), 1, "{pruned:?}");
         assert!(dirs.iter().all(|d| d.exists()));
         std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
-        // Writable again, the lost pin is still honoured: the journey that
-        // holds the unrecorded report changed after it was recorded.
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&mine)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        // Writable again, the lost pin is still honoured: the journey holds
+        // a report written right after it was recorded (well inside any
+        // time window) that its record never saw.
         let pruned = prune_kind(p.path(), "journeys", 1);
         assert!(pruned.failed.is_empty(), "{pruned:?}");
         assert_eq!(pruned.removed, 1, "only the untouched older journey goes");
