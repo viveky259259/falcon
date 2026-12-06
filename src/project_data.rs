@@ -413,14 +413,28 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
         .chain(protect.map(Path::to_path_buf))
         .collect();
     let holds_pinned = |p: &Path| pinned.iter().any(|q| same_file(p, q) || inside(q, p));
+    let managed: Vec<&OutputRecord> = index
+        .iter()
+        .filter(|r| r.managed && r.kind == kind)
+        .collect();
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for r in index.iter().filter(|r| r.managed && r.kind == kind) {
+    for r in &managed {
         let p = project.join(&r.path);
-        if p.parent() == Some(dir.as_path())
-            && p.exists()
-            && !holds_pinned(&p)
-            && !candidates.contains(&p)
-        {
+        if candidates.contains(&p) || p.parent() != Some(dir.as_path()) || !p.exists() {
+            continue;
+        }
+        // Falcon writes an output before recording it, so anything changed
+        // after its latest record was put there by someone else, whether or
+        // not that was recorded (an index write may have failed): keep it.
+        let recorded = managed
+            .iter()
+            .filter(|o| o.path == r.path)
+            .map(|o| o.created_unix)
+            .max()
+            .unwrap_or(r.created_unix);
+        let since =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(recorded + RECORD_SLACK_SECS);
+        if !holds_pinned(&p) && !changed_after(&p, since) {
             candidates.push(p);
         }
     }
@@ -440,6 +454,30 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
         }
     }
     result
+}
+
+/// Seconds after a record during which its output's files may still be
+/// written by Falcon (records are stamped in whole seconds).
+const RECORD_SLACK_SECS: u64 = 2;
+
+/// Whether `path`, or anything under it, was modified after `since`. Links
+/// are not followed. Anything unreadable counts as changed, so it is kept.
+fn changed_after(path: &Path, since: std::time::SystemTime) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return true;
+    };
+    if meta.modified().map_or(true, |m| m > since) {
+        return true;
+    }
+    if !meta.is_dir() {
+        return false;
+    }
+    match std::fs::read_dir(path) {
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.path()))
+            .any(|e| e.map_or(true, |e| changed_after(&e, since))),
+        Err(_) => true,
+    }
 }
 
 /// Whether `path` lies inside the folder `dir`.
@@ -668,6 +706,20 @@ mod tests {
         assert_eq!(pruned.failed.len(), 1, "{pruned:?}");
         assert!(dirs.iter().all(|d| d.exists()));
         std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // Writable again, the lost pin is still honoured: the journey that
+        // holds the unrecorded report changed after it was recorded.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&mine)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let pruned = prune_kind(p.path(), "journeys", 1);
+        assert!(pruned.failed.is_empty(), "{pruned:?}");
+        assert_eq!(pruned.removed, 1, "only the untouched older journey goes");
+        assert!(mine.exists(), "the unrecorded report survives");
+        assert!(!dirs[1].exists() && dirs[2].exists());
     }
 
     #[test]
