@@ -97,6 +97,25 @@ impl Rule for DisposeNotCalled {
                 continue;
             }
 
+            // A dispose() that exists but leaves out a field the class created.
+            let dispose_body = dispose_body(class_text).unwrap_or("");
+            for field in &disposables {
+                let Some(name) = &field.name else { continue };
+                if created_here(class_text, field, name) && !mentions(dispose_body, name) {
+                    issues.push(Issue {
+                        rule: self.name().to_string(),
+                        message: format!(
+                            "{} field '{}' in State subclass '{}' is never disposed in dispose().",
+                            field.ty, name, class.name
+                        ),
+                        severity: self.default_severity(),
+                        file: file.to_path_buf(),
+                        line: field.line,
+                        column: 1,
+                    });
+                }
+            }
+
             if !class_text.contains("super.dispose()") && !class_text.contains("super.dispose(") {
                 issues.push(Issue {
                     rule: self.name().to_string(),
@@ -120,6 +139,70 @@ impl Rule for DisposeNotCalled {
 struct DisposableField {
     ty: &'static str,
     line: usize,
+    /// The field's name, when the declaration could be read.
+    name: Option<String>,
+}
+
+/// The name in a field declaration such as
+/// `final TextEditingController _memo = TextEditingController();` or
+/// `StreamSubscription<int>? _sub;`: the last identifier before `=` or `;`.
+fn field_name(line: &str) -> Option<String> {
+    let decl = line.split(['=', ';']).next()?.trim();
+    let name = decl
+        .rsplit(|c: char| c.is_whitespace() || c == '?' || c == '>')
+        .next()?
+        .trim();
+    let valid = !name.is_empty()
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
+    valid.then(|| name.to_string())
+}
+
+/// Whether this class creates the object itself (so it must dispose it),
+/// rather than receiving it from elsewhere, e.g. `widget.controller`.
+fn created_here(class_text: &str, field: &DisposableField, name: &str) -> bool {
+    let line = class_text
+        .lines()
+        .find(|l| l.contains(field.ty) && l.contains(name))
+        .unwrap_or("");
+    if line.contains(&format!("{}(", field.ty)) || line.contains(&format!("{}.", field.ty)) {
+        return true;
+    }
+    let assigned = regex::Regex::new(&format!(
+        r"\b{}\s*=\s*(?:{}[(.<]|[^;]*\.listen\(|Timer[(.])",
+        regex::escape(name),
+        regex::escape(field.ty)
+    ))
+    .expect("valid regex");
+    assigned.is_match(class_text)
+}
+
+/// The body of the class's `dispose()` override.
+fn dispose_body(class_text: &str) -> Option<&str> {
+    let start = regex::Regex::new(r"void\s+dispose\s*\(\s*\)\s*\{")
+        .expect("valid regex")
+        .find(class_text)?
+        .end();
+    let mut depth = 1;
+    for (i, c) in class_text[start..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&class_text[start..start + i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn mentions(body: &str, name: &str) -> bool {
+    regex::Regex::new(&format!(r"\b{}\b", regex::escape(name)))
+        .expect("valid regex")
+        .is_match(body)
 }
 
 fn disposable_fields(source: &str, class: Node) -> Vec<DisposableField> {
@@ -142,6 +225,7 @@ fn disposable_fields(source: &str, class: Node) -> Vec<DisposableField> {
                 fields.push(DisposableField {
                     ty,
                     line: line_idx + 1,
+                    name: field_name(trimmed),
                 });
                 break;
             }
@@ -329,6 +413,73 @@ class _ScreenState extends State<W> {
         );
 
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn context_flags_a_field_left_out_of_dispose() {
+        let file = PathBuf::from("lib/calc.dart");
+        let index = ResolverIndex::new(vec![class(
+            "_CalcState",
+            "lib/calc.dart",
+            Some("State"),
+            &["dispose"],
+        )]);
+        let issues = check_with_index(
+            r#"
+class _CalcState extends State<Calc> {
+  final ValueNotifier<String> _display = ValueNotifier('0');
+  final TextEditingController _memo = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  late final AnimationController _anim;
+  StreamSubscription<int>? _sub;
+  final TextEditingController external;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(vsync: this);
+    _sub = stream.listen((_) {});
+  }
+
+  @override
+  void dispose() {
+    _display.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+}
+"#,
+            file,
+            &index,
+        );
+        let names: Vec<_> = issues.iter().map(|i| i.message.clone()).collect();
+        assert_eq!(issues.len(), 3, "{names:?}");
+        assert!(names.iter().any(|m| m.contains("'_memo'")));
+        assert!(names.iter().any(|m| m.contains("'_anim'")));
+        assert!(names.iter().any(|m| m.contains("'_sub'")));
+        assert!(!names
+            .iter()
+            .any(|m| m.contains("'_scroll'") || m.contains("external")));
+    }
+
+    #[test]
+    fn field_names_are_read_from_declarations() {
+        assert_eq!(
+            field_name("final TextEditingController _memo = TextEditingController();").as_deref(),
+            Some("_memo")
+        );
+        assert_eq!(
+            field_name("StreamSubscription<int>? _sub;").as_deref(),
+            Some("_sub")
+        );
+        assert_eq!(
+            field_name("late final AnimationController _anim;").as_deref(),
+            Some("_anim")
+        );
+        assert_eq!(
+            field_name("final c = TextEditingController();").as_deref(),
+            Some("c")
+        );
     }
 
     fn check(source: &str) -> Vec<Issue> {
