@@ -734,7 +734,7 @@ fn handle_analyze(
     // `-o falcon-report.html`, is written exactly there.
     let organized = match &output {
         Some(_) => None,
-        None => organized_report_path(&path, &format),
+        None => organized_report_path(&path, &format)?,
     };
     let output = output
         .or_else(|| organized.clone())
@@ -3701,16 +3701,22 @@ const DEFAULT_REPORT: &str = "falcon-report.html";
 
 /// Where a file-based report goes when `-o` isn't given and `path` is a
 /// Flutter project: the project's `.falcon-data/outputs/reports/`.
-fn organized_report_path(path: &Path, format: &OutputFormat) -> Option<PathBuf> {
+fn organized_report_path(path: &Path, format: &OutputFormat) -> anyhow::Result<Option<PathBuf>> {
     let ext = match format {
-        OutputFormat::Console | OutputFormat::Json => return None,
+        OutputFormat::Console | OutputFormat::Json => return Ok(None),
         OutputFormat::Html => "html",
         OutputFormat::Sarif => "sarif",
         OutputFormat::Checkstyle => "xml",
         OutputFormat::Codeclimate | OutputFormat::Gitlab | OutputFormat::Sonar => "json",
     };
-    let project = falcon::project_data::project_root(path)?;
-    falcon::project_data::output_path(&project, "reports", "check", ext).ok()
+    let Some(project) = falcon::project_data::project_root(path) else {
+        return Ok(None);
+    };
+    // A project was found: write there or fail, never fall back to the
+    // current directory (which could overwrite an unrelated report).
+    let file = falcon::project_data::output_path(&project, "reports", "check", ext)
+        .map_err(|e| anyhow::anyhow!("could not prepare .falcon-data/outputs/reports: {e}"))?;
+    Ok(Some(file))
 }
 
 fn get_reporter(format: &OutputFormat, output: &Path) -> Box<dyn Reporter> {

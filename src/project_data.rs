@@ -67,19 +67,25 @@ pub fn ensure(project: &Path, sub: &str) -> io::Result<PathBuf> {
     // Keep the user's entries; add any of ours that are missing (a newer
     // Falcon may ignore more folders than the one that wrote the file).
     let ignore = data.join(".gitignore");
-    let existing = std::fs::read_to_string(&ignore).unwrap_or_default();
+    // Bytes, not text: a file that isn't UTF-8 is kept as it is.
+    let existing = match std::fs::read(&ignore) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let lines = String::from_utf8_lossy(&existing);
     let missing: Vec<&str> = VOLATILE
         .iter()
         .copied()
-        .filter(|entry| !existing.lines().any(|l| l.trim() == *entry))
+        .filter(|entry| !lines.lines().any(|l| l.trim() == *entry))
         .collect();
     if !missing.is_empty() {
-        let mut text = existing;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        let mut bytes = existing;
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
         }
-        text.push_str(&(missing.join("\n") + "\n"));
-        std::fs::write(ignore, text)?;
+        bytes.extend_from_slice((missing.join("\n") + "\n").as_bytes());
+        std::fs::write(ignore, bytes)?;
     }
     Ok(target)
 }
@@ -332,7 +338,8 @@ pub fn record_output(
         .iter()
         .find(|(k, _)| *k == kind)
         .map_or(50, |(_, n)| *n);
-    prune_kind_except(project, kind, keep, Some(path));
+    // A new managed output takes a slot; an explicit pin doesn't.
+    prune_kind_except(project, kind, keep, Some(path), managed);
     Ok(())
 }
 
@@ -343,7 +350,8 @@ pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) -> i
     // project_root is canonical, so compare (and record) the path resolved
     // the same way; a relative path would otherwise never match.
     let resolved = resolve_folder(path);
-    match project_root(&resolved) {
+    // The project is found from the folder, not by following a final link.
+    match resolved.parent().and_then(project_root) {
         Some(root) if resolved.starts_with(data_dir(&root)) => {
             record_output(&root, kind, &resolved, tool, managed)
         }
@@ -353,17 +361,37 @@ pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) -> i
 
 /// `path` with its folder made canonical but its last part kept as given:
 /// a symlink the caller chose stays that symlink, not where it points.
+///
+/// Always absolute: folders that don't exist yet are appended to their
+/// nearest existing (canonical) ancestor, so a new path inside
+/// `.falcon-data` is still recognised and pinned.
 fn resolve_folder(path: &Path) -> PathBuf {
-    let name = path.file_name();
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let dir = match parent {
-        Some(p) => p.canonicalize(),
-        None => std::env::current_dir(),
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => return path.to_path_buf(),
+        }
     };
-    match (dir, name) {
-        (Ok(dir), Some(name)) => dir.join(name),
-        _ => path.to_path_buf(),
+    let (Some(name), Some(parent)) = (abs.file_name(), abs.parent()) else {
+        return abs;
+    };
+    let mut base = parent.to_path_buf();
+    let mut missing = Vec::new();
+    while !base.exists() {
+        match base.file_name() {
+            Some(part) => missing.push(part.to_os_string()),
+            None => break,
+        }
+        if !base.pop() {
+            break;
+        }
     }
+    let mut out = base.canonicalize().unwrap_or(base);
+    out.extend(missing.iter().rev());
+    out.push(name);
+    out
 }
 
 /// Pin a path the caller chose, *before* anything is written there: once
@@ -386,30 +414,40 @@ pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
 }
 
 fn read_index(project: &Path) -> Vec<OutputRecord> {
-    std::fs::read_to_string(outputs_dir(project).join("index.jsonl"))
+    std::fs::read(outputs_dir(project).join("index.jsonl"))
+        .map(|bytes| index_lines(&bytes).filter_map(|(_, r)| r.ok()).collect())
         .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+}
+
+/// Each non-blank line of the index, decoded on its own (so a damaged line,
+/// even one cut mid-character, doesn't hide the rest), with its number.
+fn index_lines(bytes: &[u8]) -> impl Iterator<Item = (usize, Result<OutputRecord, ()>)> + '_ {
+    bytes
+        .split(|b| *b == b'\n')
+        .enumerate()
+        .filter(|(_, line)| !line.iter().all(u8::is_ascii_whitespace))
+        .map(|(n, line)| {
+            let record = std::str::from_utf8(line)
+                .ok()
+                .and_then(|l| serde_json::from_str(l).ok())
+                .ok_or(());
+            (n + 1, record)
+        })
 }
 
 /// The index, or why it can't be trusted for pruning: any line that isn't
 /// a whole record (a partial write, say) might have been a pin.
 fn read_index_strict(project: &Path) -> Result<Vec<OutputRecord>, String> {
     let file = outputs_dir(project).join("index.jsonl");
-    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
     let mut records = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str(line) {
+    for (n, record) in index_lines(&bytes) {
+        match record {
             Ok(r) => records.push(r),
-            Err(_) => {
+            Err(()) => {
                 return Err(format!(
-                    "line {} of the index isn't a whole record (an interrupted write?); \
-                     nothing pruned until it is fixed or removed",
-                    n + 1
+                    "line {n} of the index isn't a whole record (an interrupted write?); \
+                     nothing pruned until it is fixed or removed"
                 ))
             }
         }
@@ -445,7 +483,7 @@ pub struct Pruned {
 /// Delete all but the newest `keep` of Falcon's own outputs of `kind`.
 pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> Pruned {
     match lock_outputs(project) {
-        Ok(_lock) => prune_kind_except(project, kind, keep, None),
+        Ok(_lock) => prune_kind_except(project, kind, keep, None, false),
         Err(e) => Pruned {
             removed: 0,
             failed: vec![(outputs_dir(project), format!("could not lock outputs: {e}"))],
@@ -468,7 +506,13 @@ fn lock_outputs(project: &Path) -> io::Result<std::fs::File> {
 /// Prune only what the index says Falcon placed itself (`managed`), directly
 /// in `outputs/<kind>/`, oldest first. Never the `protect`ed path, nor
 /// anything that contains it or another output a caller placed explicitly.
-fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&Path>) -> Pruned {
+fn prune_kind_except(
+    project: &Path,
+    kind: &str,
+    keep: usize,
+    protect: Option<&Path>,
+    protect_takes_slot: bool,
+) -> Pruned {
     let mut result = Pruned::default();
     let dir = outputs_dir(project).join(kind);
     // Pins live in the index: if it can't be written, a pin may be missing,
@@ -521,7 +565,7 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
     // Index order is age order.
     let excess = candidates
         .len()
-        .saturating_sub(keep.saturating_sub(usize::from(protect.is_some())));
+        .saturating_sub(keep.saturating_sub(usize::from(protect_takes_slot)));
     for old in candidates.into_iter().take(excess) {
         let gone = if old.is_dir() {
             std::fs::remove_dir_all(&old)
@@ -537,10 +581,15 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
 }
 
 /// Every entry under `path` (itself included) as `relative|size|mtime_ns`,
-/// sorted. Links are not followed. `None` if anything can't be read.
+/// sorted. `None` if anything can't be read or is a link (never followed).
 fn fingerprint(path: &Path) -> Option<Vec<String>> {
     fn walk(root: &Path, path: &Path, out: &mut Vec<String>) -> Option<()> {
         let meta = std::fs::symlink_metadata(path).ok()?;
+        // Falcon never puts links in its outputs: one there was added by
+        // someone, so the output can't be confirmed as Falcon's and is kept.
+        if meta.file_type().is_symlink() {
+            return None;
+        }
         let mtime = meta
             .modified()
             .ok()?
@@ -840,9 +889,10 @@ mod tests {
             .collect();
         // A pin whose write was cut short...
         let index = p.path().join(".falcon-data/outputs/index.jsonl");
-        let mut text = std::fs::read_to_string(&index).unwrap();
-        text.push_str(r#"{"kind":"reports","path":".falcon-data/outputs/scr"#);
-        std::fs::write(&index, text).unwrap();
+        // (cut inside a multi-byte character, so the line isn't even UTF-8)
+        let mut bytes = std::fs::read(&index).unwrap();
+        bytes.extend_from_slice(b"{\"kind\":\"reports\",\"path\":\"caf\xc3");
+        std::fs::write(&index, bytes).unwrap();
         // ...then a retry that succeeds, on a line of its own.
         pin_output_at(&shots[0], "reports", "cli:check").unwrap();
         assert!(list_outputs(p.path(), Some("reports"))
@@ -854,15 +904,88 @@ mod tests {
             pruned.failed[0].1.contains("isn't a whole record"),
             "{pruned:?}"
         );
+        assert!(pruned.failed[0].1.starts_with("line 4 "), "{pruned:?}");
         assert!(shots.iter().all(|s| s.exists()));
         // With the fragment removed, pruning resumes and honours the pin.
-        let text = std::fs::read_to_string(&index).unwrap();
-        let kept: Vec<_> = text.lines().filter(|l| !l.ends_with("/scr")).collect();
-        std::fs::write(&index, kept.join("\n") + "\n").unwrap();
+        let bytes = std::fs::read(&index).unwrap();
+        let kept: Vec<&[u8]> = bytes
+            .split(|b| *b == b'\n')
+            .filter(|l| std::str::from_utf8(l).is_ok())
+            .collect();
+        std::fs::write(&index, kept.join(&b'\n')).unwrap();
         let pruned = prune_kind(p.path(), "screenshots", 1);
         assert_eq!(pruned.removed, 1, "{pruned:?}");
         assert!(shots[0].exists(), "pinned");
         assert!(!shots[1].exists() && shots[2].exists());
+    }
+
+    #[test]
+    fn an_explicit_pin_takes_no_managed_slot() {
+        let p = project();
+        let shots: Vec<_> = (0..3)
+            .map(|i| {
+                let f = output_path(p.path(), "screenshots", &format!("s{i}"), "png").unwrap();
+                std::fs::write(&f, b"x").unwrap();
+                record_output(p.path(), "screenshots", &f, "mcp:screenshot", true).unwrap();
+                f
+            })
+            .collect();
+        // With the limit at 3, pinning an explicit screenshot removes none.
+        let mine = p.path().join(".falcon-data/outputs/screenshots/mine.png");
+        pin_output_at(&mine, "screenshots", "mcp:screenshot").unwrap();
+        let pruned = prune_kind_except(p.path(), "screenshots", 3, Some(&mine), false);
+        assert_eq!(pruned.removed, 0);
+        assert!(shots.iter().all(|s| s.exists()));
+    }
+
+    #[test]
+    fn a_path_in_folders_not_yet_created_is_still_pinned() {
+        let p = project();
+        // Not canonical on purpose (macOS temp dirs sit behind /var -> /private/var).
+        let path = p
+            .path()
+            .join(".falcon-data/outputs/journeys/old/new/shot.png");
+        pin_output_at(&path, "journeys", "mcp:journey").unwrap();
+        let text =
+            std::fs::read_to_string(p.path().join(".falcon-data/outputs/index.jsonl")).unwrap();
+        assert!(text.contains("outputs/journeys/old/new/shot.png"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_managed_output_keeps_it() {
+        let p = project();
+        let outside = tempfile::tempdir().unwrap();
+        let journey = output_path(p.path(), "journeys", "old", "").unwrap();
+        std::fs::create_dir_all(&journey).unwrap();
+        record_output(p.path(), "journeys", &journey, "mcp:journey", true).unwrap();
+        // A report written through a linked folder: its pin resolves
+        // outside the project, so the link itself must keep the journey.
+        let link = journey.join("reports");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        std::fs::write(link.join("report.html"), b"").unwrap();
+        record_output_at(&link.join("report.html"), "reports", "cli:check", false).unwrap();
+        for i in 0..2 {
+            let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
+        }
+        prune_kind(p.path(), "journeys", 1);
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "the journey holding the link is kept"
+        );
+    }
+
+    #[test]
+    fn an_ignore_file_that_is_not_utf8_is_kept() {
+        let p = project();
+        std::fs::create_dir_all(p.path().join(".falcon-data")).unwrap();
+        std::fs::write(p.path().join(".falcon-data/.gitignore"), b"mine\xff/\n").unwrap();
+        ensure(p.path(), "x").unwrap();
+        let bytes = std::fs::read(p.path().join(".falcon-data/.gitignore")).unwrap();
+        assert!(bytes.starts_with(b"mine\xff/\n"));
+        assert!(String::from_utf8_lossy(&bytes).contains("outputs/"));
     }
 
     #[test]
