@@ -30,6 +30,7 @@ Three layers, cheapest first. A change to a skill has to pass all three.
 
 ```bash
 cargo test agents::skills                       # layer 0
+python3 evals/skills/test_run_behaviour.py      # the harness's scoring guards
 
 # layer 1: a throwaway copy of plugin/ with the routing cases in it
 python3 evals/skills/make_routing_suite.py --out /tmp/falcon-eval-plugin --runs 2 --model claude-sonnet-5-5

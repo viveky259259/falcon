@@ -29,7 +29,7 @@ v1–v3 descriptions were unquoted and four contained `: `, which made their fro
 
 ## Layer 2: behaviour (with skills vs without, same falcon-mcp, real Claude Code environment)
 
-In the real environment review and dev-loop didn't load at first. Partly that was the invalid YAML above; the MCP server instructions, which are always visible, now also map each task to its skill and say "before your first edit to any .dart file, load falcon-dev-loop".
+In the real environment review and dev-loop didn't load at first because their descriptions were missing: the invalid YAML above, fixed by quoting them. Separately, the MCP server instructions, which are always visible, now map each task to its skill and say "before your first edit to any .dart file, load falcon-dev-loop", which helps agents that only have the MCP server.
 
 | Task (checks) | v1 with | final with | without (final server) | lift |
 |---|---|---|---|---|

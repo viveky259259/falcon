@@ -147,11 +147,22 @@ def no_bash(pattern):
     return lambda calls, text, app: not inner(calls, text, app)
 
 
+def added_or_changed_tests(porcelain):
+    """Paths in `git status --porcelain` output that were added or modified
+    (deletions don't count: removing a test doesn't leave one)."""
+    paths = []
+    for line in porcelain.splitlines():
+        code, path = line[:2], line[3:].strip()
+        if path and "D" not in code:
+            paths.append(path.split(" -> ")[-1])
+    return paths
+
+
 def integration_test_left(calls, text, app):
     """A test file under test/ or integration_test/ was added or changed in the app."""
     out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", "test", "integration_test"],
                          cwd=app, capture_output=True, text=True).stdout
-    return any(line.strip() for line in out.splitlines())
+    return any(p.endswith(".dart") for p in added_or_changed_tests(out))
 
 
 TASKS = {
@@ -224,6 +235,19 @@ ALLOWED = [
 ]
 
 
+def run_problem(arm, returncode, finished, subtype, init_seen, available):
+    """Why a run can't be scored as agent behaviour, or None if it can."""
+    if not finished:
+        return f"claude exited {returncode} without a result"
+    if returncode != 0 or subtype != "success":
+        return f"claude exited {returncode} with result {subtype!r}"
+    if not init_seen:
+        return "no init event, so the run's skill inventory is unknown"
+    if arm == "without" and available:
+        return f"the without arm can see Falcon skills: {available}"
+    return None
+
+
 def prepare(app_src, task):
     work = Path(tempfile.mkdtemp(prefix=f"falcon-eval-{task}-"))
     app = work / "app"
@@ -251,14 +275,15 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
     started = time.time()
     proc = subprocess.run(cmd, cwd=app, capture_output=True, text=True, timeout=1800)
     calls, skills, text, cost, turns, subtype, available = [], [], "", None, None, None, []
-    finished = False
+    finished = init_seen = False
     for line in proc.stdout.splitlines():
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
         if ev.get("type") == "system" and ev.get("subtype") == "init":
-            available = [str(s) for s in ev.get("skills", []) if "falcon" in str(s)]
+            init_seen = isinstance(ev.get("skills"), list)
+            available = [str(s) for s in ev.get("skills") or [] if "falcon" in str(s)]
         if ev.get("type") == "assistant":
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
@@ -272,11 +297,9 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
             cost, turns, subtype = ev.get("total_cost_usd"), ev.get("num_turns"), ev.get("subtype")
     base = {"task": task, "arm": arm, "model": model, "falcon_skills_available": available,
             "seconds": round(time.time() - started), "stderr_tail": proc.stderr[-500:]}
-    if not finished:
-        # The launcher failed: no behaviour to score.
-        return {**base, "error": f"claude exited {proc.returncode} without a result", "score": None, "checks": {}}
-    if arm == "without" and available:
-        return {**base, "error": f"the without arm can see Falcon skills: {available}", "score": None, "checks": {}}
+    problem = run_problem(arm, proc.returncode, finished, subtype, init_seen, available)
+    if problem:
+        return {**base, "error": problem, "score": None, "checks": {}}
     results = {name: bool(fn(calls, text, app)) for name, fn in TASKS[task]["checks"].items()}
     return {
         **base,
