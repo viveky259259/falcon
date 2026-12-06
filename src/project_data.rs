@@ -555,13 +555,22 @@ fn prune_kind_except(
             return result;
         }
     };
-    let pinned: Vec<PathBuf> = index
+    let explicit: Vec<PathBuf> = index
         .iter()
         .filter(|r| !r.managed)
         .map(|r| project.join(&r.path))
+        .collect();
+    let holds = |pins: &[PathBuf], p: &Path| pins.iter().any(|q| same_file(p, q) || inside(q, p));
+    // The protected output takes a slot only if, like any candidate, it
+    // could be pruned later: in this kind's folder and holding no pin.
+    let protect_takes_slot = protect_takes_slot
+        && protect.is_some_and(|p| p.parent() == Some(dir.as_path()) && !holds(&explicit, p));
+    let pinned: Vec<PathBuf> = explicit
+        .iter()
+        .cloned()
         .chain(protect.map(Path::to_path_buf))
         .collect();
-    let holds_pinned = |p: &Path| pinned.iter().any(|q| same_file(p, q) || inside(q, p));
+    let holds_pinned = |p: &Path| holds(&pinned, p);
     let managed: Vec<&OutputRecord> = index
         .iter()
         .filter(|r| r.managed && r.kind == kind)
@@ -1036,6 +1045,28 @@ mod tests {
         std::fs::create_dir_all(&new).unwrap();
         record_output_keeping(p.path(), "journeys", &new, "mcp:journey", true, 3).unwrap();
         assert!(!journeys[0].exists() && journeys[1].exists() && new.exists());
+    }
+
+    #[test]
+    fn a_new_output_holding_a_pin_takes_no_slot() {
+        let p = project();
+        let journeys: Vec<_> = (0..3)
+            .map(|i| {
+                let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+                std::fs::create_dir_all(&d).unwrap();
+                record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
+                d
+            })
+            .collect();
+        // A report pinned inside a new journey's folder before the journey
+        // is recorded: the journey can never be pruned, so at a limit of 3
+        // recording it must not push out an older one.
+        let held = output_path(p.path(), "journeys", "held", "").unwrap();
+        std::fs::create_dir_all(&held).unwrap();
+        pin_output_at(&held.join("report.html"), "reports", "cli:check").unwrap();
+        std::fs::write(held.join("report.html"), b"").unwrap();
+        record_output_keeping(p.path(), "journeys", &held, "mcp:journey", true, 3).unwrap();
+        assert!(journeys.iter().all(|d| d.exists()) && held.exists());
     }
 
     #[test]
