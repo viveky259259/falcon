@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tempfile
 
-from run_behaviour import added_or_changed_tests, falcon_skill_files, run_problem
+from run_behaviour import added_or_changed_tests, falcon_skill_files, plugin_falcon_skills, run_problem
 
 
 def test_run_problem():
@@ -35,6 +35,15 @@ def test_falcon_skill_files():
         assert falcon_skill_files(root) == [str(hidden / "SKILL.md")]
 
 
+def test_plugin_falcon_skills():
+    with tempfile.TemporaryDirectory() as plugin:
+        assert plugin_falcon_skills([plugin]) == []
+        hidden = Path(plugin, "skills/falcon-hidden")
+        hidden.mkdir(parents=True)
+        (hidden / "SKILL.md").write_text("---\nname: falcon-hidden\nuser-invocable: false\n---\n")
+        assert plugin_falcon_skills([plugin, "/nope"]) == [str(hidden / "SKILL.md")]
+
+
 def test_added_or_changed_tests():
     status = " D test/widget_test.dart\n?? integration_test/flow_test.dart\n M test/a_test.dart\nR  test/old.dart -> test/new_test.dart\n"
     assert added_or_changed_tests(status) == ["integration_test/flow_test.dart", "test/a_test.dart", "test/new_test.dart"]
@@ -45,4 +54,5 @@ if __name__ == "__main__":
     test_run_problem()
     test_added_or_changed_tests()
     test_falcon_skill_files()
+    test_plugin_falcon_skills()
     print("ok")

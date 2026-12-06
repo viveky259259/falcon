@@ -248,6 +248,18 @@ def falcon_skill_files(*roots):
     return found
 
 
+def plugin_falcon_skills(plugin_paths):
+    """Falcon SKILL.md files inside the session's loaded plugins (from the
+    init event's `plugins`). A plugin can carry a hidden Falcon skill that
+    is neither listed nor invoked."""
+    found = []
+    for path in plugin_paths:
+        base = Path(path) / "skills"
+        if base.is_dir():
+            found += [str(p) for p in base.glob("falcon-*/SKILL.md")]
+    return found
+
+
 def run_problem(arm, returncode, finished, subtype, init_seen, available, loaded=(), on_disk=()):
     """Why a run can't be scored as agent behaviour, or None if it can.
     `loaded`: Falcon skills a Skill call loaded successfully; `on_disk`:
@@ -305,6 +317,8 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             init_seen = isinstance(ev.get("skills"), list)
             available = [str(s) for s in ev.get("skills") or [] if "falcon" in str(s)]
+            if arm == "without":
+                on_disk += plugin_falcon_skills(p.get("path", "") for p in ev.get("plugins") or [])
         if ev.get("type") == "user":
             # A Skill call that succeeded is proof the skill was loadable.
             for block in ev.get("message", {}).get("content", []) or []:
