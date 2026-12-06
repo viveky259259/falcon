@@ -300,6 +300,22 @@ pub fn record_output(
     tool: &str,
     managed: bool,
 ) -> io::Result<()> {
+    let keep = OUTPUT_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(50, |(_, n)| *n);
+    record_output_keeping(project, kind, path, tool, managed, keep)
+}
+
+/// [`record_output`], pruning `kind` to `keep`.
+fn record_output_keeping(
+    project: &Path,
+    kind: &str,
+    path: &Path,
+    tool: &str,
+    managed: bool,
+    keep: usize,
+) -> io::Result<()> {
     let rel = path
         .strip_prefix(project)
         .unwrap_or(path)
@@ -316,6 +332,10 @@ pub fn record_output(
         managed,
         contents: if managed { fingerprint(path) } else { None },
     };
+    // A new managed output takes a slot only if it could itself be pruned
+    // later (its contents confirmed); an explicit pin, or an output that
+    // can't be confirmed, doesn't push out an older one.
+    let takes_slot = record.contents.is_some();
     let index = outputs_dir(project).join("index.jsonl");
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
     // Recording and pruning are one step under the outputs lock, so a prune
@@ -334,12 +354,7 @@ pub fn record_output(
         // One write per record, so concurrent appends don't interleave.
         f.write_all(format!("{lead}{line}\n").as_bytes())?;
     }
-    let keep = OUTPUT_KINDS
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map_or(50, |(_, n)| *n);
-    // A new managed output takes a slot; an explicit pin doesn't.
-    prune_kind_except(project, kind, keep, Some(path), managed);
+    prune_kind_except(project, kind, keep, Some(path), takes_slot);
     Ok(())
 }
 
@@ -349,7 +364,7 @@ pub fn record_output(
 pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) -> io::Result<()> {
     // project_root is canonical, so compare (and record) the path resolved
     // the same way; a relative path would otherwise never match.
-    let resolved = resolve_folder(path);
+    let resolved = resolve_folder(path)?;
     // The project is found from the folder, not by following a final link.
     match resolved.parent().and_then(project_root) {
         Some(root) if resolved.starts_with(data_dir(&root)) => {
@@ -365,17 +380,16 @@ pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) -> i
 /// Always absolute: folders that don't exist yet are appended to their
 /// nearest existing (canonical) ancestor, so a new path inside
 /// `.falcon-data` is still recognised and pinned.
-fn resolve_folder(path: &Path) -> PathBuf {
+/// Fails if that can't be done (no current directory, an unreadable
+/// ancestor): callers pinning a path must then not write to it.
+fn resolve_folder(path: &Path) -> io::Result<PathBuf> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(path),
-            Err(_) => return path.to_path_buf(),
-        }
+        std::env::current_dir()?.join(path)
     };
     let (Some(name), Some(parent)) = (abs.file_name(), abs.parent()) else {
-        return abs;
+        return Ok(abs);
     };
     let mut base = parent.to_path_buf();
     let mut missing = Vec::new();
@@ -388,10 +402,15 @@ fn resolve_folder(path: &Path) -> PathBuf {
             break;
         }
     }
-    let mut out = base.canonicalize().unwrap_or(base);
+    let mut out = base.canonicalize()?;
     out.extend(missing.iter().rev());
     out.push(name);
-    out
+    Ok(out)
+}
+
+/// [`resolve_folder`] for comparisons, where the path as given will do.
+fn resolved_or_given(path: &Path) -> PathBuf {
+    resolve_folder(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Pin a path the caller chose, *before* anything is written there: once
@@ -613,12 +632,12 @@ fn fingerprint(path: &Path) -> Option<Vec<String>> {
 
 /// Whether `path` lies inside the folder `dir`.
 fn inside(path: &Path, dir: &Path) -> bool {
-    let (p, d) = (resolve_folder(path), resolve_folder(dir));
+    let (p, d) = (resolved_or_given(path), resolved_or_given(dir));
     p != d && p.starts_with(d)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    resolve_folder(a) == resolve_folder(b)
+    resolved_or_given(a) == resolved_or_given(b)
 }
 
 #[cfg(test)]
@@ -946,9 +965,14 @@ mod tests {
             .path()
             .join(".falcon-data/outputs/journeys/old/new/shot.png");
         pin_output_at(&path, "journeys", "mcp:journey").unwrap();
-        let text =
-            std::fs::read_to_string(p.path().join(".falcon-data/outputs/index.jsonl")).unwrap();
-        assert!(text.contains("outputs/journeys/old/new/shot.png"), "{text}");
+        let tail: PathBuf = ["journeys", "old", "new", "shot.png"].iter().collect();
+        let index = read_index(&p.path().canonicalize().unwrap());
+        assert!(
+            index
+                .iter()
+                .any(|r| !r.managed && Path::new(&r.path).ends_with(&tail)),
+            "{index:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -986,6 +1010,32 @@ mod tests {
         let bytes = std::fs::read(p.path().join(".falcon-data/.gitignore")).unwrap();
         assert!(bytes.starts_with(b"mine\xff/\n"));
         assert!(String::from_utf8_lossy(&bytes).contains("outputs/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unconfirmable_new_output_takes_no_slot() {
+        let p = project();
+        let journeys: Vec<_> = (0..3)
+            .map(|i| {
+                let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+                std::fs::create_dir_all(&d).unwrap();
+                record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
+                d
+            })
+            .collect();
+        // A new journey holding a link can never be pruned, so recording it
+        // at a limit of 3 must not push one out...
+        let odd = output_path(p.path(), "journeys", "odd", "").unwrap();
+        std::fs::create_dir_all(&odd).unwrap();
+        std::os::unix::fs::symlink(p.path(), odd.join("link")).unwrap();
+        record_output_keeping(p.path(), "journeys", &odd, "mcp:journey", true, 3).unwrap();
+        assert!(journeys.iter().all(|d| d.exists()) && odd.exists());
+        // ...while a confirmable new one does take a slot.
+        let new = output_path(p.path(), "journeys", "new", "").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        record_output_keeping(p.path(), "journeys", &new, "mcp:journey", true, 3).unwrap();
+        assert!(!journeys[0].exists() && journeys[1].exists() && new.exists());
     }
 
     #[test]
