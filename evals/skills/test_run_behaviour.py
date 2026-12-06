@@ -4,7 +4,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_behaviour import added_or_changed_tests, run_problem
+import tempfile
+
+from run_behaviour import added_or_changed_tests, falcon_skill_files, run_problem
 
 
 def test_run_problem():
@@ -17,6 +19,20 @@ def test_run_problem():
     assert "exited 1" in run_problem("with", **{**ok, "returncode": 1})
     assert "error_max_turns" in run_problem("with", **{**ok, "subtype": "error_max_turns"})
     assert "inventory is unknown" in run_problem("without", **{**ok, "init_seen": False})
+    # Not listed in init (e.g. user-invocable: false) but loaded or on disk.
+    assert "loaded Falcon skills" in run_problem("without", **ok, loaded=["falcon-review"])
+    assert "Falcon skill files" in run_problem("without", **ok, on_disk=["/x/.claude/skills/falcon-review/SKILL.md"])
+    assert run_problem("with", **ok, loaded=["falcon:falcon-review"]) is None
+
+
+def test_falcon_skill_files():
+    with tempfile.TemporaryDirectory() as root:
+        assert falcon_skill_files(root) == []
+        hidden = Path(root, ".claude/skills/falcon-review")
+        hidden.mkdir(parents=True)
+        (hidden / "SKILL.md").write_text("---\nname: falcon-review\nuser-invocable: false\n---\n")
+        Path(root, ".claude/skills/other").mkdir()
+        assert falcon_skill_files(root) == [str(hidden / "SKILL.md")]
 
 
 def test_added_or_changed_tests():
@@ -28,4 +44,5 @@ def test_added_or_changed_tests():
 if __name__ == "__main__":
     test_run_problem()
     test_added_or_changed_tests()
+    test_falcon_skill_files()
     print("ok")

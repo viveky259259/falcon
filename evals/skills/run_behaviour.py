@@ -235,8 +235,23 @@ ALLOWED = [
 ]
 
 
-def run_problem(arm, returncode, finished, subtype, init_seen, available):
-    """Why a run can't be scored as agent behaviour, or None if it can."""
+def falcon_skill_files(*roots):
+    """Falcon SKILL.md files under the skill folders of `roots` (a project,
+    the user's home). The init event's skill list can omit skills (e.g. ones
+    marked `user-invocable: false`), so the baseline also checks the disk."""
+    found = []
+    for root in roots:
+        for folder in (".claude/skills", ".agents/skills"):
+            base = Path(root) / folder
+            if base.is_dir():
+                found += [str(p) for p in base.glob("falcon-*/SKILL.md")]
+    return found
+
+
+def run_problem(arm, returncode, finished, subtype, init_seen, available, loaded=(), on_disk=()):
+    """Why a run can't be scored as agent behaviour, or None if it can.
+    `loaded`: Falcon skills a Skill call loaded successfully; `on_disk`:
+    Falcon skill files the session could have found."""
     if not finished:
         return f"claude exited {returncode} without a result"
     if returncode != 0 or subtype != "success":
@@ -245,6 +260,10 @@ def run_problem(arm, returncode, finished, subtype, init_seen, available):
         return "no init event, so the run's skill inventory is unknown"
     if arm == "without" and available:
         return f"the without arm can see Falcon skills: {available}"
+    if arm == "without" and loaded:
+        return f"the without arm loaded Falcon skills: {list(loaded)}"
+    if arm == "without" and on_disk:
+        return f"the without arm could load Falcon skill files: {list(on_disk)}"
     return None
 
 
@@ -276,6 +295,8 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
     proc = subprocess.run(cmd, cwd=app, capture_output=True, text=True, timeout=1800)
     calls, skills, text, cost, turns, subtype, available = [], [], "", None, None, None, []
     finished = init_seen = False
+    skill_calls, loaded = {}, []
+    on_disk = falcon_skill_files(app, Path.home()) if arm == "without" else []
     for line in proc.stdout.splitlines():
         try:
             ev = json.loads(line)
@@ -284,12 +305,20 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             init_seen = isinstance(ev.get("skills"), list)
             available = [str(s) for s in ev.get("skills") or [] if "falcon" in str(s)]
+        if ev.get("type") == "user":
+            # A Skill call that succeeded is proof the skill was loadable.
+            for block in ev.get("message", {}).get("content", []) or []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    skill = skill_calls.get(block.get("tool_use_id"))
+                    if skill and "falcon" in skill and not block.get("is_error"):
+                        loaded.append(skill)
         if ev.get("type") == "assistant":
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
                     name, inp = block["name"], block.get("input", {})
                     if name == "Skill":
                         skills.append(inp.get("skill") or inp.get("command") or json.dumps(inp))
+                        skill_calls[block.get("id")] = str(skills[-1])
                     calls.append((re.sub(r"^mcp__falcon__", "", name), inp))
         elif ev.get("type") == "result":
             finished = True
@@ -297,7 +326,7 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
             cost, turns, subtype = ev.get("total_cost_usd"), ev.get("num_turns"), ev.get("subtype")
     base = {"task": task, "arm": arm, "model": model, "falcon_skills_available": available,
             "seconds": round(time.time() - started), "stderr_tail": proc.stderr[-500:]}
-    problem = run_problem(arm, proc.returncode, finished, subtype, init_seen, available)
+    problem = run_problem(arm, proc.returncode, finished, subtype, init_seen, available, loaded, on_disk)
     if problem:
         return {**base, "error": problem, "score": None, "checks": {}}
     results = {name: bool(fn(calls, text, app)) for name, fn in TASKS[task]["checks"].items()}
