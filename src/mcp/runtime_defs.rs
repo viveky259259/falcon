@@ -54,8 +54,8 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "stop_app",
-            "Stop the app started by run_app.",
-            json!({ "$schema": JSON_SCHEMA_DRAFT_07, "type": "object", "additionalProperties": false, "properties": {} }),
+            "Stop the app started by run_app. With apps running for several projects, pass `path` to choose one.",
+            json!({ "$schema": JSON_SCHEMA_DRAFT_07, "type": "object", "additionalProperties": false, "properties": { "path": { "type": "string", "description": "Flutter project whose app to stop (needed only when several run)" } } }),
         ),
         def(
             "reload",

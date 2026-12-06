@@ -249,6 +249,8 @@ Known limits:
 
 ### Which app they target
 
+Each project runs its own app: `run_app` for a second project starts alongside the first, and tools pick one with `path` (required once more than one runs). A running app is recorded in `<project>/.falcon-data/runtime/app.json`, so other Falcon processes can attach to it. See [project data](project-data.md).
+
 `run_app` starts `flutter run --machine` and keeps it alive across calls (one
 app per server). Every other running-app tool uses that app by default. To use
 an app you started yourself, pass `attach` with the VM Service URI that

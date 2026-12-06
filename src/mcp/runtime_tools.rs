@@ -38,17 +38,24 @@ pub fn resolve_target(
     attach: Option<&str>,
     path: Option<&str>,
 ) -> Result<(String, PathBuf), String> {
-    let uri = match attach.map(str::trim).filter(|a| !a.is_empty()) {
-        Some(a) => a.to_string(),
-        None => super::app_session::current_uri().ok_or(
-            "No running app: call run_app first, or pass `attach` with the VM Service URI \
-             printed by `flutter run`",
-        )?,
-    };
     let project = path
         .map(PathBuf::from)
         .or_else(super::app_session::current_project)
         .unwrap_or_else(|| PathBuf::from("."));
+    let uri = match attach.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None => match super::app_session::current_uri(path.map(std::path::Path::new))? {
+            Some(uri) => uri,
+            // Another Falcon process may be running this project's app; the
+            // project records how to reach it.
+            None => crate::project_data::read_running_app(&project)
+                .map(|app| app.vm_service_uri)
+                .ok_or(
+                    "No running app: call run_app first, or pass `attach` with the VM Service URI \
+                     printed by `flutter run`",
+                )?,
+        },
+    };
     Ok((uri, project))
 }
 
