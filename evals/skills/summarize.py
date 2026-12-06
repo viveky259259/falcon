@@ -37,17 +37,20 @@ def routing(paths):
 
 def behaviour(path):
     runs = json.loads(Path(path).read_text())
+    errors = [r for r in runs if r.get("error")]
+    runs = [r for r in runs if not r.get("error")]
+    # One table per model, so different models never share an average.
     by_task = defaultdict(dict)
     for r in runs:
-        by_task[r["task"]].setdefault(r["arm"], []).append(r)
-    print(f"\n{path}")
-    print(f"  {'task':8} {'with':>6} {'without':>8} {'lift':>6}   cost with/without   turns with/without")
-    for task, arms in by_task.items():
+        by_task[(r.get("model", "?"), r["task"])].setdefault(r["arm"], []).append(r)
+    print(f"\n{path}  ({len(errors)} failed runs excluded)")
+    print(f"  {'model':10} {'task':8} {'with':>6} {'without':>8} {'lift':>6}   cost with/without   turns with/without")
+    for (model, task), arms in sorted(by_task.items()):
         def avg(arm, key):
             vals = [r[key] for r in arms.get(arm, []) if r.get(key) is not None]
             return sum(vals) / len(vals) if vals else float("nan")
         w, wo = avg("with", "score"), avg("without", "score")
-        print(f"  {task:8} {w:6.2f} {wo:8.2f} {w - wo:+6.2f}   "
+        print(f"  {model[7:]:10} {task:8} {w:6.2f} {wo:8.2f} {w - wo:+6.2f}   "
               f"${avg('with', 'cost_usd'):.2f} / ${avg('without', 'cost_usd'):.2f}   "
               f"{avg('with', 'turns'):.0f} / {avg('without', 'turns'):.0f}")
         for arm in ("with", "without"):

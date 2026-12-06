@@ -47,7 +47,7 @@ fn frontmatter_field<'a>(content: &'a str, key: &str) -> Option<&'a str> {
     let end = body.find("\n---")?;
     body[..end].lines().find_map(|line| {
         let (k, v) = line.split_once(':')?;
-        (k.trim() == key).then(|| v.trim())
+        (k.trim() == key).then(|| v.trim().trim_matches('"'))
     })
 }
 
@@ -104,8 +104,8 @@ pub fn install(project: &Path, agents: &[Agent], force: bool) -> Result<InstallR
         for skill in SKILLS {
             let dir = project.join(agent.dir()).join(skill.name);
             let file = dir.join("SKILL.md");
-            match std::fs::read_to_string(&file) {
-                Ok(existing) if existing == skill.content => {
+            match std::fs::read(&file) {
+                Ok(existing) if existing == skill.content.as_bytes() => {
                     report.unchanged.push(file);
                     continue;
                 }
@@ -113,7 +113,11 @@ pub fn install(project: &Path, agents: &[Agent], force: bool) -> Result<InstallR
                     report.skipped.push(file);
                     continue;
                 }
-                _ => {}
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("reading {}", file.display()));
+                }
             }
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
             std::fs::write(&file, skill.content)
@@ -146,6 +150,26 @@ mod tests {
         let mut embedded: Vec<String> = SKILLS.iter().map(|s| s.name.to_string()).collect();
         embedded.sort();
         assert_eq!(on_disk, embedded);
+    }
+
+    /// The frontmatter must be valid YAML: a loader that can't parse it
+    /// registers the skill with no description, and it is never chosen. An
+    /// unquoted description with `: ` in it is the usual way to break it.
+    #[test]
+    fn frontmatter_is_valid_yaml() {
+        for skill in SKILLS {
+            let body = skill.content.strip_prefix("---\n").expect("frontmatter");
+            let yaml = &body[..body.find("\n---").expect("frontmatter end")];
+            let parsed: serde_yaml::Value = serde_yaml::from_str(yaml)
+                .unwrap_or_else(|e| panic!("{}: frontmatter is not valid YAML: {e}", skill.name));
+            assert_eq!(parsed["name"].as_str(), Some(skill.name));
+            assert_eq!(
+                parsed["description"].as_str(),
+                Some(skill.description()),
+                "{}",
+                skill.name
+            );
+        }
     }
 
     #[test]
@@ -205,10 +229,10 @@ mod tests {
             );
         }
         for tool in &tools {
-            assert!(
-                all.contains(tool.as_str()),
-                "no skill mentions the `{tool}` tool"
-            );
+            // A whole word: `review` inside `falcon-review` doesn't count.
+            let word = regex::Regex::new(&format!(r"(^|[^\w-]){}([^\w-]|$)", regex::escape(tool)))
+                .unwrap();
+            assert!(word.is_match(&all), "no skill mentions the `{tool}` tool");
         }
     }
 
@@ -301,6 +325,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "my notes");
         let forced = install(dir.path(), &[Agent::Claude], true).unwrap();
         assert_eq!(forced.written, vec![file.clone()]);
+
+        // Bytes that aren't UTF-8 are still someone's file: keep them.
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        let binary = install(dir.path(), &[Agent::Claude], false).unwrap();
+        assert_eq!(binary.skipped, vec![file.clone()]);
+        assert_eq!(std::fs::read(&file).unwrap(), vec![0xff, 0xfe, 0x00]);
     }
 
     /// Installed plugins only update when plugin.json's version changes, so

@@ -1,6 +1,6 @@
 ---
 name: falcon-setup
-description: Install, update, check or connect Falcon (falcon, falcon-mcp, falcon-lsp) for a Flutter project. Use when Falcon or its MCP tools are missing, broken, outdated or not showing up, when asked which Falcon version is installed or whether it is current, or to call falcon-mcp from a shell or script without an MCP client.
+description: "Install, update, check or connect Falcon (falcon, falcon-mcp, falcon-lsp) for a Flutter project. Use when Falcon or its MCP tools are missing, broken, outdated or not showing up, when asked which Falcon version is installed or whether it is current, or to call falcon-mcp from a shell or script without an MCP client."
 ---
 
 # Set up Falcon

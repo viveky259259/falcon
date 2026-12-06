@@ -29,8 +29,17 @@ Three layers, cheapest first. A change to a skill has to pass all three.
 ## Run
 
 ```bash
-cargo test agents::skills          # layer 0
-python3 evals/skills/make_routing_suite.py   # writes routing/ from routing.json
-claude plugin eval plugin --eval-dir evals/skills/routing --ablation none --runs 2 --no-publish
-python3 evals/skills/run_behaviour.py --model claude-sonnet-5-5   # layer 2, needs Flutter and macOS
+cargo test agents::skills                       # layer 0
+
+# layer 1: a throwaway copy of plugin/ with the routing cases in it
+python3 evals/skills/make_routing_suite.py --out /tmp/falcon-eval-plugin --runs 2 --model claude-sonnet-5-5
+claude plugin eval /tmp/falcon-eval-plugin --eval-dir evals/routing --ablation none \
+    --scaffold --no-publish --trust-plugin -j 4 --json /tmp/routing.json
+python3 evals/skills/summarize.py routing /tmp/routing.json
+
+# layer 2: needs Flutter, macOS, and a calculator app with macos/ to copy
+cargo build --release --bin falcon-mcp
+python3 evals/skills/run_behaviour.py --app /path/to/calc --mcp target/release/falcon-mcp \
+    --model claude-sonnet-5-5 --out /tmp/behaviour.json
+python3 evals/skills/summarize.py behaviour /tmp/behaviour.json
 ```

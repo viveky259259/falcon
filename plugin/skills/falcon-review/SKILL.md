@@ -1,6 +1,6 @@
 ---
 name: falcon-review
-description: Use to review Flutter/Dart code changes, before reading the diff or running git: 'review my changes', a branch, a diff, a pull request or PR number, 'is this safe to ship or merge', 'check this branch for bugs', or auditing code an AI wrote. Runs Falcon on the changed code and triages its findings into bugs, risks, style and false positives, ranked, with file:line.
+description: "Use to review Flutter/Dart code changes, before reading the diff or running git: 'review my changes', a branch, a diff, a pull request or PR number, 'is this safe to ship or merge', 'check this branch for bugs', or auditing code an AI wrote. Runs Falcon on the changed code and triages its findings into bugs, risks, style and false positives, ranked, with file:line."
 ---
 
 # Review Flutter changes with Falcon

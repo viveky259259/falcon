@@ -89,10 +89,13 @@ def main():
     parser.add_argument("--plugin", default=str(REPO / "plugin"), help="plugin folder to test (default: plugin/)")
     args = parser.parse_args()
 
-    out = Path(args.out)
+    out = Path(args.out).resolve()
+    source = Path(args.plugin).resolve()
+    if out == source or source.is_relative_to(out) or out.is_relative_to(source):
+        parser.error(f"--out {out} overlaps the plugin being copied ({source}); pick a separate folder")
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(args.plugin, out)
+    shutil.copytree(source, out)
     suite = out / "evals" / "routing"
     cases = json.loads((HERE / "routing.json").read_text())["cases"]
     only = set(filter(None, args.only.split(",")))

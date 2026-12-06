@@ -1,6 +1,6 @@
 ---
 name: falcon-dev-loop
-description: Use before writing or editing Dart code in a Flutter app: adding a button, screen, panel or feature, fixing a bug, refactoring widgets, theming or dark mode, settings. Runs the change through Falcon's loop: match the project's conventions, lint after each edit, review and score, run and drive the app, and leave an integration test.
+description: "Use before writing or editing Dart code in a Flutter app: adding a button, screen, panel or feature, fixing a bug, refactoring widgets, theming or dark mode, settings. Runs the change through Falcon's loop: match the project's conventions, lint after each edit, review and score, run and drive the app, and leave an integration test."
 ---
 
 # Build a Flutter feature with Falcon

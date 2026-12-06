@@ -34,13 +34,13 @@ falcon x agents skills install . --agent claude   # or codex
 
 Files that already match are left alone. A skill file that differs, from an older Falcon or edited by you, is kept unless you pass `--force`. Commit the folders if the whole team should get the skills.
 
-## Many skills installed
+## Frontmatter must be valid YAML
 
-Claude Code fits skill descriptions into a budget. With a couple of hundred skills installed, most are listed by name only, and a skill without its description is rarely chosen. The Falcon MCP server's instructions name the skill for each kind of task, so an agent connected to `falcon-mcp` still finds them. If you have many skills, keep the Falcon plugin or project install and disable skills you don't use.
+A skill whose frontmatter doesn't parse is still listed by name, but without its description, and an agent rarely chooses it. An unquoted description containing `: ` is the usual cause, so Falcon's descriptions are quoted and a test parses each frontmatter as YAML. The Falcon MCP server's instructions also name the skill for each kind of task, so an agent connected to `falcon-mcp` finds them by name either way.
 
 ## Changing a skill
 
-Edit `plugin/skills/<name>/SKILL.md`. A new skill needs its folder and a line in `SKILLS` in `src/agents/skills.rs`; a test fails if the two disagree, if a skill's frontmatter `name` doesn't match its folder, or if a Falcon MCP tool is mentioned by no skill. Bump `version` in `plugin/.claude-plugin/plugin.json` with the crate version (a test checks they match): installed plugins only update when it changes. Check the manifests with:
+Edit `plugin/skills/<name>/SKILL.md`. A new skill needs its folder and a line in `SKILLS` in `src/agents/skills.rs`; a test fails if the two disagree, if the frontmatter isn't valid YAML or its `name` doesn't match the folder, or if a Falcon MCP tool's name appears as a word in no skill. Bump `version` in `plugin/.claude-plugin/plugin.json` with the crate version (a test checks they match): installed plugins only update when it changes. Check the manifests with:
 
 ```bash
 claude plugin validate .

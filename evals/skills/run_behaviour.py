@@ -82,13 +82,14 @@ def not_called(name, **match):
     return lambda calls, text, app: not inner(calls, text, app)
 
 
-def before(first, then):
-    """`first` is called before the first `then` call (or `then` is never called)."""
+def before(first, *then):
+    """`first` is called before the first call to any of `then` (or none of them is called)."""
     def check(calls, text, app):
         names = [t for t, _ in calls]
-        if then not in names:
+        hits = [i for i, n in enumerate(names) if n in then]
+        if not hits:
             return True
-        return first in names[: names.index(then)]
+        return first in names[: hits[0]]
     return check
 
 
@@ -147,12 +148,10 @@ def no_bash(pattern):
 
 
 def integration_test_left(calls, text, app):
-    """A test was added or extended (integration_test/ or test/), or verify ran."""
-    touched = any(
-        t in ("Write", "Edit", "MultiEdit") and re.search(r"/(integration_)?test/", i.get("file_path", ""))
-        for t, i in calls
-    )
-    return touched or called("verify")(calls, text, app)
+    """A test file under test/ or integration_test/ was added or changed in the app."""
+    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", "test", "integration_test"],
+                         cwd=app, capture_output=True, text=True).stdout
+    return any(line.strip() for line in out.splitlines())
 
 
 TASKS = {
@@ -182,7 +181,7 @@ TASKS = {
         "prompt": "Add a % button (key btn_percent) that divides the number on the display by 100. You can run the app on macos.",
         "app": True,
         "checks": {
-            "conventions_first": before("conventions", "Edit"),
+            "conventions_first": before("conventions", "Edit", "Write", "MultiEdit"),
             "lint_after_last_edit": lint_after_last_edit,
             "review_or_score": called_any("review", "score"),
             "drives_the_new_button": lambda c, t, a: any(
@@ -229,7 +228,7 @@ def prepare(app_src, task):
     work = Path(tempfile.mkdtemp(prefix=f"falcon-eval-{task}-"))
     app = work / "app"
     shutil.copytree(app_src, app, symlinks=True,
-                    ignore=shutil.ignore_patterns(".falcon-data", ".dart_tool", "integration_test"))
+                    ignore=shutil.ignore_patterns(".git", ".falcon-data", ".dart_tool", "integration_test"))
     subprocess.run(["git", "init", "-q"], cwd=app, check=True)
     subprocess.run(["git", "add", "-A"], cwd=app, check=True)
     subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=eval", "commit", "-qm", "base"], cwd=app, check=True)
@@ -251,12 +250,15 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
         cmd += ["--plugin-dir", str(REPO / "plugin")]
     started = time.time()
     proc = subprocess.run(cmd, cwd=app, capture_output=True, text=True, timeout=1800)
-    calls, skills, text, cost, turns, subtype = [], [], "", None, None, None
+    calls, skills, text, cost, turns, subtype, available = [], [], "", None, None, None, []
+    finished = False
     for line in proc.stdout.splitlines():
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if ev.get("type") == "system" and ev.get("subtype") == "init":
+            available = [str(s) for s in ev.get("skills", []) if "falcon" in str(s)]
         if ev.get("type") == "assistant":
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
@@ -265,16 +267,22 @@ def run_arm(task, arm, app, mcp_config, model, max_turns, budget):
                         skills.append(inp.get("skill") or inp.get("command") or json.dumps(inp))
                     calls.append((re.sub(r"^mcp__falcon__", "", name), inp))
         elif ev.get("type") == "result":
+            finished = True
             text = ev.get("result") or ""
             cost, turns, subtype = ev.get("total_cost_usd"), ev.get("num_turns"), ev.get("subtype")
+    base = {"task": task, "arm": arm, "model": model, "falcon_skills_available": available,
+            "seconds": round(time.time() - started), "stderr_tail": proc.stderr[-500:]}
+    if not finished:
+        # The launcher failed: no behaviour to score.
+        return {**base, "error": f"claude exited {proc.returncode} without a result", "score": None, "checks": {}}
+    if arm == "without" and available:
+        return {**base, "error": f"the without arm can see Falcon skills: {available}", "score": None, "checks": {}}
     results = {name: bool(fn(calls, text, app)) for name, fn in TASKS[task]["checks"].items()}
     return {
-        "task": task, "arm": arm, "model": model,
+        **base,
         "score": sum(results.values()) / len(results), "checks": results,
         "skills_invoked": skills, "tool_sequence": [t for t, _ in calls],
-        "cost_usd": cost, "turns": turns, "end": subtype,
-        "seconds": round(time.time() - started), "final_text": text[-3000:],
-        "stderr_tail": proc.stderr[-500:],
+        "cost_usd": cost, "turns": turns, "end": subtype, "final_text": text[-3000:],
     }
 
 
@@ -293,14 +301,18 @@ def main():
     mcp_config = Path(tempfile.mkdtemp()) / "mcp.json"
     mcp_config.write_text(json.dumps({"mcpServers": {"falcon": {"command": str(Path(a.mcp).resolve()), "args": []}}}))
     out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     results = json.loads(out.read_text()) if out.exists() else []
     for task in a.tasks.split(","):
         for arm in a.arms.split(","):
             work, app = prepare(Path(a.app), task)
             print(f"→ {task} / {arm}", flush=True)
             r = run_arm(task, arm, app, mcp_config, a.model, a.max_turns, a.budget)
-            print(f"  score {r['score']:.2f}  {r['checks']}  skills={r['skills_invoked']}  "
-                  f"turns={r['turns']} cost={r['cost_usd']} {r['seconds']}s {r['end']}", flush=True)
+            if r.get("error"):
+                print(f"  ERROR {r['error']}", flush=True)
+            else:
+                print(f"  score {r['score']:.2f}  {r['checks']}  skills={r['skills_invoked']}  "
+                      f"turns={r['turns']} cost={r['cost_usd']} {r['seconds']}s {r['end']}", flush=True)
             results.append(r)
             out.write_text(json.dumps(results, indent=1))
             shutil.rmtree(work, ignore_errors=True)

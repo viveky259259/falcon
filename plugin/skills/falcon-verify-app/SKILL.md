@@ -1,6 +1,6 @@
 ---
 name: falcon-verify-app
-description: Use to run a Flutter app and check it on a device, simulator, emulator or desktop: 'run the app', 'try it', 'does X work', reproducing a crash or bug on iOS or Android, taking a screenshot, proving a flow works. Drives the app by widget key with Falcon and keeps evidence: screen changes, logs, screenshots, integration tests.
+description: "Use to run a Flutter app and check it on a device, simulator, emulator or desktop: 'run the app', 'try it', 'does X work', reproducing a crash or bug on iOS or Android, taking a screenshot, proving a flow works. Drives the app by widget key with Falcon and keeps evidence: screen changes, logs, screenshots, integration tests."
 ---
 
 # Drive and verify a Flutter app with Falcon
@@ -11,7 +11,7 @@ description: Use to run a Flutter app and check it on a device, simulator, emula
 
 ## Start, read, act
 
-- `run_app {path, device}` builds and launches (iOS takes about 30 s). Calling it again for the same project returns the running app.
+- `run_app {path, device}` builds and launches (iOS takes about 30 s). Calling it again for the same project returns the running app and ignores `device`: check the returned `device` is the one you chose, or `stop_app` first to switch.
 - `widget_tree` (`mode: "visible"`) lists on-screen elements with label, key and rect. Prefer finding widgets by `key`, then `text`, then `tooltip`; `type` alone usually matches several.
 - `interact` acts: `tap`, `long_press`, `type` (with `text`, optional `submit`), `scroll` (`find` to bring a widget into view through lazy lists, or `dx`/`dy`, optional `within`), `back`, `wait` (for a widget to appear, or `gone: true`).
 - A whole flow in one call: `{"action": "steps", "steps": [{"action": "tap", "find": {"key": "btn_1"}}, ...]}`. Each step waits for its frame; the screen settles once at the end.
