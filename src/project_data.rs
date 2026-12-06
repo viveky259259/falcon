@@ -14,7 +14,7 @@ pub const DATA_DIR: &str = ".falcon-data";
 
 /// Files Falcon may rewrite at any time; the data folder's own
 /// `.gitignore` keeps them out of version control.
-const VOLATILE: &[&str] = &["cache/", "runtime/"];
+const VOLATILE: &[&str] = &["cache/", "runtime/", "outputs/"];
 
 const README: &str = "# .falcon-data\n\n\
 Falcon's data for this project. Falcon keeps nothing about a project anywhere else, \
@@ -23,9 +23,10 @@ so any Falcon process (CLI, MCP server, LSP) or agent session can pick up from h
 | `sessions/` | Recorded MCP sessions (`falcon x session report .` renders one) |\n\
 | `runtime/app.json` | The app a Falcon server is running for this project, so other processes can attach |\n\
 | `cache/` | Caches (lint results); safe to delete |\n\
+| `outputs/<kind>/` | Screenshots, journeys, verify evidence and reports, newest kept per kind; `outputs/index.jsonl` lists them (`falcon x outputs list`) |\n\
 | `project-graph.json` | The project graph from the last `falcon check` |\n\
 | `history.json`, `*-history.json` | Score, perf and fix history for trends |\n\n\
-`cache/` and `runtime/` are ignored by the `.gitignore` here. Commit the rest if your team \
+`cache/`, `runtime/` and `outputs/` are ignored by the `.gitignore` here. Commit the rest if your team \
 wants shared history, or ignore the whole folder.\n";
 
 /// The project root for `start` (a file or folder): the nearest ancestor,
@@ -129,6 +130,162 @@ fn process_alive(_pid: u32) -> bool {
     true
 }
 
+/// Kinds of output and how many of each are kept (older ones are pruned
+/// when a new one is recorded).
+pub const OUTPUT_KINDS: &[(&str, usize)] = &[
+    ("screenshots", 200),
+    ("journeys", 30),
+    ("verify", 30),
+    ("reports", 50),
+];
+
+/// One output Falcon produced for a project, as listed in `outputs/index.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputRecord {
+    pub kind: String,
+    /// Relative to the project.
+    pub path: String,
+    pub created_unix: u64,
+    /// What produced it, e.g. `mcp:screenshot` or `cli:check`.
+    pub tool: String,
+}
+
+fn outputs_dir(project: &Path) -> PathBuf {
+    data_dir(project).join("outputs")
+}
+
+/// `YYYYMMDD-HHMMSS-mmm` in UTC, sortable and safe in file names.
+fn stamp(now: std::time::SystemTime) -> String {
+    let d = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{:03}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60,
+        d.subsec_millis()
+    )
+}
+
+fn safe_label(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.is_empty() {
+        "output".to_string()
+    } else {
+        cleaned.chars().take(60).collect()
+    }
+}
+
+/// A new path for an output of `kind` in `project`:
+/// `.falcon-data/outputs/<kind>/<timestamp>-<label>[.<ext>]`. The parent
+/// folder is created; the path itself is not (some tools want a new folder).
+pub fn output_path(project: &Path, kind: &str, label: &str, ext: &str) -> io::Result<PathBuf> {
+    let dir = ensure(project, &format!("outputs/{kind}"))?;
+    let name = format!(
+        "{}-{}",
+        stamp(std::time::SystemTime::now()),
+        safe_label(label)
+    );
+    Ok(if ext.is_empty() {
+        dir.join(name)
+    } else {
+        dir.join(format!("{name}.{ext}"))
+    })
+}
+
+/// Add `path` to `outputs/index.jsonl` and prune `kind` to its limit.
+pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str) {
+    let rel = path
+        .strip_prefix(project)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    let record = OutputRecord {
+        kind: kind.to_string(),
+        path: rel,
+        created_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        tool: tool.to_string(),
+    };
+    let index = outputs_dir(project).join("index.jsonl");
+    if let Ok(line) = serde_json::to_string(&record) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&index)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    let keep = OUTPUT_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(50, |(_, n)| *n);
+    prune_kind(project, kind, keep);
+}
+
+/// Outputs that still exist, newest first, optionally of one kind.
+pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
+    let text =
+        std::fs::read_to_string(outputs_dir(project).join("index.jsonl")).unwrap_or_default();
+    let mut records: Vec<OutputRecord> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|r: &OutputRecord| kind.is_none_or(|k| r.kind == k))
+        .filter(|r| project.join(&r.path).exists())
+        .collect();
+    records.reverse();
+    records
+}
+
+/// Delete all but the newest `keep` outputs of `kind`. Returns how many went.
+pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> usize {
+    let dir = outputs_dir(project).join(kind);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    // Names start with a sortable timestamp, so name order is age order.
+    let mut names: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    names.sort();
+    let excess = names.len().saturating_sub(keep);
+    let mut removed = 0;
+    for old in names.into_iter().take(excess) {
+        let gone = if old.is_dir() {
+            std::fs::remove_dir_all(&old)
+        } else {
+            std::fs::remove_file(&old)
+        };
+        removed += usize::from(gone.is_ok());
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +323,43 @@ mod tests {
             std::fs::read_to_string(p.path().join(".falcon-data/README.md")).unwrap(),
             "mine"
         );
+    }
+
+    #[test]
+    fn stamps_are_utc_and_sortable() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_796_550_015_123);
+        assert_eq!(stamp(t), "20261206-094015-123");
+        assert_eq!(stamp(std::time::UNIX_EPOCH), "19700101-000000-000");
+    }
+
+    #[test]
+    fn outputs_are_placed_indexed_listed_and_pruned() {
+        let p = project();
+        let shot = output_path(p.path(), "screenshots", "after tap!", "png").unwrap();
+        assert!(shot.starts_with(p.path().join(".falcon-data/outputs/screenshots")));
+        assert!(shot
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-after-tap.png"));
+        std::fs::write(&shot, b"png").unwrap();
+        record_output(p.path(), "screenshots", &shot, "mcp:screenshot");
+        let listed = list_outputs(p.path(), Some("screenshots"));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].tool, "mcp:screenshot");
+        assert!(!listed[0].path.starts_with('/'));
+        for i in 0..4 {
+            std::fs::write(
+                p.path()
+                    .join(format!(".falcon-data/outputs/screenshots/2000010{i}-x.png")),
+                b"",
+            )
+            .unwrap();
+        }
+        assert_eq!(prune_kind(p.path(), "screenshots", 2), 3);
+        assert!(shot.exists(), "the newest is kept");
+        let ignore = std::fs::read_to_string(p.path().join(".falcon-data/.gitignore")).unwrap();
+        assert!(ignore.contains("outputs/"));
     }
 
     #[test]

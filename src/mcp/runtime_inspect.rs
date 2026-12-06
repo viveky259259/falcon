@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::app_session;
 use super::runtime_tools::{
-    connect, png_images, refuse_remote, resolve_target, run_async, temp_output, MCP_IMAGES_KEY,
+    connect, png_images, refuse_remote, resolve_target, run_async, MCP_IMAGES_KEY,
 };
 use crate::doctor::Trust;
 use crate::runtime::connection::VmServiceClient;
@@ -429,10 +429,9 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
     let a: JourneyArgs = parse("journey", args)?;
     let (uri, project) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
     let secs = a.duration_secs.clamp(1, MAX_WINDOW_SECS);
-    let output_dir = a
-        .output_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-journeys", "journey", ""));
+    let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
+        super::runtime_tools::default_output(&project, "journeys", "journey", "")
+    });
     let config = crate::runtime::journey::JourneyConfig {
         project_path: project,
         device: a.device,
@@ -464,6 +463,7 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .filter(|p| p.is_file())
         .take(a.max_images.min(10))
         .collect();
+    super::runtime_tools::record_output(&output_dir, "journeys", "mcp:journey");
     let mut v = encode(&report)?;
     if let Some(s) = steps_out {
         v["acted"] = s;
@@ -476,10 +476,13 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
 
 fn execute_verify(args: &Value) -> Result<Value, String> {
     let a: VerifyArgs = parse("verify", args)?;
-    let output_dir = a
-        .output_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-verify", "verify", ""));
+    let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
+        let label = std::path::Path::new(&a.target)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "verify".into());
+        super::runtime_tools::default_output(std::path::Path::new(&a.path), "verify", &label, "")
+    });
     let timeout = a.timeout_secs.clamp(10, 1800);
     let config = crate::runtime::verify::VerifyConfig {
         physical_camera: a.physical_camera,
@@ -498,6 +501,7 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
     )?;
     let mut v = encode(&report)?;
     v["output_dir"] = json!(output_dir.display().to_string());
+    super::runtime_tools::record_output(&output_dir, "verify", "mcp:verify");
     Ok(v)
 }
 

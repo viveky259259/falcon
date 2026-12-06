@@ -93,6 +93,24 @@ pub fn png_images(paths: &[PathBuf]) -> Result<Value, String> {
     Ok(Value::Array(images))
 }
 
+/// Where an output of `kind` goes by default: the project's
+/// `.falcon-data/outputs/<kind>/` when `project` is (inside) a Flutter
+/// project, else a new path under the temp directory.
+pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &str) -> PathBuf {
+    crate::project_data::project_root(project)
+        .and_then(|root| crate::project_data::output_path(&root, kind, label, ext).ok())
+        .unwrap_or_else(|| temp_output(&format!("falcon-mcp-{kind}"), label, ext))
+}
+
+/// Record `path` in its project's output index, if it is inside one.
+pub fn record_output(path: &std::path::Path, kind: &str, tool: &str) {
+    if let Some(root) = crate::project_data::project_root(path) {
+        if path.starts_with(crate::project_data::data_dir(&root)) {
+            crate::project_data::record_output(&root, kind, path, tool);
+        }
+    }
+}
+
 /// A new file path under the temp directory, e.g. for a screenshot.
 pub fn temp_output(dir: &str, prefix: &str, ext: &str) -> PathBuf {
     let stamp = SystemTime::now()
@@ -185,9 +203,10 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
         .out
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-screenshots", "screenshot", "png"));
+        .unwrap_or_else(|| default_output(&project, "screenshots", "screenshot", "png"));
 
     let report = capture(&uri, &project, &out, args.device.as_deref())?;
+    record_output(&out, "screenshots", "mcp:screenshot");
     let mut result =
         serde_json::to_value(&report).map_err(|e| format!("Failed to encode report: {}", e))?;
     if args.include_image {

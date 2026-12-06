@@ -730,7 +730,13 @@ fn handle_analyze(
         project_path: report.project_path,
     };
 
+    let organized = organized_report_path(&path, &format, &output);
+    let output = organized.clone().unwrap_or(output);
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
+    if let (Some(file), Some(project)) = (&organized, falcon::project_data::project_root(&path)) {
+        falcon::project_data::record_output(&project, "reports", file, "cli:check");
+        eprintln!("Report written to {}", file.display());
+    }
 
     // Auto-save snapshot for history tracking
     let snap_root = if path.is_dir() {
@@ -3665,6 +3671,26 @@ fn issue_to_json(issue: &falcon::reporters::Issue) -> serde_json::Value {
         "line": issue.line,
         "column": issue.column,
     })
+}
+
+/// The default report file name for file-based formats. When the user
+/// didn't choose another and `path` is a Flutter project, the report goes to
+/// the project's `.falcon-data/outputs/reports/` instead of the current folder.
+const DEFAULT_REPORT: &str = "falcon-report.html";
+
+fn organized_report_path(path: &Path, format: &OutputFormat, output: &Path) -> Option<PathBuf> {
+    let ext = match format {
+        OutputFormat::Console | OutputFormat::Json => return None,
+        OutputFormat::Html => "html",
+        OutputFormat::Sarif => "sarif",
+        OutputFormat::Checkstyle => "xml",
+        OutputFormat::Codeclimate | OutputFormat::Gitlab | OutputFormat::Sonar => "json",
+    };
+    if output != Path::new(DEFAULT_REPORT) {
+        return None;
+    }
+    let project = falcon::project_data::project_root(path)?;
+    falcon::project_data::output_path(&project, "reports", "check", ext).ok()
 }
 
 fn get_reporter(format: &OutputFormat, output: &Path) -> Box<dyn Reporter> {

@@ -101,6 +101,7 @@ fn command_group(command: &Commands) -> CommandGroup {
         | Commands::Manage { .. }
         | Commands::Mcp
         | Commands::Session { .. }
+        | Commands::Outputs { .. }
         | Commands::Api { .. } => CommandGroup::Runtime,
 
         Commands::AssetAudit { .. }

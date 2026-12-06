@@ -7,10 +7,12 @@ Falcon keeps everything it knows about a project inside that project, in `.falco
 | `sessions/<id>/` | Recorded MCP sessions: every tool call, result and screenshot (`falcon x session report .`) | ignored by default |
 | `runtime/app.json` | The app a `falcon-mcp` is running for this project: VM Service URI, device, owning server | ignored |
 | `cache/mcp/` | `lint_file` results keyed by file content | ignored |
+| `outputs/screenshots/`, `outputs/journeys/`, `outputs/verify/`, `outputs/reports/` | What Falcon produced: MCP screenshots, journeys and verify evidence, and `falcon check` file reports (HTML, SARIF, …) when no `-o` is given | ignored |
+| `outputs/index.jsonl` | One line per output: kind, path, time, which tool made it | ignored |
 | `project-graph.json` | The project graph from the last `falcon check` | your choice |
 | `history.json`, `*-history.json` | Score, perf, fix and suppression history | your choice |
 
-The folder gets a `README.md` and a `.gitignore` (for `cache/` and `runtime/`) the first time Falcon writes to it. Commit the rest if your team wants shared history.
+The folder gets a `README.md` and a `.gitignore` (for `cache/`, `runtime/` and `outputs/`) the first time Falcon writes to it. Commit the rest if your team wants shared history.
 
 ## Several projects
 
@@ -18,3 +20,15 @@ The folder gets a `README.md` and a `.gitignore` (for `cache/` and `runtime/`) t
 - Runtime tools (`interact`, `widget_tree`, `reload`, `logs`, `stop_app`, …) take `path` to pick the project. With one app running, `path` can be left out; with several, a call without it is refused and lists the projects.
 - While an app runs, `runtime/app.json` records how to reach it. Any other Falcon process asked about that project (`path`) attaches through it, so a second agent session can drive the same app. The record is removed when the app stops, and ignored once its server has exited.
 - `lint_file`'s cache lives in the file's project, so projects never share cache entries. `FALCON_MCP_CACHE_DIR` still overrides it.
+
+## Outputs
+
+Every output is named `<UTC timestamp>-<label>`, so a folder lists oldest to newest. Falcon keeps the newest 200 screenshots, 30 journeys, 30 verify runs and 50 reports and deletes older ones as new ones arrive.
+
+```bash
+falcon x outputs list .                    # newest first: kind, tool, path
+falcon x outputs list . --kind verify --json
+falcon x outputs prune . --keep 10         # per kind
+```
+
+An explicit `out` / `output_dir` (MCP) or `-o` (CLI) still writes exactly where you say. Files outside any Flutter project fall back to the system temp folder.

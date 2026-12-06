@@ -344,7 +344,7 @@ it, so steps compile nothing and don't add to the app's memory.
 supported. The inspector image is cut to the screen, so content that overflows
 is not drawn below it. The PNG comes back as an
 `image` content block (unless `include_image:false`) and is written to `out` or
-a new temp file. `journey` returns up to `max_images` screenshots of new
+a new file in the project's `.falcon-data/outputs/screenshots/` (see [project data](project-data.md#outputs)). `journey` returns up to `max_images` screenshots of new
 screens the same way.
 
 `app_metrics`, `tree_diff`, `journey` and VM-based `logs` record for a window
