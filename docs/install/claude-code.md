@@ -19,6 +19,16 @@ repo:
 If the binary is not on `PATH`, set `command` to an absolute path such as
 `/usr/local/bin/falcon-mcp` or `target/release/falcon-mcp`.
 
+## Or install the plugin
+
+The Falcon plugin adds the same MCP server plus Falcon's [agent skills](../skills.md), so Claude Code knows how to use the tools well (build loop, review triage, app verification, performance):
+
+```
+/plugin install falcon --marketplace viveky259259/falcon
+```
+
+`falcon-mcp` must still be on `PATH`. Use either the plugin or the `.mcp.json` entry, not both, or the server is configured twice.
+
 ## Verify
 
 Restart Claude Code in the repo. The Falcon MCP server should expose exactly

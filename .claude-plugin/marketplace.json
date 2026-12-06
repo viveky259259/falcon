@@ -1,0 +1,14 @@
+{
+  "name": "falcon",
+  "description": "Falcon: static analysis and app driving for Flutter/Dart, as a Claude Code plugin.",
+  "owner": { "name": "Falcon maintainers", "url": "https://github.com/viveky259259/falcon" },
+  "plugins": [
+    {
+      "name": "falcon",
+      "source": "./plugin",
+      "description": "Skills for building, reviewing, verifying and measuring Flutter apps with Falcon, plus the falcon-mcp server (install the falcon binaries first).",
+      "category": "development",
+      "tags": ["flutter", "dart", "mcp"]
+    }
+  ]
+}
