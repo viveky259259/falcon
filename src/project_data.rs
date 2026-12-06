@@ -315,6 +315,20 @@ pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str, manage
     prune_kind_except(project, kind, keep, Some(path));
 }
 
+/// Record `path` in the output index of the project it belongs to, if it
+/// lies inside that project's `.falcon-data`. Paths elsewhere are the
+/// caller's own and are left out of the index (nothing prunes them).
+pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) {
+    // project_root is canonical, so compare (and record) the path resolved
+    // the same way; a relative path would otherwise never match.
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if let Some(root) = project_root(&resolved) {
+        if resolved.starts_with(data_dir(&root)) {
+            record_output(&root, kind, &resolved, tool, managed);
+        }
+    }
+}
+
 /// Outputs that still exist, newest first, optionally of one kind.
 pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
     let mut records: Vec<OutputRecord> = read_index(project)
@@ -534,6 +548,36 @@ mod tests {
             false,
         );
         assert!(newest.join("inner").exists());
+    }
+
+    #[test]
+    fn an_explicit_report_inside_a_managed_journey_keeps_it() {
+        let p = project();
+        let journey = output_path(p.path(), "journeys", "old", "").unwrap();
+        std::fs::create_dir_all(&journey).unwrap();
+        record_output(p.path(), "journeys", &journey, "mcp:journey", true);
+        // `falcon check -o <journey>/report.html`: another kind, explicit.
+        let report = journey.join("report.html");
+        std::fs::write(&report, b"").unwrap();
+        record_output_at(&report, "reports", "cli:check", false);
+        let outside = p.path().join("falcon-report.html");
+        std::fs::write(&outside, b"").unwrap();
+        record_output_at(&outside, "reports", "cli:check", false);
+        assert_eq!(
+            list_outputs(p.path(), Some("reports")).len(),
+            1,
+            "only paths in .falcon-data are indexed"
+        );
+        for i in 0..3 {
+            let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            record_output(p.path(), "journeys", &d, "mcp:journey", true);
+        }
+        prune_kind(p.path(), "journeys", 1);
+        assert!(
+            report.exists(),
+            "the explicit report and its folder survive"
+        );
     }
 
     #[test]
