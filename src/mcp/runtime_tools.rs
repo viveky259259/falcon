@@ -105,7 +105,12 @@ pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &
 /// Record `path` in its project's output index, if it is inside one.
 /// `managed`: Falcon chose the path (the caller gave none), so it may be pruned.
 pub fn record_output(path: &std::path::Path, kind: &str, tool: &str, managed: bool) {
-    crate::project_data::record_output_at(path, kind, tool, managed);
+    if let Err(e) = crate::project_data::record_output_at(path, kind, tool, managed) {
+        eprintln!(
+            "falcon-mcp: could not index {} ({e}); nothing was pruned",
+            path.display()
+        );
+    }
 }
 
 /// A new file path under the temp directory, e.g. for a screenshot.

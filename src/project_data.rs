@@ -280,7 +280,15 @@ pub fn output_path(project: &Path, kind: &str, label: &str, ext: &str) -> io::Re
 
 /// Add `path` to `outputs/index.jsonl` and prune `kind` to its limit.
 /// `managed` says Falcon chose the path; only such outputs are ever pruned.
-pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str, managed: bool) {
+/// If the record can't be written, nothing is pruned and the error returned:
+/// a missing record could be a missing pin.
+pub fn record_output(
+    project: &Path,
+    kind: &str,
+    path: &Path,
+    tool: &str,
+    managed: bool,
+) -> io::Result<()> {
     let rel = path
         .strip_prefix(project)
         .unwrap_or(path)
@@ -297,35 +305,51 @@ pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str, manage
         managed,
     };
     let index = outputs_dir(project).join("index.jsonl");
-    if let Ok(line) = serde_json::to_string(&record) {
+    let line = serde_json::to_string(&record).map_err(io::Error::other)?;
+    {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+        let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&index)
-        {
-            // One write per record, so concurrent appends don't interleave.
-            let _ = f.write_all(format!("{line}\n").as_bytes());
-        }
+            .open(&index)?;
+        // One write per record, so concurrent appends don't interleave.
+        f.write_all(format!("{line}\n").as_bytes())?;
     }
     let keep = OUTPUT_KINDS
         .iter()
         .find(|(k, _)| *k == kind)
         .map_or(50, |(_, n)| *n);
     prune_kind_except(project, kind, keep, Some(path));
+    Ok(())
 }
 
 /// Record `path` in the output index of the project it belongs to, if it
 /// lies inside that project's `.falcon-data`. Paths elsewhere are the
 /// caller's own and are left out of the index (nothing prunes them).
-pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) {
+pub fn record_output_at(path: &Path, kind: &str, tool: &str, managed: bool) -> io::Result<()> {
     // project_root is canonical, so compare (and record) the path resolved
     // the same way; a relative path would otherwise never match.
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if let Some(root) = project_root(&resolved) {
-        if resolved.starts_with(data_dir(&root)) {
-            record_output(&root, kind, &resolved, tool, managed);
+    let resolved = resolve_folder(path);
+    match project_root(&resolved) {
+        Some(root) if resolved.starts_with(data_dir(&root)) => {
+            record_output(&root, kind, &resolved, tool, managed)
         }
+        _ => Ok(()),
+    }
+}
+
+/// `path` with its folder made canonical but its last part kept as given:
+/// a symlink the caller chose stays that symlink, not where it points.
+fn resolve_folder(path: &Path) -> PathBuf {
+    let name = path.file_name();
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = match parent {
+        Some(p) => p.canonicalize(),
+        None => std::env::current_dir(),
+    };
+    match (dir, name) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -367,6 +391,20 @@ pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> Pruned {
 fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&Path>) -> Pruned {
     let mut result = Pruned::default();
     let dir = outputs_dir(project).join(kind);
+    // Pins live in the index: if it can't be written, a pin may be missing,
+    // so prune nothing.
+    let index_file = outputs_dir(project).join("index.jsonl");
+    match std::fs::OpenOptions::new().append(true).open(&index_file) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return result,
+        Err(e) => {
+            result.failed.push((
+                index_file,
+                format!("index not writable, nothing pruned: {e}"),
+            ));
+            return result;
+        }
+    }
     let index = read_index(project);
     let pinned: Vec<PathBuf> = index
         .iter()
@@ -406,17 +444,12 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
 
 /// Whether `path` lies inside the folder `dir`.
 fn inside(path: &Path, dir: &Path) -> bool {
-    match (path.canonicalize(), dir.canonicalize()) {
-        (Ok(p), Ok(d)) => p != d && p.starts_with(d),
-        _ => path != dir && path.starts_with(dir),
-    }
+    let (p, d) = (resolve_folder(path), resolve_folder(dir));
+    p != d && p.starts_with(d)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
+    resolve_folder(a) == resolve_folder(b)
 }
 
 #[cfg(test)]
@@ -476,7 +509,7 @@ mod tests {
             .to_string_lossy()
             .ends_with("-after-tap.png"));
         std::fs::write(&shot, b"png").unwrap();
-        record_output(p.path(), "screenshots", &shot, "mcp:screenshot", true);
+        record_output(p.path(), "screenshots", &shot, "mcp:screenshot", true).unwrap();
         let listed = list_outputs(p.path(), Some("screenshots"));
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].tool, "mcp:screenshot");
@@ -486,7 +519,7 @@ mod tests {
         for i in 0..3 {
             let f = output_path(p.path(), "screenshots", &format!("n{i}"), "png").unwrap();
             std::fs::write(&f, b"").unwrap();
-            record_output(p.path(), "screenshots", &f, "mcp:screenshot", true);
+            record_output(p.path(), "screenshots", &f, "mcp:screenshot", true).unwrap();
             older.push(f);
         }
         // Named by a caller, timestamp-shaped and older than everything:
@@ -494,7 +527,7 @@ mod tests {
         let dir = p.path().join(".falcon-data/outputs/screenshots");
         let explicit = dir.join("20000101-000000-000-mine.png");
         std::fs::write(&explicit, b"").unwrap();
-        record_output(p.path(), "screenshots", &explicit, "mcp:screenshot", false);
+        record_output(p.path(), "screenshots", &explicit, "mcp:screenshot", false).unwrap();
         let unknown = dir.join("20000102-000000-000-x.png");
         std::fs::write(&unknown, b"").unwrap();
         let pruned = prune_kind(p.path(), "screenshots", 2);
@@ -519,15 +552,15 @@ mod tests {
         let p = project();
         let parent = output_path(p.path(), "journeys", "old", "").unwrap();
         std::fs::create_dir_all(&parent).unwrap();
-        record_output(p.path(), "journeys", &parent, "mcp:journey", true);
+        record_output(p.path(), "journeys", &parent, "mcp:journey", true).unwrap();
         let nested = parent.join("mine");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("shot.png"), b"").unwrap();
-        record_output(p.path(), "journeys", &nested, "mcp:journey", false);
+        record_output(p.path(), "journeys", &nested, "mcp:journey", false).unwrap();
         for i in 0..3 {
             let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
             std::fs::create_dir_all(&d).unwrap();
-            record_output(p.path(), "journeys", &d, "mcp:journey", true);
+            record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
         }
         let pruned = prune_kind(p.path(), "journeys", 1);
         assert_eq!(pruned.removed, 2, "{pruned:?}");
@@ -539,14 +572,15 @@ mod tests {
         // protects that folder.
         let newest = output_path(p.path(), "journeys", "new", "").unwrap();
         std::fs::create_dir_all(newest.join("inner")).unwrap();
-        record_output(p.path(), "journeys", &newest, "mcp:journey", true);
+        record_output(p.path(), "journeys", &newest, "mcp:journey", true).unwrap();
         record_output(
             p.path(),
             "journeys",
             &newest.join("inner"),
             "mcp:journey",
             false,
-        );
+        )
+        .unwrap();
         assert!(newest.join("inner").exists());
     }
 
@@ -555,14 +589,14 @@ mod tests {
         let p = project();
         let journey = output_path(p.path(), "journeys", "old", "").unwrap();
         std::fs::create_dir_all(&journey).unwrap();
-        record_output(p.path(), "journeys", &journey, "mcp:journey", true);
+        record_output(p.path(), "journeys", &journey, "mcp:journey", true).unwrap();
         // `falcon check -o <journey>/report.html`: another kind, explicit.
         let report = journey.join("report.html");
         std::fs::write(&report, b"").unwrap();
-        record_output_at(&report, "reports", "cli:check", false);
+        record_output_at(&report, "reports", "cli:check", false).unwrap();
         let outside = p.path().join("falcon-report.html");
         std::fs::write(&outside, b"").unwrap();
-        record_output_at(&outside, "reports", "cli:check", false);
+        record_output_at(&outside, "reports", "cli:check", false).unwrap();
         assert_eq!(
             list_outputs(p.path(), Some("reports")).len(),
             1,
@@ -571,13 +605,69 @@ mod tests {
         for i in 0..3 {
             let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
             std::fs::create_dir_all(&d).unwrap();
-            record_output(p.path(), "journeys", &d, "mcp:journey", true);
+            record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
         }
         prune_kind(p.path(), "journeys", 1);
         assert!(
             report.exists(),
             "the explicit report and its folder survive"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_selected_symlink_keeps_its_journey() {
+        let p = project();
+        let journey = output_path(p.path(), "journeys", "old", "").unwrap();
+        std::fs::create_dir_all(&journey).unwrap();
+        record_output(p.path(), "journeys", &journey, "mcp:journey", true).unwrap();
+        let target = p.path().join("real-report.html");
+        std::fs::write(&target, b"").unwrap();
+        let link = journey.join("report.html");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        record_output_at(&link, "reports", "cli:check", false).unwrap();
+        for i in 0..3 {
+            let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
+        }
+        prune_kind(p.path(), "journeys", 1);
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "the chosen link and its journey survive"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_pruned_when_the_index_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = project();
+        let mut dirs = Vec::new();
+        for i in 0..3 {
+            let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            record_output(p.path(), "journeys", &d, "mcp:journey", true).unwrap();
+            dirs.push(d);
+        }
+        let index = p.path().join(".falcon-data/outputs/index.jsonl");
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new()
+            .append(true)
+            .open(&index)
+            .is_ok()
+        {
+            return; // running as root: permissions don't bind
+        }
+        // A pin that can't be written is an error, and no pruning follows.
+        let mine = dirs[0].join("mine.html");
+        std::fs::write(&mine, b"").unwrap();
+        assert!(record_output_at(&mine, "reports", "cli:check", false).is_err());
+        let pruned = prune_kind(p.path(), "journeys", 1);
+        assert_eq!(pruned.removed, 0);
+        assert_eq!(pruned.failed.len(), 1, "{pruned:?}");
+        assert!(dirs.iter().all(|d| d.exists()));
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
     #[test]

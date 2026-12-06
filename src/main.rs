@@ -740,13 +740,18 @@ fn handle_analyze(
         .or_else(|| organized.clone())
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REPORT));
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
-    if let Some(file) = &organized {
-        falcon::project_data::record_output_at(file, "reports", "cli:check", true);
+    let indexed = if let Some(file) = &organized {
         eprintln!("Report written to {}", file.display());
+        falcon::project_data::record_output_at(file, "reports", "cli:check", true)
     } else if !matches!(format, OutputFormat::Console | OutputFormat::Json) {
         // An explicit `-o` inside .falcon-data is indexed as the caller's, so
         // pruning never deletes it or a Falcon folder that holds it.
-        falcon::project_data::record_output_at(&output, "reports", "cli:check", false);
+        falcon::project_data::record_output_at(&output, "reports", "cli:check", false)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = indexed {
+        eprintln!("warning: could not index the report in .falcon-data ({e}); nothing was pruned");
     }
 
     // Auto-save snapshot for history tracking
