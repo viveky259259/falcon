@@ -37,7 +37,30 @@ fn sessions() -> MutexGuard<'static, Vec<AppSession>> {
 
 /// The session for `project`, or the only one when no project is given.
 /// Several running and no project is an error naming them.
-fn select(all: &mut [AppSession], project: Option<&Path>) -> Result<Option<usize>, String> {
+/// Drop sessions whose app has exited, so they don't count as running.
+fn retire_stopped(all: &mut Vec<AppSession>) {
+    let mut i = 0;
+    while i < all.len() {
+        if alive(&mut all[i]) {
+            i += 1;
+        } else {
+            let mut s = all.remove(i);
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+            forget_record(&s);
+        }
+    }
+}
+
+/// Remove the session's `app.json`, if it is still this session's.
+fn forget_record(s: &AppSession) {
+    if let Some(uri) = lock(&s.shared).ws_uri.clone() {
+        crate::project_data::clear_running_app_if(&s.project, std::process::id(), &uri);
+    }
+}
+
+fn select(all: &mut Vec<AppSession>, project: Option<&Path>) -> Result<Option<usize>, String> {
+    retire_stopped(all);
     let projects: Vec<&Path> = all.iter().map(|s| s.project.as_path()).collect();
     select_index(&projects, project)
 }
@@ -102,7 +125,8 @@ pub fn current_uri(project: Option<&Path>) -> Result<Option<String>, String> {
 
 /// The project directory of the only running session, if exactly one runs.
 pub fn current_project() -> Option<PathBuf> {
-    let all = sessions();
+    let mut all = sessions();
+    retire_stopped(&mut all);
     (all.len() == 1).then(|| all[0].project.clone())
 }
 
@@ -128,6 +152,7 @@ fn status_json(s: &mut AppSession) -> Value {
 /// session when one runs, or `apps` when several do.
 pub fn status() -> Value {
     let mut all = sessions();
+    retire_stopped(&mut all);
     match all.len() {
         0 => json!({ "running": false }),
         1 => status_json(&mut all[0]),
@@ -471,7 +496,7 @@ pub fn stop_app(project: Option<&Path>) -> Result<Value, String> {
     }
     let _ = s.child.kill();
     let _ = s.child.wait();
-    crate::project_data::clear_running_app(&s.project);
+    forget_record(&s);
     Ok(json!({ "stopped": true, "project": s.project.display().to_string() }))
 }
 

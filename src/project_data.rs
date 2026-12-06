@@ -64,9 +64,22 @@ pub fn ensure(project: &Path, sub: &str) -> io::Result<PathBuf> {
     if !readme.exists() {
         std::fs::write(readme, README)?;
     }
+    // Keep the user's entries; add any of ours that are missing (a newer
+    // Falcon may ignore more folders than the one that wrote the file).
     let ignore = data.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(ignore, VOLATILE.join("\n") + "\n")?;
+    let existing = std::fs::read_to_string(&ignore).unwrap_or_default();
+    let missing: Vec<&str> = VOLATILE
+        .iter()
+        .copied()
+        .filter(|entry| !existing.lines().any(|l| l.trim() == *entry))
+        .collect();
+    if !missing.is_empty() {
+        let mut text = existing;
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&(missing.join("\n") + "\n"));
+        std::fs::write(ignore, text)?;
     }
     Ok(target)
 }
@@ -93,7 +106,27 @@ fn running_app_file(project: &Path) -> PathBuf {
 pub fn write_running_app(project: &Path, app: &RunningApp) -> io::Result<()> {
     ensure(project, "runtime")?;
     let json = serde_json::to_string_pretty(app).map_err(io::Error::other)?;
-    std::fs::write(running_app_file(project), json)
+    // Write a temp file and rename it over the record, so a concurrent reader
+    // never sees a half-written one.
+    let file = running_app_file(project);
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &file)
+}
+
+/// Forget the running app for `project` only if the record still describes
+/// `app`: another server may have started the project since and rewritten it.
+pub fn clear_running_app_if(project: &Path, server_pid: u32, vm_service_uri: &str) {
+    let path = running_app_file(project);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(record) = serde_json::from_str::<RunningApp>(&text) else {
+        return;
+    };
+    if record.server_pid == server_pid && record.vm_service_uri == vm_service_uri {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Forget the running app for `project` (stopped, or its server exited).
@@ -240,14 +273,15 @@ pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str) {
             .append(true)
             .open(&index)
         {
-            let _ = writeln!(f, "{line}");
+            // One write per record, so concurrent appends don't interleave.
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
     let keep = OUTPUT_KINDS
         .iter()
         .find(|(k, _)| *k == kind)
         .map_or(50, |(_, n)| *n);
-    prune_kind(project, kind, keep);
+    prune_kind_except(project, kind, keep, Some(path));
 }
 
 /// Outputs that still exist, newest first, optionally of one kind.
@@ -265,25 +299,71 @@ pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
 }
 
 /// Delete all but the newest `keep` outputs of `kind`. Returns how many went.
-pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> usize {
+/// What [`prune_kind`] did.
+#[derive(Debug, Default)]
+pub struct Pruned {
+    pub removed: usize,
+    /// Outputs that could not be deleted, with why.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Whether `name` starts with the timestamp Falcon gives its own outputs
+/// (`YYYYMMDD-HHMMSS-mmm-`). Only those are pruned: an output a caller named
+/// explicitly is never deleted, whatever its name sorts as.
+fn falcon_named(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() > 20
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b'-'
+        && b[9..15].iter().all(u8::is_ascii_digit)
+        && b[15] == b'-'
+        && b[16..19].iter().all(u8::is_ascii_digit)
+        && b[19] == b'-'
+}
+
+/// Delete all but the newest `keep` of Falcon's own outputs of `kind`.
+pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> Pruned {
+    prune_kind_except(project, kind, keep, None)
+}
+
+fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&Path>) -> Pruned {
+    let mut result = Pruned::default();
     let dir = outputs_dir(project).join(kind);
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return 0;
+        return result;
     };
-    // Names start with a sortable timestamp, so name order is age order.
-    let mut names: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    // Falcon's names start with a sortable timestamp, so name order is age order.
+    let mut names: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| falcon_named(&n.to_string_lossy()))
+        })
+        .filter(|p| protect.is_none_or(|keep_me| !same_file(p, keep_me)))
+        .collect();
     names.sort();
-    let excess = names.len().saturating_sub(keep);
-    let mut removed = 0;
+    let excess = names
+        .len()
+        .saturating_sub(keep.saturating_sub(usize::from(protect.is_some())));
     for old in names.into_iter().take(excess) {
         let gone = if old.is_dir() {
             std::fs::remove_dir_all(&old)
         } else {
             std::fs::remove_file(&old)
         };
-        removed += usize::from(gone.is_ok());
+        match gone {
+            Ok(()) => result.removed += 1,
+            Err(e) => result.failed.push((old, e.to_string())),
+        }
     }
-    removed
+    result
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[cfg(test)]
@@ -350,16 +430,59 @@ mod tests {
         assert!(!listed[0].path.starts_with('/'));
         for i in 0..4 {
             std::fs::write(
-                p.path()
-                    .join(format!(".falcon-data/outputs/screenshots/2000010{i}-x.png")),
+                p.path().join(format!(
+                    ".falcon-data/outputs/screenshots/2000010{i}-000000-000-x.png"
+                )),
                 b"",
             )
             .unwrap();
         }
-        assert_eq!(prune_kind(p.path(), "screenshots", 2), 3);
+        // A name the caller chose, which sorts first: never pruned.
+        let manual = p
+            .path()
+            .join(".falcon-data/outputs/screenshots/000-manual.png");
+        std::fs::write(&manual, b"").unwrap();
+        let pruned = prune_kind(p.path(), "screenshots", 2);
+        assert_eq!(pruned.removed, 3);
+        assert!(pruned.failed.is_empty());
         assert!(shot.exists(), "the newest is kept");
+        assert!(manual.exists(), "explicitly named outputs are kept");
         let ignore = std::fs::read_to_string(p.path().join(".falcon-data/.gitignore")).unwrap();
         assert!(ignore.contains("outputs/"));
+    }
+
+    #[test]
+    fn ensure_adds_missing_ignore_entries_and_keeps_the_users() {
+        let p = project();
+        std::fs::create_dir_all(p.path().join(".falcon-data")).unwrap();
+        std::fs::write(p.path().join(".falcon-data/.gitignore"), "mine/\ncache/").unwrap();
+        ensure(p.path(), "x").unwrap();
+        let ignore = std::fs::read_to_string(p.path().join(".falcon-data/.gitignore")).unwrap();
+        assert!(ignore.starts_with("mine/\ncache/\n"), "{ignore}");
+        assert_eq!(ignore.matches("cache/").count(), 1);
+        assert!(ignore.contains("runtime/"));
+    }
+
+    #[test]
+    fn clearing_leaves_another_servers_record_alone() {
+        let p = project();
+        let app = RunningApp {
+            project: p.path().display().to_string(),
+            device: None,
+            vm_service_uri: "ws://b".into(),
+            app_id: None,
+            server_pid: std::process::id(),
+            started_at_unix: 1,
+            falcon_version: "t".into(),
+        };
+        write_running_app(p.path(), &app).unwrap();
+        clear_running_app_if(p.path(), std::process::id(), "ws://a");
+        assert!(
+            read_running_app(p.path()).is_some(),
+            "a different app's record is kept"
+        );
+        clear_running_app_if(p.path(), std::process::id(), "ws://b");
+        assert!(read_running_app(p.path()).is_none());
     }
 
     #[test]

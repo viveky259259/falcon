@@ -104,9 +104,12 @@ pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &
 
 /// Record `path` in its project's output index, if it is inside one.
 pub fn record_output(path: &std::path::Path, kind: &str, tool: &str) {
-    if let Some(root) = crate::project_data::project_root(path) {
-        if path.starts_with(crate::project_data::data_dir(&root)) {
-            crate::project_data::record_output(&root, kind, path, tool);
+    // project_root is canonical, so compare (and record) the path resolved
+    // the same way; a relative `out` would otherwise never match.
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if let Some(root) = crate::project_data::project_root(&resolved) {
+        if resolved.starts_with(crate::project_data::data_dir(&root)) {
+            crate::project_data::record_output(&root, kind, &resolved, tool);
         }
     }
 }

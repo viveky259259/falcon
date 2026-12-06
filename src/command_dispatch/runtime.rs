@@ -153,11 +153,19 @@ fn handle_outputs(action: OutputsAction) -> Result<()> {
         }
         OutputsAction::Prune { path, keep } => {
             let project = root(&path)?;
+            let mut failed = 0;
             for (kind, _) in project_data::OUTPUT_KINDS {
-                let removed = project_data::prune_kind(&project, kind, keep);
-                if removed > 0 {
-                    println!("{kind}: removed {removed}");
+                let pruned = project_data::prune_kind(&project, kind, keep);
+                if pruned.removed > 0 {
+                    println!("{kind}: removed {}", pruned.removed);
                 }
+                for (file, why) in &pruned.failed {
+                    eprintln!("{kind}: could not remove {}: {why}", file.display());
+                }
+                failed += pruned.failed.len();
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} output(s) could not be removed");
             }
         }
     }

@@ -623,7 +623,7 @@ fn handle_screenshot(
 fn handle_analyze(
     path: PathBuf,
     format: OutputFormat,
-    output: PathBuf,
+    output: Option<PathBuf>,
     config: Option<PathBuf>,
     since: Option<String>,
     baseline: Option<PathBuf>,
@@ -730,8 +730,15 @@ fn handle_analyze(
         project_path: report.project_path,
     };
 
-    let organized = organized_report_path(&path, &format, &output);
-    let output = organized.clone().unwrap_or(output);
+    // Only when the user didn't choose a file: an explicit `-o`, even
+    // `-o falcon-report.html`, is written exactly there.
+    let organized = match &output {
+        Some(_) => None,
+        None => organized_report_path(&path, &format),
+    };
+    let output = output
+        .or_else(|| organized.clone())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_REPORT));
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
     if let (Some(file), Some(project)) = (&organized, falcon::project_data::project_root(&path)) {
         falcon::project_data::record_output(&project, "reports", file, "cli:check");
@@ -3673,12 +3680,12 @@ fn issue_to_json(issue: &falcon::reporters::Issue) -> serde_json::Value {
     })
 }
 
-/// The default report file name for file-based formats. When the user
-/// didn't choose another and `path` is a Flutter project, the report goes to
-/// the project's `.falcon-data/outputs/reports/` instead of the current folder.
+/// The report file outside a Flutter project, when `-o` isn't given.
 const DEFAULT_REPORT: &str = "falcon-report.html";
 
-fn organized_report_path(path: &Path, format: &OutputFormat, output: &Path) -> Option<PathBuf> {
+/// Where a file-based report goes when `-o` isn't given and `path` is a
+/// Flutter project: the project's `.falcon-data/outputs/reports/`.
+fn organized_report_path(path: &Path, format: &OutputFormat) -> Option<PathBuf> {
     let ext = match format {
         OutputFormat::Console | OutputFormat::Json => return None,
         OutputFormat::Html => "html",
@@ -3686,9 +3693,6 @@ fn organized_report_path(path: &Path, format: &OutputFormat, output: &Path) -> O
         OutputFormat::Checkstyle => "xml",
         OutputFormat::Codeclimate | OutputFormat::Gitlab | OutputFormat::Sonar => "json",
     };
-    if output != Path::new(DEFAULT_REPORT) {
-        return None;
-    }
     let project = falcon::project_data::project_root(path)?;
     falcon::project_data::output_path(&project, "reports", "check", ext).ok()
 }

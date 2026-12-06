@@ -95,9 +95,11 @@ pub enum Commands {
         #[arg(short, long, default_value = "console")]
         format: OutputFormat,
 
-        /// Output file path (for file-based formats)
-        #[arg(short, long, default_value = "falcon-report.html")]
-        output: PathBuf,
+        /// Output file path (for file-based formats). Defaults to the
+        /// project's .falcon-data/outputs/reports/, or falcon-report.html
+        /// outside a Flutter project
+        #[arg(short, long)]
+        output: Option<PathBuf>,
 
         /// Path to falcon.yaml config
         #[arg(short, long)]
