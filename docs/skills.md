@@ -34,6 +34,10 @@ falcon x agents skills install . --agent claude   # or codex
 
 Files that already match are left alone. A skill file that differs, from an older Falcon or edited by you, is kept unless you pass `--force`. Commit the folders if the whole team should get the skills.
 
+## Many skills installed
+
+Claude Code fits skill descriptions into a budget. With a couple of hundred skills installed, most are listed by name only, and a skill without its description is rarely chosen. The Falcon MCP server's instructions name the skill for each kind of task, so an agent connected to `falcon-mcp` still finds them. If you have many skills, keep the Falcon plugin or project install and disable skills you don't use.
+
 ## Changing a skill
 
 Edit `plugin/skills/<name>/SKILL.md`. A new skill needs its folder and a line in `SKILLS` in `src/agents/skills.rs`; a test fails if the two disagree, if a skill's frontmatter `name` doesn't match its folder, or if a Falcon MCP tool is mentioned by no skill. Bump `version` in `plugin/.claude-plugin/plugin.json` with the crate version (a test checks they match): installed plugins only update when it changes. Check the manifests with:

@@ -1,6 +1,6 @@
 ---
 name: falcon-performance
-description: Measure a running Flutter app's memory, rebuilds, frame timing, CPU and network with Falcon, tell real problems from measurement artifacts, and benchmark changes. Use for memory leak suspicions, jank, slow screens, excessive rebuilds, network auditing, or before/after performance comparisons.
+description: Use for Flutter app performance questions instead of guessing from the code: jank, lag, slow or stuttering UI, widgets rebuilding too often, memory leaks or growth, CPU use, which network calls the app makes, benchmarking before and after a change. Measures the running app with Falcon: memory after GC, rebuild counts, frame timings, network.
 ---
 
 # Measure Flutter performance with Falcon

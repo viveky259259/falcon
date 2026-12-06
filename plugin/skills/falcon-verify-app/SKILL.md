@@ -1,6 +1,6 @@
 ---
 name: falcon-verify-app
-description: Run a Flutter app on a simulator, emulator or desktop through Falcon, drive it by widget key, and keep evidence that a flow works (screen changes, logs, screenshots, journeys, integration tests). Use when asked to run, test, try, or prove a Flutter feature works on a device, or to reproduce a UI bug.
+description: Use to run a Flutter app and check it on a device, simulator, emulator or desktop: 'run the app', 'try it', 'does X work', reproducing a crash or bug on iOS or Android, taking a screenshot, proving a flow works. Drives the app by widget key with Falcon and keeps evidence: screen changes, logs, screenshots, integration tests.
 ---
 
 # Drive and verify a Flutter app with Falcon

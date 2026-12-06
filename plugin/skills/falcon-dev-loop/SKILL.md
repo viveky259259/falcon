@@ -1,11 +1,23 @@
 ---
 name: falcon-dev-loop
-description: Build or change a Flutter feature with Falcon checking every step, from matching the project's conventions to a passing integration test on a device. Use when writing or editing Flutter/Dart code in a project that has the Falcon MCP tools or CLI, especially code an agent generated.
+description: Use before writing or editing Dart code in a Flutter app: adding a button, screen, panel or feature, fixing a bug, refactoring widgets, theming or dark mode, settings. Runs the change through Falcon's loop: match the project's conventions, lint after each edit, review and score, run and drive the app, and leave an integration test.
 ---
 
 # Build a Flutter feature with Falcon
 
 Falcon is a loop, not a final check. Each step leaves evidence the next one relies on, and the report at the end quotes it. Tool names are MCP tools; CLI equivalents are in brackets.
+
+## Done means, for every change, however small
+
+Small changes are where agent bugs hide, and these steps are cheap: `conventions`, `lint_file`, `review` and `score` each take under a second.
+
+1. `conventions` before the first edit.
+2. `lint_file` on every changed file after the last edit, with each finding fixed or explained.
+3. `review` and `score` on the project.
+4. The new behaviour driven in the running app with `interact`, and `logs {errors_only: true}` read.
+5. A test for the new behaviour: extend an existing test or add one under `integration_test/` (or `test/` for logic), and run it.
+
+If you skip one, say which and why in the report. "It was a small change" is not a reason.
 
 ## 1. Before writing code
 

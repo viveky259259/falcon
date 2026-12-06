@@ -1,6 +1,6 @@
 ---
 name: falcon-review
-description: Review Flutter/Dart changes (a diff, branch or pull request) with Falcon and report findings that are real, ranked, and explained. Use when asked to review Flutter code, check a PR or branch, or audit code an agent wrote, in a project with the Falcon MCP tools or CLI.
+description: Use to review Flutter/Dart code changes, before reading the diff or running git: 'review my changes', a branch, a diff, a pull request or PR number, 'is this safe to ship or merge', 'check this branch for bugs', or auditing code an AI wrote. Runs Falcon on the changed code and triages its findings into bugs, risks, style and false positives, ranked, with file:line.
 ---
 
 # Review Flutter changes with Falcon
@@ -24,6 +24,12 @@ For each finding, read the code at the line before deciding. Classify it:
 4. **False positive**: the rule misread the code. Run `explain {rule}`; if its explanation excludes this case, drop it and note the rule, so it can be reported upstream.
 
 Only findings in changed lines belong in a PR review. Pre-existing problems go in a separate, short list.
+
+Then read every changed `State` class yourself for the lifecycle bugs static rules can miss:
+
+- a controller, stream subscription, timer or notifier created but not disposed in `dispose()`
+- `setState` (or `context` use) after an `await` without an `if (!mounted) return;` first
+- a `Future` started without `await` or `unawaited(...)`, especially in `initState` or `build`, whose errors would vanish
 
 ## Check behaviour, not just text
 

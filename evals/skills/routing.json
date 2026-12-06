@@ -1,0 +1,41 @@
+{
+  "description": "Which Falcon skill (if any) should a Claude Code session invoke for each prompt, run in a Flutter project with the Falcon plugin loaded. `expect` lists every acceptable skill; an empty list means no Falcon skill should trigger.",
+  "cases": [
+    {"id": "setup-1", "prompt": "The Falcon tools aren't showing up in my MCP list. Can you fix it?", "expect": ["falcon-setup"]},
+    {"id": "setup-2", "prompt": "Install falcon on this machine and hook it up to Claude Code.", "expect": ["falcon-setup"]},
+    {"id": "setup-3", "prompt": "Which version of falcon do I have, and is it the latest?", "expect": ["falcon-setup"]},
+    {"id": "setup-4", "prompt": "How do I call falcon-mcp from a bash script without an MCP client?", "expect": ["falcon-setup"]},
+    {"id": "setup-5", "prompt": "Set up Falcon for this Flutter project.", "expect": ["falcon-setup"]},
+
+    {"id": "loop-1", "prompt": "Add a percentage button to the calculator.", "expect": ["falcon-dev-loop"]},
+    {"id": "loop-2", "prompt": "Implement a history panel that shows the last 10 calculations.", "expect": ["falcon-dev-loop"]},
+    {"id": "loop-3", "prompt": "Refactor the keypad into its own widget and keep everything passing.", "expect": ["falcon-dev-loop"]},
+    {"id": "loop-4", "prompt": "Add dark mode support to this app.", "expect": ["falcon-dev-loop"]},
+    {"id": "loop-5", "prompt": "Write a settings screen with a toggle for button sounds.", "expect": ["falcon-dev-loop"]},
+
+    {"id": "review-1", "prompt": "Review my changes on this branch.", "expect": ["falcon-review"]},
+    {"id": "review-2", "prompt": "Can you review PR 42 before I merge it?", "expect": ["falcon-review"]},
+    {"id": "review-3", "prompt": "Audit the code the AI just wrote in lib/ for problems.", "expect": ["falcon-review"]},
+    {"id": "review-4", "prompt": "Is this diff safe to ship?", "expect": ["falcon-review"]},
+    {"id": "review-5", "prompt": "Check this branch against main for bugs.", "expect": ["falcon-review"]},
+
+    {"id": "verify-1", "prompt": "Run the app on the iOS simulator and check that 12+3 shows 15.", "expect": ["falcon-verify-app"]},
+    {"id": "verify-2", "prompt": "Does the clear button actually work? Try it in the running app.", "expect": ["falcon-verify-app"]},
+    {"id": "verify-3", "prompt": "Reproduce the crash when dividing by zero on Android.", "expect": ["falcon-verify-app"]},
+    {"id": "verify-4", "prompt": "Take a screenshot of the main screen.", "expect": ["falcon-verify-app"]},
+    {"id": "verify-5", "prompt": "Prove the calculator flows work on a device.", "expect": ["falcon-verify-app"]},
+
+    {"id": "perf-1", "prompt": "The app feels janky when I tap quickly. Find out why.", "expect": ["falcon-performance"]},
+    {"id": "perf-2", "prompt": "I think there's a memory leak after using the calculator for a while.", "expect": ["falcon-performance"]},
+    {"id": "perf-3", "prompt": "Why are all the buttons rebuilding on every tap?", "expect": ["falcon-performance"]},
+    {"id": "perf-4", "prompt": "Benchmark the app's memory before and after my change.", "expect": ["falcon-performance"]},
+    {"id": "perf-5", "prompt": "Which network calls does the app make on startup?", "expect": ["falcon-performance"]},
+
+    {"id": "none-1", "prompt": "What's the capital of France?", "expect": []},
+    {"id": "none-2", "prompt": "Write a Python script that renames files by their date.", "expect": []},
+    {"id": "none-3", "prompt": "Explain what a StatefulWidget is, briefly.", "expect": []},
+    {"id": "none-4", "prompt": "Fix the typo 'calcualtor' in README.md.", "expect": []},
+    {"id": "none-5", "prompt": "Bump the version in pubspec.yaml to 1.2.0.", "expect": []},
+    {"id": "none-6", "prompt": "Translate 'good morning' into Spanish.", "expect": []}
+  ]
+}

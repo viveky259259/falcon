@@ -1,6 +1,6 @@
 ---
 name: falcon-setup
-description: Install or check Falcon (Flutter/Dart static analysis and app driving) and connect it to an agent. Use when a Flutter project needs Falcon, when `falcon`, `falcon-mcp` or `falcon-lsp` is missing or old, when the Falcon MCP tools are not available, or when driving falcon-mcp from a shell without an MCP client.
+description: Install, update, check or connect Falcon (falcon, falcon-mcp, falcon-lsp) for a Flutter project. Use when Falcon or its MCP tools are missing, broken, outdated or not showing up, when asked which Falcon version is installed or whether it is current, or to call falcon-mcp from a shell or script without an MCP client.
 ---
 
 # Set up Falcon

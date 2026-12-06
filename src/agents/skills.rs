@@ -212,6 +212,73 @@ mod tests {
         }
     }
 
+    /// Every `tool {param, param: "value"}` a skill writes must use parameters
+    /// (and enum values) the tool really has, and every `"action": "x"` must
+    /// be an interact action: a skill that teaches a call the server rejects
+    /// is worse than none.
+    #[test]
+    fn skill_tool_calls_match_the_tool_schemas() {
+        let tools = crate::mcp::tools::list_tools();
+        let schema = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.input_schema["properties"].clone())
+        };
+        let call = regex::Regex::new(r"([a-z_]+) \{([^}`]*)\}").unwrap();
+        let action = regex::Regex::new(r#""action": "([a-z_]+)""#).unwrap();
+        let mut problems = Vec::new();
+        // The server instructions teach the same calls, so check them too.
+        let instructions = Skill {
+            name: "server-instructions",
+            content: crate::mcp::instructions::SERVER_INSTRUCTIONS,
+        };
+        for skill in SKILLS.iter().chain(std::iter::once(&instructions)) {
+            for caps in call.captures_iter(skill.content) {
+                let Some(props) = schema(&caps[1]) else {
+                    continue;
+                };
+                for part in caps[2].split(',') {
+                    let part = part.trim();
+                    if part.is_empty() || part.starts_with("...") {
+                        continue;
+                    }
+                    let (key, value) = match part.split_once(':') {
+                        Some((k, v)) => (k.trim().trim_matches('"'), Some(v.trim())),
+                        None => (part.trim_matches('"'), None),
+                    };
+                    let Some(prop) = props.get(key) else {
+                        problems.push(format!(
+                            "{}: `{}` has no parameter `{key}`",
+                            skill.name, &caps[1]
+                        ));
+                        continue;
+                    };
+                    let (Some(value), Some(allowed)) = (value, prop["enum"].as_array()) else {
+                        continue;
+                    };
+                    for v in value.split('|').map(|v| v.trim().trim_matches('"')) {
+                        if !allowed.iter().any(|a| a == v) {
+                            problems.push(format!(
+                                "{}: `{}` `{key}` has no value `{v}`",
+                                skill.name, &caps[1]
+                            ));
+                        }
+                    }
+                }
+            }
+            for caps in action.captures_iter(skill.content) {
+                if !crate::mcp::interact_tool::ACTIONS.contains(&&caps[1]) {
+                    problems.push(format!(
+                        "{}: interact has no action `{}`",
+                        skill.name, &caps[1]
+                    ));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
     #[test]
     fn install_writes_each_agent_and_respects_edits() {
         let dir = tempfile::tempdir().unwrap();
