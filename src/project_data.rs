@@ -63,9 +63,22 @@ pub fn ensure(project: &Path, sub: &str) -> io::Result<PathBuf> {
     if !readme.exists() {
         std::fs::write(readme, README)?;
     }
+    // Keep the user's entries; add any of ours that are missing (a newer
+    // Falcon may ignore more folders than the one that wrote the file).
     let ignore = data.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(ignore, VOLATILE.join("\n") + "\n")?;
+    let existing = std::fs::read_to_string(&ignore).unwrap_or_default();
+    let missing: Vec<&str> = VOLATILE
+        .iter()
+        .copied()
+        .filter(|entry| !existing.lines().any(|l| l.trim() == *entry))
+        .collect();
+    if !missing.is_empty() {
+        let mut text = existing;
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&(missing.join("\n") + "\n"));
+        std::fs::write(ignore, text)?;
     }
     Ok(target)
 }
@@ -92,7 +105,27 @@ fn running_app_file(project: &Path) -> PathBuf {
 pub fn write_running_app(project: &Path, app: &RunningApp) -> io::Result<()> {
     ensure(project, "runtime")?;
     let json = serde_json::to_string_pretty(app).map_err(io::Error::other)?;
-    std::fs::write(running_app_file(project), json)
+    // Write a temp file and rename it over the record, so a concurrent reader
+    // never sees a half-written one.
+    let file = running_app_file(project);
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &file)
+}
+
+/// Forget the running app for `project` only if the record still describes
+/// `app`: another server may have started the project since and rewritten it.
+pub fn clear_running_app_if(project: &Path, server_pid: u32, vm_service_uri: &str) {
+    let path = running_app_file(project);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(record) = serde_json::from_str::<RunningApp>(&text) else {
+        return;
+    };
+    if record.server_pid == server_pid && record.vm_service_uri == vm_service_uri {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Forget the running app for `project` (stopped, or its server exited).
@@ -166,6 +199,40 @@ mod tests {
             std::fs::read_to_string(p.path().join(".falcon-data/README.md")).unwrap(),
             "mine"
         );
+    }
+
+    #[test]
+    fn ensure_adds_missing_ignore_entries_and_keeps_the_users() {
+        let p = project();
+        std::fs::create_dir_all(p.path().join(".falcon-data")).unwrap();
+        std::fs::write(p.path().join(".falcon-data/.gitignore"), "mine/\ncache/").unwrap();
+        ensure(p.path(), "x").unwrap();
+        let ignore = std::fs::read_to_string(p.path().join(".falcon-data/.gitignore")).unwrap();
+        assert!(ignore.starts_with("mine/\ncache/\n"), "{ignore}");
+        assert_eq!(ignore.matches("cache/").count(), 1);
+        assert!(ignore.contains("runtime/"));
+    }
+
+    #[test]
+    fn clearing_leaves_another_servers_record_alone() {
+        let p = project();
+        let app = RunningApp {
+            project: p.path().display().to_string(),
+            device: None,
+            vm_service_uri: "ws://b".into(),
+            app_id: None,
+            server_pid: std::process::id(),
+            started_at_unix: 1,
+            falcon_version: "t".into(),
+        };
+        write_running_app(p.path(), &app).unwrap();
+        clear_running_app_if(p.path(), std::process::id(), "ws://a");
+        assert!(
+            read_running_app(p.path()).is_some(),
+            "a different app's record is kept"
+        );
+        clear_running_app_if(p.path(), std::process::id(), "ws://b");
+        assert!(read_running_app(p.path()).is_none());
     }
 
     #[test]
