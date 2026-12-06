@@ -18,12 +18,12 @@ The folder gets a `README.md` and a `.gitignore` (for `cache/`, `runtime/` and `
 
 - `run_app` starts one app per project. A second project's `run_app` starts alongside the first instead of being refused.
 - Runtime tools (`interact`, `widget_tree`, `reload`, `logs`, `stop_app`, …) take `path` to pick the project. With one app running, `path` can be left out; with several, a call without it is refused and lists the projects.
-- While an app runs, `runtime/app.json` records how to reach it. Any other Falcon process asked about that project (`path`) attaches through it, so a second agent session can drive the same app. The record is removed when the app stops, and ignored once its server has exited.
+- While an app runs, `runtime/app.json` records how to reach it. Any other Falcon process asked about that project (`path`) attaches through it, so a second agent session can drive the same app. The record is removed when the app stops, and ignored once its server has exited. Writes and removals hold a lock (`runtime/app.json.lock`), so one server never removes a record another just wrote.
 - `lint_file`'s cache lives in the file's project, so projects never share cache entries. `FALCON_MCP_CACHE_DIR` still overrides it.
 
 ## Outputs
 
-Every output is named `<UTC timestamp>-<label>`, so a folder lists oldest to newest. Falcon keeps the newest 200 screenshots, 30 journeys, 30 verify runs and 50 reports and deletes older ones as new ones arrive.
+Every output is named `<UTC timestamp>-<label>`, so a folder lists oldest to newest. Falcon keeps the newest 200 screenshots, 30 journeys, 30 verify runs and 50 reports and deletes older ones as new ones arrive. Only outputs Falcon placed itself are deleted, as `outputs/index.jsonl` records them: a path you passed (`out`, `output_dir`, `-o`) is never pruned, nor is a folder that holds one.
 
 ```bash
 falcon x outputs list .                    # newest first: kind, tool, path

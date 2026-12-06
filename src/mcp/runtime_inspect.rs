@@ -429,6 +429,7 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
     let a: JourneyArgs = parse("journey", args)?;
     let (uri, project) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
     let secs = a.duration_secs.clamp(1, MAX_WINDOW_SECS);
+    let managed = a.output_dir.is_none();
     let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
         super::runtime_tools::default_output(&project, "journeys", "journey", "")
     });
@@ -463,7 +464,7 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .filter(|p| p.is_file())
         .take(a.max_images.min(10))
         .collect();
-    super::runtime_tools::record_output(&output_dir, "journeys", "mcp:journey");
+    super::runtime_tools::record_output(&output_dir, "journeys", "mcp:journey", managed);
     let mut v = encode(&report)?;
     if let Some(s) = steps_out {
         v["acted"] = s;
@@ -476,6 +477,7 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
 
 fn execute_verify(args: &Value) -> Result<Value, String> {
     let a: VerifyArgs = parse("verify", args)?;
+    let managed = a.output_dir.is_none();
     let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
         let label = std::path::Path::new(&a.target)
             .file_stem()
@@ -501,7 +503,7 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
     )?;
     let mut v = encode(&report)?;
     v["output_dir"] = json!(output_dir.display().to_string());
-    super::runtime_tools::record_output(&output_dir, "verify", "mcp:verify");
+    super::runtime_tools::record_output(&output_dir, "verify", "mcp:verify", managed);
     Ok(v)
 }
 

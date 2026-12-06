@@ -102,9 +102,37 @@ fn running_app_file(project: &Path) -> PathBuf {
     data_dir(project).join("runtime").join("app.json")
 }
 
+/// An exclusive lock on the project's running-app record, held across
+/// processes until dropped, so a read-then-delete can't remove a record
+/// another server wrote in between.
+fn lock_running_app(project: &Path) -> io::Result<std::fs::File> {
+    let dir = ensure(project, "runtime")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("app.json.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Under the lock, remove the record only if it still `matches`.
+fn remove_record_if(project: &Path, matches: impl Fn(&RunningApp) -> bool) {
+    let Ok(_lock) = lock_running_app(project) else {
+        return;
+    };
+    let path = running_app_file(project);
+    let still = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<RunningApp>(&t).ok());
+    if still.is_some_and(|r| matches(&r)) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Record the running app for `project`.
 pub fn write_running_app(project: &Path, app: &RunningApp) -> io::Result<()> {
-    ensure(project, "runtime")?;
+    let _lock = lock_running_app(project)?;
     let json = serde_json::to_string_pretty(app).map_err(io::Error::other)?;
     // Write a temp file and rename it over the record, so a concurrent reader
     // never sees a half-written one.
@@ -117,20 +145,16 @@ pub fn write_running_app(project: &Path, app: &RunningApp) -> io::Result<()> {
 /// Forget the running app for `project` only if the record still describes
 /// `app`: another server may have started the project since and rewritten it.
 pub fn clear_running_app_if(project: &Path, server_pid: u32, vm_service_uri: &str) {
-    let path = running_app_file(project);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(record) = serde_json::from_str::<RunningApp>(&text) else {
-        return;
-    };
-    if record.server_pid == server_pid && record.vm_service_uri == vm_service_uri {
-        let _ = std::fs::remove_file(path);
-    }
+    remove_record_if(project, |r| {
+        r.server_pid == server_pid && r.vm_service_uri == vm_service_uri
+    });
 }
 
 /// Forget the running app for `project` (stopped, or its server exited).
 pub fn clear_running_app(project: &Path) {
+    let Ok(_lock) = lock_running_app(project) else {
+        return;
+    };
     let _ = std::fs::remove_file(running_app_file(project));
 }
 
@@ -142,7 +166,8 @@ pub fn read_running_app(project: &Path) -> Option<RunningApp> {
     if process_alive(app.server_pid) {
         Some(app)
     } else {
-        clear_running_app(project);
+        // Only this stale record: another server may have replaced it since.
+        remove_record_if(project, |r| r == &app);
         None
     }
 }
@@ -181,6 +206,10 @@ pub struct OutputRecord {
     pub created_unix: u64,
     /// What produced it, e.g. `mcp:screenshot` or `cli:check`.
     pub tool: String,
+    /// Falcon chose the path (via [`output_path`]), so it may prune it.
+    /// Outputs written where a caller asked are never pruned.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 fn outputs_dir(project: &Path) -> PathBuf {
@@ -250,7 +279,8 @@ pub fn output_path(project: &Path, kind: &str, label: &str, ext: &str) -> io::Re
 }
 
 /// Add `path` to `outputs/index.jsonl` and prune `kind` to its limit.
-pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str) {
+/// `managed` says Falcon chose the path; only such outputs are ever pruned.
+pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str, managed: bool) {
     let rel = path
         .strip_prefix(project)
         .unwrap_or(path)
@@ -264,6 +294,7 @@ pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str) {
             .map(|d| d.as_secs())
             .unwrap_or(0),
         tool: tool.to_string(),
+        managed,
     };
     let index = outputs_dir(project).join("index.jsonl");
     if let Ok(line) = serde_json::to_string(&record) {
@@ -286,19 +317,23 @@ pub fn record_output(project: &Path, kind: &str, path: &Path, tool: &str) {
 
 /// Outputs that still exist, newest first, optionally of one kind.
 pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
-    let text =
-        std::fs::read_to_string(outputs_dir(project).join("index.jsonl")).unwrap_or_default();
-    let mut records: Vec<OutputRecord> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .filter(|r: &OutputRecord| kind.is_none_or(|k| r.kind == k))
+    let mut records: Vec<OutputRecord> = read_index(project)
+        .into_iter()
+        .filter(|r| kind.is_none_or(|k| r.kind == k))
         .filter(|r| project.join(&r.path).exists())
         .collect();
     records.reverse();
     records
 }
 
-/// Delete all but the newest `keep` outputs of `kind`. Returns how many went.
+fn read_index(project: &Path) -> Vec<OutputRecord> {
+    std::fs::read_to_string(outputs_dir(project).join("index.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
 /// What [`prune_kind`] did.
 #[derive(Debug, Default)]
 pub struct Pruned {
@@ -307,45 +342,41 @@ pub struct Pruned {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// Whether `name` starts with the timestamp Falcon gives its own outputs
-/// (`YYYYMMDD-HHMMSS-mmm-`). Only those are pruned: an output a caller named
-/// explicitly is never deleted, whatever its name sorts as.
-fn falcon_named(name: &str) -> bool {
-    let b = name.as_bytes();
-    b.len() > 20
-        && b[..8].iter().all(u8::is_ascii_digit)
-        && b[8] == b'-'
-        && b[9..15].iter().all(u8::is_ascii_digit)
-        && b[15] == b'-'
-        && b[16..19].iter().all(u8::is_ascii_digit)
-        && b[19] == b'-'
-}
-
 /// Delete all but the newest `keep` of Falcon's own outputs of `kind`.
 pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> Pruned {
     prune_kind_except(project, kind, keep, None)
 }
 
+/// Prune only what the index says Falcon placed itself (`managed`), directly
+/// in `outputs/<kind>/`, oldest first. Never the `protect`ed path, nor
+/// anything that contains it or another output a caller placed explicitly.
 fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&Path>) -> Pruned {
     let mut result = Pruned::default();
     let dir = outputs_dir(project).join(kind);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return result;
-    };
-    // Falcon's names start with a sortable timestamp, so name order is age order.
-    let mut names: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| falcon_named(&n.to_string_lossy()))
-        })
-        .filter(|p| protect.is_none_or(|keep_me| !same_file(p, keep_me)))
+    let index = read_index(project);
+    let pinned: Vec<PathBuf> = index
+        .iter()
+        .filter(|r| !r.managed)
+        .map(|r| project.join(&r.path))
+        .chain(protect.map(Path::to_path_buf))
         .collect();
-    names.sort();
-    let excess = names
+    let holds_pinned = |p: &Path| pinned.iter().any(|q| same_file(p, q) || inside(q, p));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for r in index.iter().filter(|r| r.managed && r.kind == kind) {
+        let p = project.join(&r.path);
+        if p.parent() == Some(dir.as_path())
+            && p.exists()
+            && !holds_pinned(&p)
+            && !candidates.contains(&p)
+        {
+            candidates.push(p);
+        }
+    }
+    // Index order is age order.
+    let excess = candidates
         .len()
         .saturating_sub(keep.saturating_sub(usize::from(protect.is_some())));
-    for old in names.into_iter().take(excess) {
+    for old in candidates.into_iter().take(excess) {
         let gone = if old.is_dir() {
             std::fs::remove_dir_all(&old)
         } else {
@@ -357,6 +388,14 @@ fn prune_kind_except(project: &Path, kind: &str, keep: usize, protect: Option<&P
         }
     }
     result
+}
+
+/// Whether `path` lies inside the folder `dir`.
+fn inside(path: &Path, dir: &Path) -> bool {
+    match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(p), Ok(d)) => p != d && p.starts_with(d),
+        _ => path != dir && path.starts_with(dir),
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -423,32 +462,78 @@ mod tests {
             .to_string_lossy()
             .ends_with("-after-tap.png"));
         std::fs::write(&shot, b"png").unwrap();
-        record_output(p.path(), "screenshots", &shot, "mcp:screenshot");
+        record_output(p.path(), "screenshots", &shot, "mcp:screenshot", true);
         let listed = list_outputs(p.path(), Some("screenshots"));
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].tool, "mcp:screenshot");
+        assert!(listed[0].managed);
         assert!(!listed[0].path.starts_with('/'));
-        for i in 0..4 {
-            std::fs::write(
-                p.path().join(format!(
-                    ".falcon-data/outputs/screenshots/2000010{i}-000000-000-x.png"
-                )),
-                b"",
-            )
-            .unwrap();
+        let mut older = Vec::new();
+        for i in 0..3 {
+            let f = output_path(p.path(), "screenshots", &format!("n{i}"), "png").unwrap();
+            std::fs::write(&f, b"").unwrap();
+            record_output(p.path(), "screenshots", &f, "mcp:screenshot", true);
+            older.push(f);
         }
-        // A name the caller chose, which sorts first: never pruned.
-        let manual = p
-            .path()
-            .join(".falcon-data/outputs/screenshots/000-manual.png");
-        std::fs::write(&manual, b"").unwrap();
+        // Named by a caller, timestamp-shaped and older than everything:
+        // never pruned, and neither is a file nobody recorded.
+        let dir = p.path().join(".falcon-data/outputs/screenshots");
+        let explicit = dir.join("20000101-000000-000-mine.png");
+        std::fs::write(&explicit, b"").unwrap();
+        record_output(p.path(), "screenshots", &explicit, "mcp:screenshot", false);
+        let unknown = dir.join("20000102-000000-000-x.png");
+        std::fs::write(&unknown, b"").unwrap();
         let pruned = prune_kind(p.path(), "screenshots", 2);
-        assert_eq!(pruned.removed, 3);
+        assert_eq!(pruned.removed, 2, "{pruned:?}");
         assert!(pruned.failed.is_empty());
-        assert!(shot.exists(), "the newest is kept");
-        assert!(manual.exists(), "explicitly named outputs are kept");
+        assert!(
+            !shot.exists() && !older[0].exists(),
+            "the oldest managed go"
+        );
+        assert!(
+            older[1].exists() && older[2].exists(),
+            "the newest are kept"
+        );
+        assert!(explicit.exists(), "explicit outputs are kept");
+        assert!(unknown.exists(), "unrecorded files are kept");
         let ignore = std::fs::read_to_string(p.path().join(".falcon-data/.gitignore")).unwrap();
         assert!(ignore.contains("outputs/"));
+    }
+
+    #[test]
+    fn an_explicit_output_inside_a_managed_one_keeps_its_parent() {
+        let p = project();
+        let parent = output_path(p.path(), "journeys", "old", "").unwrap();
+        std::fs::create_dir_all(&parent).unwrap();
+        record_output(p.path(), "journeys", &parent, "mcp:journey", true);
+        let nested = parent.join("mine");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("shot.png"), b"").unwrap();
+        record_output(p.path(), "journeys", &nested, "mcp:journey", false);
+        for i in 0..3 {
+            let d = output_path(p.path(), "journeys", &format!("j{i}"), "").unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            record_output(p.path(), "journeys", &d, "mcp:journey", true);
+        }
+        let pruned = prune_kind(p.path(), "journeys", 1);
+        assert_eq!(pruned.removed, 2, "{pruned:?}");
+        assert!(
+            nested.join("shot.png").exists(),
+            "the explicit output survives"
+        );
+        // Recording a new explicit output nested in a managed folder also
+        // protects that folder.
+        let newest = output_path(p.path(), "journeys", "new", "").unwrap();
+        std::fs::create_dir_all(newest.join("inner")).unwrap();
+        record_output(p.path(), "journeys", &newest, "mcp:journey", true);
+        record_output(
+            p.path(),
+            "journeys",
+            &newest.join("inner"),
+            "mcp:journey",
+            false,
+        );
+        assert!(newest.join("inner").exists());
     }
 
     #[test]
@@ -483,6 +568,37 @@ mod tests {
         );
         clear_running_app_if(p.path(), std::process::id(), "ws://b");
         assert!(read_running_app(p.path()).is_none());
+    }
+
+    #[test]
+    fn clearing_waits_for_the_lock_and_rereads_the_record() {
+        let p = project();
+        let app = |uri: &str| RunningApp {
+            project: p.path().display().to_string(),
+            device: None,
+            vm_service_uri: uri.into(),
+            app_id: None,
+            server_pid: std::process::id(),
+            started_at_unix: 1,
+            falcon_version: "t".into(),
+        };
+        write_running_app(p.path(), &app("ws://a")).unwrap();
+        // Server B holds the lock while it replaces A's record; A's clear,
+        // started meanwhile, must see B's record and leave it.
+        let lock = lock_running_app(p.path()).unwrap();
+        let root = p.path().to_path_buf();
+        let a =
+            std::thread::spawn(move || clear_running_app_if(&root, std::process::id(), "ws://a"));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!a.is_finished(), "clearing waits for the lock");
+        let json = serde_json::to_string(&app("ws://b")).unwrap();
+        std::fs::write(running_app_file(p.path()), json).unwrap();
+        drop(lock);
+        a.join().unwrap();
+        assert_eq!(
+            read_running_app(p.path()).map(|r| r.vm_service_uri),
+            Some("ws://b".into())
+        );
     }
 
     #[test]

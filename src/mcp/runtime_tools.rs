@@ -103,13 +103,14 @@ pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &
 }
 
 /// Record `path` in its project's output index, if it is inside one.
-pub fn record_output(path: &std::path::Path, kind: &str, tool: &str) {
+/// `managed`: Falcon chose the path (the caller gave none), so it may be pruned.
+pub fn record_output(path: &std::path::Path, kind: &str, tool: &str, managed: bool) {
     // project_root is canonical, so compare (and record) the path resolved
     // the same way; a relative `out` would otherwise never match.
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if let Some(root) = crate::project_data::project_root(&resolved) {
         if resolved.starts_with(crate::project_data::data_dir(&root)) {
-            crate::project_data::record_output(&root, kind, &resolved, tool);
+            crate::project_data::record_output(&root, kind, &resolved, tool, managed);
         }
     }
 }
@@ -202,6 +203,7 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
     let args: ScreenshotArgs = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid screenshot arguments: {}", e))?;
     let (uri, project) = resolve_target(args.attach.as_deref(), args.path.as_deref())?;
+    let managed = args.out.is_none();
     let out = args
         .out
         .as_deref()
@@ -209,7 +211,7 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
         .unwrap_or_else(|| default_output(&project, "screenshots", "screenshot", "png"));
 
     let report = capture(&uri, &project, &out, args.device.as_deref())?;
-    record_output(&out, "screenshots", "mcp:screenshot");
+    record_output(&out, "screenshots", "mcp:screenshot", managed);
     let mut result =
         serde_json::to_value(&report).map_err(|e| format!("Failed to encode report: {}", e))?;
     if args.include_image {

@@ -741,7 +741,7 @@ fn handle_analyze(
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REPORT));
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
     if let (Some(file), Some(project)) = (&organized, falcon::project_data::project_root(&path)) {
-        falcon::project_data::record_output(&project, "reports", file, "cli:check");
+        falcon::project_data::record_output(&project, "reports", file, "cli:check", true);
         eprintln!("Report written to {}", file.display());
     }
 
