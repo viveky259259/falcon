@@ -102,10 +102,22 @@ pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &
         .unwrap_or_else(|| temp_output(&format!("falcon-mcp-{kind}"), label, ext))
 }
 
-/// Record `path` in its project's output index, if it is inside one.
-/// `managed`: Falcon chose the path (the caller gave none), so it may be pruned.
-pub fn record_output(path: &std::path::Path, kind: &str, tool: &str, managed: bool) {
-    if let Err(e) = crate::project_data::record_output_at(path, kind, tool, managed) {
+/// Pin a path the caller chose before writing to it (see
+/// [`crate::project_data::pin_output_at`]); an error means don't write.
+pub fn pin_output(path: &std::path::Path, kind: &str, tool: &str) -> Result<(), String> {
+    crate::project_data::pin_output_at(path, kind, tool).map_err(|e| {
+        format!(
+            "Not writing to {}: it could not be recorded in the project's .falcon-data, \
+             so it would not be protected from pruning ({e})",
+            path.display()
+        )
+    })
+}
+
+/// Record an output Falcon placed itself (after writing it), so it can be
+/// listed and later pruned.
+pub fn record_managed(path: &std::path::Path, kind: &str, tool: &str) {
+    if let Err(e) = crate::project_data::record_output_at(path, kind, tool, true) {
         eprintln!(
             "falcon-mcp: could not index {} ({e}); nothing was pruned",
             path.display()
@@ -208,8 +220,13 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| default_output(&project, "screenshots", "screenshot", "png"));
 
+    if !managed {
+        pin_output(&out, "screenshots", "mcp:screenshot")?;
+    }
     let report = capture(&uri, &project, &out, args.device.as_deref())?;
-    record_output(&out, "screenshots", "mcp:screenshot", managed);
+    if managed {
+        record_managed(&out, "screenshots", "mcp:screenshot");
+    }
     let mut result =
         serde_json::to_value(&report).map_err(|e| format!("Failed to encode report: {}", e))?;
     if args.include_image {

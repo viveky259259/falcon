@@ -312,6 +312,9 @@ pub fn record_output(
     };
     let index = outputs_dir(project).join("index.jsonl");
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
+    // Recording and pruning are one step under the outputs lock, so a prune
+    // never runs between reading the index and a pin landing in it.
+    let _lock = lock_outputs(project)?;
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -359,6 +362,14 @@ fn resolve_folder(path: &Path) -> PathBuf {
     }
 }
 
+/// Pin a path the caller chose, *before* anything is written there: once
+/// this returns `Ok` no prune can delete it (or a Falcon folder holding it).
+/// On `Err` the caller must not write, since the output would be unprotected.
+/// Paths outside the project's `.falcon-data` need no pin.
+pub fn pin_output_at(path: &Path, kind: &str, tool: &str) -> io::Result<()> {
+    record_output_at(path, kind, tool, false)
+}
+
 /// Outputs that still exist, newest first, optionally of one kind.
 pub fn list_outputs(project: &Path, kind: Option<&str>) -> Vec<OutputRecord> {
     let mut records: Vec<OutputRecord> = read_index(project)
@@ -388,7 +399,25 @@ pub struct Pruned {
 
 /// Delete all but the newest `keep` of Falcon's own outputs of `kind`.
 pub fn prune_kind(project: &Path, kind: &str, keep: usize) -> Pruned {
-    prune_kind_except(project, kind, keep, None)
+    match lock_outputs(project) {
+        Ok(_lock) => prune_kind_except(project, kind, keep, None),
+        Err(e) => Pruned {
+            removed: 0,
+            failed: vec![(outputs_dir(project), format!("could not lock outputs: {e}"))],
+        },
+    }
+}
+
+/// The exclusive lock, across processes, that recording and pruning take.
+fn lock_outputs(project: &Path) -> io::Result<std::fs::File> {
+    let dir = ensure(project, "outputs")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("index.lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// Prune only what the index says Falcon placed itself (`managed`), directly
@@ -716,6 +745,35 @@ mod tests {
         assert_eq!(pruned.removed, 1, "only the untouched older journey goes");
         assert!(mine.exists(), "the unrecorded report survives");
         assert!(!dirs[1].exists() && dirs[2].exists());
+    }
+
+    #[test]
+    fn a_pinned_overwrite_survives_even_when_it_looks_unchanged() {
+        let p = project();
+        let shots: Vec<_> = (0..3)
+            .map(|i| {
+                let f = output_path(p.path(), "screenshots", &format!("s{i}"), "png").unwrap();
+                std::fs::write(&f, b"falcon").unwrap();
+                record_output(p.path(), "screenshots", &f, "mcp:screenshot", true).unwrap();
+                f
+            })
+            .collect();
+        // `-o` onto Falcon's oldest screenshot: pinned first, then a
+        // same-size write whose mtime is put back, as on a filesystem with
+        // coarse timestamps. Its fingerprint can't tell; the pin can.
+        let mtime = std::fs::metadata(&shots[0]).unwrap().modified().unwrap();
+        pin_output_at(&shots[0], "reports", "cli:check").unwrap();
+        std::fs::write(&shots[0], b"report").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&shots[0])
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let pruned = prune_kind(p.path(), "screenshots", 1);
+        assert_eq!(pruned.removed, 1, "{pruned:?}");
+        assert_eq!(std::fs::read(&shots[0]).unwrap(), b"report");
+        assert!(!shots[1].exists() && shots[2].exists());
     }
 
     #[test]

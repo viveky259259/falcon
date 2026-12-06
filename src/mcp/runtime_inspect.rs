@@ -433,6 +433,9 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
     let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
         super::runtime_tools::default_output(&project, "journeys", "journey", "")
     });
+    if !managed {
+        super::runtime_tools::pin_output(&output_dir, "journeys", "mcp:journey")?;
+    }
     let config = crate::runtime::journey::JourneyConfig {
         project_path: project,
         device: a.device,
@@ -464,7 +467,9 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .filter(|p| p.is_file())
         .take(a.max_images.min(10))
         .collect();
-    super::runtime_tools::record_output(&output_dir, "journeys", "mcp:journey", managed);
+    if managed {
+        super::runtime_tools::record_managed(&output_dir, "journeys", "mcp:journey");
+    }
     let mut v = encode(&report)?;
     if let Some(s) = steps_out {
         v["acted"] = s;
@@ -485,6 +490,9 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
             .unwrap_or_else(|| "verify".into());
         super::runtime_tools::default_output(std::path::Path::new(&a.path), "verify", &label, "")
     });
+    if !managed {
+        super::runtime_tools::pin_output(&output_dir, "verify", "mcp:verify")?;
+    }
     let timeout = a.timeout_secs.clamp(10, 1800);
     let config = crate::runtime::verify::VerifyConfig {
         physical_camera: a.physical_camera,
@@ -503,7 +511,9 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
     )?;
     let mut v = encode(&report)?;
     v["output_dir"] = json!(output_dir.display().to_string());
-    super::runtime_tools::record_output(&output_dir, "verify", "mcp:verify", managed);
+    if managed {
+        super::runtime_tools::record_managed(&output_dir, "verify", "mcp:verify");
+    }
     Ok(v)
 }
 

@@ -739,19 +739,26 @@ fn handle_analyze(
     let output = output
         .or_else(|| organized.clone())
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REPORT));
+    let writes_file = !matches!(format, OutputFormat::Console | OutputFormat::Json);
+    if organized.is_none() && writes_file {
+        // An explicit `-o` inside .falcon-data is pinned before it is written,
+        // so no prune can delete it or a Falcon folder that holds it.
+        falcon::project_data::pin_output_at(&output, "reports", "cli:check").map_err(|e| {
+            anyhow::anyhow!(
+                "not writing {}: it could not be recorded in .falcon-data, so it \
+                 would not be protected from pruning ({e})",
+                output.display()
+            )
+        })?;
+    }
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
-    let indexed = if let Some(file) = &organized {
+    if let Some(file) = &organized {
         eprintln!("Report written to {}", file.display());
-        falcon::project_data::record_output_at(file, "reports", "cli:check", true)
-    } else if !matches!(format, OutputFormat::Console | OutputFormat::Json) {
-        // An explicit `-o` inside .falcon-data is indexed as the caller's, so
-        // pruning never deletes it or a Falcon folder that holds it.
-        falcon::project_data::record_output_at(&output, "reports", "cli:check", false)
-    } else {
-        Ok(())
-    };
-    if let Err(e) = indexed {
-        eprintln!("warning: could not index the report in .falcon-data ({e}); nothing was pruned");
+        if let Err(e) = falcon::project_data::record_output_at(file, "reports", "cli:check", true) {
+            eprintln!(
+                "warning: could not index the report in .falcon-data ({e}); nothing was pruned"
+            );
+        }
     }
 
     // Auto-save snapshot for history tracking
