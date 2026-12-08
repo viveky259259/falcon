@@ -99,6 +99,11 @@ fn calls_declared_future(text: &str, declared: &std::collections::HashSet<String
 
 fn is_likely_future_call(text: &str) -> bool {
     let trimmed = text.trim_end_matches(';').trim();
+    // `super.initState()`, `super.dispose()`, ...: lifecycle hooks, never
+    // futures, though their names start like `init...`.
+    if trimmed.starts_with("super.") {
+        return false;
+    }
 
     let future_patterns = [
         "Future.delayed",
@@ -211,6 +216,23 @@ void main() {
     await tester.pump();
   });
   group('b', () {});
+}
+"#,
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn super_lifecycle_calls_are_not_futures() {
+        let issues = check(
+            r#"
+class _S extends State<W> {
+  Future<void> _load() async {}
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
 }
 "#,
         );

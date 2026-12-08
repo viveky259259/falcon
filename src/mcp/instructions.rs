@@ -26,7 +26,7 @@ when the user agrees to install).
 
 2. After every edit
    - lint_file {file_path} on each file you changed, or lint_diff {path} for everything \
-changed against a git ref.
+changed against a git ref (triage:true adds a verdict, must-fix bugs and checks by hand).
    - explain {rule} for any rule you think is wrong before you ignore it; say why in your report.
    - fix_safe {path} to preview mechanical fixes; apply the ones that are right, then lint again.
 

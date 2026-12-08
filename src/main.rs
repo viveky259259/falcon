@@ -1865,9 +1865,12 @@ fn handle_review(
         strictness,
         falcon::review::pr_review::ReviewStrictness::Quick
     ) {
-        report
-            .issues
-            .retain(|issue| issue.severity == Severity::Error);
+        // Quick keeps the bugs: rules whose own default is Error (a rule
+        // listed by name runs at Warning at most, so the configured
+        // severity can't tell them apart).
+        report.issues.retain(|issue| {
+            falcon::review::triage::impact(&issue.rule, issue.severity) == Severity::Error
+        });
     }
 
     let should_run_semantic = semantic || falcon::paths::has_package_config(&path);
@@ -1892,7 +1895,7 @@ fn handle_review(
         report.issues = bl.filter_new_issues_with_file_aliases(report.issues, &path, &aliases);
     }
 
-    render_review_report(&report, &path, format);
+    render_review_report(&report, &path, format, &changed_files);
     if !report.issues.is_empty() {
         process::exit(1);
     }
@@ -1922,8 +1925,30 @@ fn render_review_report(
     report: &falcon::reporters::AnalysisReport,
     path: &Path,
     format: ReviewFormat,
+    changed_files: &[PathBuf],
 ) {
     match format {
+        ReviewFormat::Review => {
+            let sources: Vec<(String, String)> = changed_files
+                .iter()
+                .filter_map(|f| {
+                    let full = if f.is_absolute() {
+                        f.clone()
+                    } else {
+                        path.join(f)
+                    };
+                    let text = std::fs::read_to_string(&full).ok()?;
+                    let rel = full
+                        .strip_prefix(path)
+                        .unwrap_or(&full)
+                        .display()
+                        .to_string();
+                    Some((rel, text))
+                })
+                .collect();
+            let triage = falcon::review::triage::triage(&report.issues, &sources, path);
+            print!("{}", falcon::review::triage::to_markdown(&triage));
+        }
         ReviewFormat::Gh => {
             print!(
                 "{}",

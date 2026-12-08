@@ -99,7 +99,7 @@ fn static_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "lint_diff".to_string(),
-            description: "Analyze only Dart files changed relative to a base git ref (default: origin/main).".to_string(),
+            description: "Analyze only Dart files changed relative to a base git ref (default: origin/main). With triage:true, also returns a review: a verdict, must-fix bugs, should-fix risks, style counts and checks to make by hand, plus Markdown ready to post.".to_string(),
             input_schema: lint_diff_input_schema(),
         },
         ToolDefinition {
@@ -572,7 +572,7 @@ fn execute_lint_diff(args: &Value) -> Result<Value, String> {
         })
         .collect();
 
-    Ok(serde_json::json!({
+    let mut out = serde_json::json!({
         "path": path,
         "base_ref": base_ref,
         "changed_file_count": changed_file_values.len(),
@@ -580,7 +580,32 @@ fn execute_lint_diff(args: &Value) -> Result<Value, String> {
         "issue_count": issues.len(),
         "changed_files": changed_file_values,
         "issues": issues
-    }))
+    });
+    if args.triage {
+        let sources: Vec<(String, String)> = changed_files
+            .iter()
+            .filter_map(|f| {
+                let full = if f.is_absolute() {
+                    f.clone()
+                } else {
+                    root.join(f)
+                };
+                let text = std::fs::read_to_string(&full).ok()?;
+                Some((
+                    full.strip_prefix(&root)
+                        .unwrap_or(&full)
+                        .display()
+                        .to_string(),
+                    text,
+                ))
+            })
+            .collect();
+        let triage = crate::review::triage::triage(&report.issues, &sources, &root);
+        let mut value = serde_json::to_value(&triage).map_err(|e| e.to_string())?;
+        value["markdown"] = serde_json::json!(crate::review::triage::to_markdown(&triage));
+        out["review"] = value;
+    }
+    Ok(out)
 }
 
 /// The Trust gate's actual condition, factored out so it can be tested as a
@@ -859,6 +884,41 @@ mod tests {
             "changed Dart file should be analyzed and report issues: {:?}",
             result
         );
+    }
+
+    #[test]
+    fn lint_diff_triage_returns_a_review() {
+        let repo = temp_git_repo();
+        let lib = repo.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("main.dart"), "class Good {}\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "initial"]);
+        std::fs::write(
+            lib.join("main.dart"),
+            "class Api {\n  final String apiKey = 'sk_live_abcdef1234567890';\n}\n",
+        )
+        .unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "add key"]);
+        let result = execute_lint_diff(&json!({
+            "path": repo.path().to_string_lossy(),
+            "base_ref": "HEAD~1",
+            "triage": true
+        }))
+        .unwrap();
+        let review = &result["review"];
+        assert_eq!(review["verdict"], "request_changes", "{result}");
+        assert!(review["must_fix"][0]["rule"] == "avoid-hardcoded-credentials");
+        assert!(review["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("## Falcon review: Request changes"));
+        let plain = execute_lint_diff(
+            &json!({"path": repo.path().to_string_lossy(), "base_ref": "HEAD~1"}),
+        )
+        .unwrap();
+        assert!(plain.get("review").is_none());
     }
 
     #[test]

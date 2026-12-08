@@ -9,7 +9,7 @@ Falcon finds candidates; the review decides which are real. A review that forwar
 
 ## Gather
 
-- Changed files only: `lint_diff {path, base_ref}` [`falcon review <path> --diff origin/main --format json`]. Default base is `origin/main`; use the PR's base branch.
+- Changed files only, triaged: `lint_diff {path, base_ref, triage: true}` [`falcon review <path> --diff origin/main --format review`]. It returns a verdict, `must_fix` (bugs: security, lifecycle, lost errors), `should_fix` (risks), style counts, `manual_checks`, and `markdown` ready to post. Default base is `origin/main`; use the PR's base branch.
 - Whole project, for context: `review {path, preset: "ai-generated"}` for agent-written code, otherwise the project's own config.
 - `score {path}` before and after when the change is large; report the delta and the dimension that moved.
 - `falcon review --semantic` also runs `dart analyze` and defers Falcon findings on the same line, which removes duplicates with the analyzer.

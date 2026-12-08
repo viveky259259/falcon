@@ -2296,6 +2296,8 @@ pub enum ReviewFormat {
     Gh,
     Json,
     Sarif,
+    /// Triaged Markdown review: verdict, must fix, should fix, style counts, checks by hand
+    Review,
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]
