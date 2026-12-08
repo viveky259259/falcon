@@ -93,6 +93,38 @@ pub fn png_images(paths: &[PathBuf]) -> Result<Value, String> {
     Ok(Value::Array(images))
 }
 
+/// Where an output of `kind` goes by default: the project's
+/// `.falcon-data/outputs/<kind>/` when `project` is (inside) a Flutter
+/// project, else a new path under the temp directory.
+pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &str) -> PathBuf {
+    crate::project_data::project_root(project)
+        .and_then(|root| crate::project_data::output_path(&root, kind, label, ext).ok())
+        .unwrap_or_else(|| temp_output(&format!("falcon-mcp-{kind}"), label, ext))
+}
+
+/// Pin a path the caller chose before writing to it (see
+/// [`crate::project_data::pin_output_at`]); an error means don't write.
+pub fn pin_output(path: &std::path::Path, kind: &str, tool: &str) -> Result<(), String> {
+    crate::project_data::pin_output_at(path, kind, tool).map_err(|e| {
+        format!(
+            "Not writing to {}: it could not be recorded in the project's .falcon-data, \
+             so it would not be protected from pruning ({e})",
+            path.display()
+        )
+    })
+}
+
+/// Record an output Falcon placed itself (after writing it), so it can be
+/// listed and later pruned.
+pub fn record_managed(path: &std::path::Path, kind: &str, tool: &str) {
+    if let Err(e) = crate::project_data::record_output_at(path, kind, tool, true) {
+        eprintln!(
+            "falcon-mcp: could not index {} ({e}); nothing was pruned",
+            path.display()
+        );
+    }
+}
+
 /// A new file path under the temp directory, e.g. for a screenshot.
 pub fn temp_output(dir: &str, prefix: &str, ext: &str) -> PathBuf {
     let stamp = SystemTime::now()
@@ -181,13 +213,20 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
     let args: ScreenshotArgs = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid screenshot arguments: {}", e))?;
     let (uri, project) = resolve_target(args.attach.as_deref(), args.path.as_deref())?;
+    let managed = args.out.is_none();
     let out = args
         .out
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-screenshots", "screenshot", "png"));
+        .unwrap_or_else(|| default_output(&project, "screenshots", "screenshot", "png"));
 
+    if !managed {
+        pin_output(&out, "screenshots", "mcp:screenshot")?;
+    }
     let report = capture(&uri, &project, &out, args.device.as_deref())?;
+    if managed {
+        record_managed(&out, "screenshots", "mcp:screenshot");
+    }
     let mut result =
         serde_json::to_value(&report).map_err(|e| format!("Failed to encode report: {}", e))?;
     if args.include_image {

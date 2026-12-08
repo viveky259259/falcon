@@ -95,9 +95,11 @@ pub enum Commands {
         #[arg(short, long, default_value = "console")]
         format: OutputFormat,
 
-        /// Output file path (for file-based formats)
-        #[arg(short, long, default_value = "falcon-report.html")]
-        output: PathBuf,
+        /// Output file path (for file-based formats). Defaults to the
+        /// project's .falcon-data/outputs/reports/, or falcon-report.html
+        /// outside a Flutter project
+        #[arg(short, long)]
+        output: Option<PathBuf>,
 
         /// Path to falcon.yaml config
         #[arg(short, long)]
@@ -1205,6 +1207,13 @@ pub enum Commands {
         action: SessionAction,
     },
 
+    /// List or prune the screenshots, journeys, verify evidence and reports Falcon kept for a project
+    #[command(name = "outputs", display_order = 9)]
+    Outputs {
+        #[command(subcommand)]
+        action: OutputsAction,
+    },
+
     /// Post analysis results as a GitHub PR comment
     #[command(name = "pr-comment", display_order = 5)]
     PrComment {
@@ -2020,6 +2029,31 @@ pub enum SkillsAction {
         /// Overwrite skill files that differ from this Falcon's (older skills or local edits)
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OutputsAction {
+    /// List kept outputs, newest first
+    List {
+        /// Flutter project
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Only this kind: screenshots, journeys, verify or reports
+        #[arg(long)]
+        kind: Option<String>,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete all but the newest outputs of each kind
+    Prune {
+        /// Flutter project
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// How many to keep per kind
+        #[arg(long, default_value_t = 10)]
+        keep: usize,
     },
 }
 

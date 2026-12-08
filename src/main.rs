@@ -623,7 +623,7 @@ fn handle_screenshot(
 fn handle_analyze(
     path: PathBuf,
     format: OutputFormat,
-    output: PathBuf,
+    output: Option<PathBuf>,
     config: Option<PathBuf>,
     since: Option<String>,
     baseline: Option<PathBuf>,
@@ -730,7 +730,36 @@ fn handle_analyze(
         project_path: report.project_path,
     };
 
+    // Only when the user didn't choose a file: an explicit `-o`, even
+    // `-o falcon-report.html`, is written exactly there.
+    let organized = match &output {
+        Some(_) => None,
+        None => organized_report_path(&path, &format)?,
+    };
+    let output = output
+        .or_else(|| organized.clone())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_REPORT));
+    let writes_file = !matches!(format, OutputFormat::Console | OutputFormat::Json);
+    if organized.is_none() && writes_file {
+        // An explicit `-o` inside .falcon-data is pinned before it is written,
+        // so no prune can delete it or a Falcon folder that holds it.
+        falcon::project_data::pin_output_at(&output, "reports", "cli:check").map_err(|e| {
+            anyhow::anyhow!(
+                "not writing {}: it could not be recorded in .falcon-data, so it \
+                 would not be protected from pruning ({e})",
+                output.display()
+            )
+        })?;
+    }
     get_reporter(&format, &output).try_report_analysis(&final_report)?;
+    if let Some(file) = &organized {
+        eprintln!("Report written to {}", file.display());
+        if let Err(e) = falcon::project_data::record_output_at(file, "reports", "cli:check", true) {
+            eprintln!(
+                "warning: could not index the report in .falcon-data ({e}); nothing was pruned"
+            );
+        }
+    }
 
     // Auto-save snapshot for history tracking
     let snap_root = if path.is_dir() {
@@ -3728,6 +3757,29 @@ fn issue_to_json(issue: &falcon::reporters::Issue) -> serde_json::Value {
         "line": issue.line,
         "column": issue.column,
     })
+}
+
+/// The report file outside a Flutter project, when `-o` isn't given.
+const DEFAULT_REPORT: &str = "falcon-report.html";
+
+/// Where a file-based report goes when `-o` isn't given and `path` is a
+/// Flutter project: the project's `.falcon-data/outputs/reports/`.
+fn organized_report_path(path: &Path, format: &OutputFormat) -> anyhow::Result<Option<PathBuf>> {
+    let ext = match format {
+        OutputFormat::Console | OutputFormat::Json => return Ok(None),
+        OutputFormat::Html => "html",
+        OutputFormat::Sarif => "sarif",
+        OutputFormat::Checkstyle => "xml",
+        OutputFormat::Codeclimate | OutputFormat::Gitlab | OutputFormat::Sonar => "json",
+    };
+    let Some(project) = falcon::project_data::project_root(path) else {
+        return Ok(None);
+    };
+    // A project was found: write there or fail, never fall back to the
+    // current directory (which could overwrite an unrelated report).
+    let file = falcon::project_data::output_path(&project, "reports", "check", ext)
+        .map_err(|e| anyhow::anyhow!("could not prepare .falcon-data/outputs/reports: {e}"))?;
+    Ok(Some(file))
 }
 
 fn get_reporter(format: &OutputFormat, output: &Path) -> Box<dyn Reporter> {
