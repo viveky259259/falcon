@@ -229,13 +229,8 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
     match name {
         "run_app" => run(execute_run_app),
         "stop_app" => run(|args| {
-            parse::<serde_json::Map<String, Value>>("stop_app", args).and_then(|m| {
-                if m.is_empty() {
-                    Ok(app_session::stop_app())
-                } else {
-                    Err("Invalid stop_app arguments: it takes none".to_string())
-                }
-            })
+            let a: StopArgs = parse("stop_app", args)?;
+            app_session::stop_app(a.path.as_deref().map(std::path::Path::new))
         }),
         "reload" => run(execute_reload),
         "widget_tree" => run(execute_widget_tree),
@@ -248,6 +243,13 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopArgs {
+    #[serde(default)]
+    path: Option<String>,
+}
+
 fn execute_run_app(args: &Value) -> Result<Value, String> {
     app_session::run_app(parse("run_app", args)?)
 }
@@ -255,7 +257,9 @@ fn execute_run_app(args: &Value) -> Result<Value, String> {
 fn execute_reload(args: &Value) -> Result<Value, String> {
     let a: ReloadArgs = parse("reload", args)?;
     if a.attach.is_none() {
-        if let Some(result) = app_session::hot_reload(a.full_restart) {
+        if let Some(result) =
+            app_session::hot_reload(a.path.as_deref().map(std::path::Path::new), a.full_restart)
+        {
             return result;
         }
     }
@@ -314,8 +318,9 @@ fn execute_logs(args: &Value) -> Result<Value, String> {
     let a: LogsArgs = parse("logs", args)?;
     let limit = a.limit.clamp(1, 2000);
     if a.attach.is_none() {
-        if let Some(v) = app_session::session_logs(a.since, a.errors_only, limit) {
-            return Ok(v);
+        let project = a.path.as_deref().map(std::path::Path::new);
+        if let Some(v) = app_session::session_logs(project, a.since, a.errors_only, limit) {
+            return v;
         }
     }
     let (uri, _) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;

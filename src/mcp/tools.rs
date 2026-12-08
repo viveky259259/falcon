@@ -370,7 +370,7 @@ fn execute_check_file(args: &Value) -> Result<Value, String> {
         }));
     }
 
-    let cache = use_cache.then(McpCache::new);
+    let cache = use_cache.then(|| McpCache::for_file(&file_path));
     if let Some(cache) = &cache {
         if let Some(value) = cache.load_lint_file(&file_path, &source) {
             return Ok(value);

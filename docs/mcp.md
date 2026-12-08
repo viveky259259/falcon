@@ -252,8 +252,11 @@ Known limits:
 
 ### Which app they target
 
-`run_app` starts `flutter run --machine` and keeps it alive across calls (one
-app per server). Every other running-app tool uses that app by default. To use
+Each project runs its own app: `run_app` for a second project starts alongside the first, and tools pick one with `path` (required once more than one runs). A running app is recorded in `<project>/.falcon-data/runtime/app.json`, so other Falcon processes can attach to it. See [project data](project-data.md).
+
+`run_app` starts `flutter run --machine` and keeps it alive across calls, one
+app per project. Every other running-app tool uses the running app by default,
+or the one for `path` when several run. To use
 an app you started yourself, pass `attach` with the VM Service URI that
 `flutter run` prints; `path` names the project when it can't be inferred.
 
@@ -262,8 +265,8 @@ an app you started yourself, pass `attach` with the VM Service URI that
 ```
 
 `run_app` returns once the app is up, or fails with the end of the build
-output. Calling it again for the same project returns the running app;
-another project is refused until `stop_app`. Set `device` to `flutter-tester`
+output. Calling it again for the same project returns the running app; another
+project starts alongside it. Set `device` to `flutter-tester`
 for a headless run that needs no simulator or emulator. When the MCP server
 exits, it stops the app.
 
