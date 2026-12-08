@@ -31,4 +31,7 @@ async fn lsp_main() {
     let (service, socket) = LspService::new(FalconLspServer::new);
 
     Server::new(stdin, stdout, socket).serve(service).await;
+    // `serve` returns when stdin closes; the runtime's blocking stdin reader
+    // would otherwise keep the process alive while it shuts down.
+    std::process::exit(0);
 }
