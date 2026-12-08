@@ -15,6 +15,9 @@ include = [
     "/LICENSE",
     "/src/**/*.rs",
     "/src/**/*.swift",
+    # Agent skills embedded by src/agents/skills.rs (`falcon x agents skills`).
+    "/plugin/skills/**/SKILL.md",
+    "/plugin/.claude-plugin/plugin.json",
     "/tests/**",
     # Falcon's own output from analysing fixtures; `include` ignores .gitignore,
     # so without this it ships in the crate and makes `cargo publish` refuse.

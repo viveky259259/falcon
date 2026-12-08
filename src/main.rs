@@ -2850,6 +2850,44 @@ fn handle_agents(action: AgentsAction) -> Result<()> {
             );
             println!();
         }
+        AgentsAction::Skills { action } => handle_skills(action)?,
+    }
+    Ok(())
+}
+
+fn handle_skills(action: cli_args::SkillsAction) -> Result<()> {
+    use falcon::agents::skills::{self, Agent};
+    match action {
+        cli_args::SkillsAction::List => {
+            for skill in skills::SKILLS {
+                println!("{}\n  {}\n", skill.name.bold(), skill.description());
+            }
+        }
+        cli_args::SkillsAction::Install { path, agent, force } => {
+            let agents = Agent::parse_list(&agent).ok_or_else(|| {
+                anyhow::anyhow!("unknown --agent '{agent}': use claude, codex or all")
+            })?;
+            let report = skills::install(&path, &agents, force)?;
+            for f in &report.written {
+                println!("  {} {}", "✓".green(), f.display());
+            }
+            for f in &report.unchanged {
+                println!("  {} {} (up to date)", "·".dimmed(), f.display());
+            }
+            for f in &report.skipped {
+                println!(
+                    "  {} {} (differs — kept; pass --force to replace)",
+                    "!".yellow(),
+                    f.display()
+                );
+            }
+            println!(
+                "\n  written: {}, up to date: {}, kept: {}",
+                report.written.len(),
+                report.unchanged.len(),
+                report.skipped.len()
+            );
+        }
     }
     Ok(())
 }

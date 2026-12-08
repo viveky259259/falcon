@@ -160,6 +160,18 @@ Every MCP call is recorded under `.falcon-data/sessions/`. `falcon x session rep
 
 Falcon runs the app, sends taps and text, returns the logs, reloads and runs tests. It does not write the fix: the agent does, with its own editing tools. The evidence page lists what one recorded run does and does not show.
 
+### Agent skills
+
+Falcon ships skills that teach an agent how to use it well: `falcon-setup`, `falcon-dev-loop` (build a feature with Falcon checking each step), `falcon-review` (triage findings into bugs, risks, style and false positives), `falcon-verify-app` (drive the app by key and keep evidence) and `falcon-performance` (memory with GC, rebuilds, jank, benchmarks).
+
+In Claude Code, install them with the MCP server as a plugin (the `falcon` binaries must be installed):
+
+```
+/plugin install falcon --marketplace viveky259259/falcon
+```
+
+For any project and other agents, write them into the repo: `falcon x agents skills install .` creates `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex and other agents that read it). See [docs/skills.md](docs/skills.md).
+
 ## CI/CD Integration
 
 ### GitHub Actions

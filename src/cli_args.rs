@@ -1995,6 +1995,32 @@ pub enum AgentsAction {
         #[arg(long)]
         force: bool,
     },
+    /// List or install the agent skills that ship with Falcon
+    Skills {
+        #[command(subcommand)]
+        action: SkillsAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SkillsAction {
+    /// List the skills this Falcon ships
+    List,
+    /// Write the skills into a project for Claude Code (.claude/skills) and/or
+    /// Codex-style agents (.agents/skills)
+    Install {
+        /// Project root
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// Which agents: claude, codex or all
+        #[arg(long, default_value = "all")]
+        agent: String,
+
+        /// Overwrite skill files that differ from this Falcon's (older skills or local edits)
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
