@@ -113,6 +113,7 @@ class Falcon < Formula
   def install
     package_dir = Dir["falcon-#{version}-macos-*"].first
     bin.install "#{package_dir}/falcon"
+    bin.install "#{package_dir}/falcon-flutter" if File.exist?("#{package_dir}/falcon-flutter")
     bin.install "#{package_dir}/falcon-lsp"
     bin.install "#{package_dir}/falcon-mcp"
     prefix.install "#{package_dir}/README.md" if File.exist?("#{package_dir}/README.md")

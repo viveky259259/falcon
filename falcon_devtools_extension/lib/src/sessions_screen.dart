@@ -146,7 +146,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   lines: [
                     'falcon-mcp serves its session here while an agent is using it, so this tab updates live.',
                     'Sessions need Falcon 0.8.0 or later; check with: falcon --version',
-                    'To look at earlier sessions, run in your project:',
+                    'To look at earlier sessions, run in your project (as falcon-flutter if another tool named falcon comes first on your PATH):',
                   ],
                   command: 'falcon x session serve .',
                 ),

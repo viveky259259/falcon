@@ -114,7 +114,7 @@ jobs:
           pkg="falcon-${version}-windows-x64"
           out="$(cygpath -u "${RUNNER_TEMP}")/pkg"
           mkdir -p "${out}/${pkg}"
-          for bin in falcon falcon-lsp falcon-mcp; do
+          for bin in falcon falcon-flutter falcon-lsp falcon-mcp; do
             cp "target/debug/${bin}.exe" "${out}/${pkg}/"
           done
           (cd "${out}" && 7z a -tzip -mx1 "${pkg}.zip" "${pkg}" >/dev/null && sha256sum "${pkg}.zip" > SHA256SUMS)
@@ -131,7 +131,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $out = & (Join-Path $dir 'falcon.exe') --version
           if ($out -notmatch [regex]::Escape($env:FALCON_VERSION)) { throw "unexpected version: $out" }
-          foreach ($bin in 'falcon-lsp', 'falcon-mcp') {
+          foreach ($bin in 'falcon-flutter', 'falcon-lsp', 'falcon-mcp') {
             if (-not (Test-Path (Join-Path $dir "$bin.exe"))) { throw "$bin.exe was not installed" }
           }
 

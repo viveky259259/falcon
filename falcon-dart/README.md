@@ -14,7 +14,7 @@ dart pub global activate falcon_cli
 > ```bash
 > curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/install.sh | sh
 > ```
-> or, with Rust installed, `cargo install falcon-flutter`. The wrapper looks in `$FALCON_BIN`, `~/.local/bin`, `~/.cargo/bin` and then `PATH`.
+> or, with Rust installed, `cargo install falcon-flutter`. The wrapper looks in `$FALCON_BIN`, `~/.local/bin`, `~/.cargo/bin` and then `PATH`. In each folder it runs `falcon-flutter` if present, else `falcon` only when `falcon-mcp` is beside it: another Dart linter, [Dart Falcon](https://github.com/JacobDevelops/dart_falcon), also installs a `falcon` binary. The wrapper is available as both `falcon` and `falcon-flutter`.
 
 ## Quick Start
 

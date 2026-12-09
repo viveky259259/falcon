@@ -6,8 +6,14 @@
 
 set -e
 
-if ! command -v falcon &> /dev/null; then
-    echo "falcon: not found. Install with: cargo install falcon"
+# falcon-flutter is the same CLI under a name no other tool uses (another Dart
+# linter also installs a `falcon`); fall back to `falcon` for Falcon 0.8.0.
+if command -v falcon-flutter > /dev/null 2>&1; then
+    FALCON=falcon-flutter
+elif command -v falcon > /dev/null 2>&1; then
+    FALCON=falcon
+else
+    echo "falcon: not found. Install with: cargo install falcon-flutter"
     exit 0
 fi
 
@@ -19,7 +25,7 @@ fi
 
 echo "falcon: analyzing $(echo "$STAGED_DART" | wc -l | tr -d ' ') staged Dart file(s)..."
 
-falcon analyze . --since HEAD --fail-on error 2>&1
+"$FALCON" analyze . --since HEAD --fail-on error 2>&1
 
 EXIT_CODE=$?
 
