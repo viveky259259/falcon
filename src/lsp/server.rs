@@ -5,6 +5,8 @@ use crate::rules::RuleRegistry;
 use dashmap::DashMap;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
@@ -17,59 +19,106 @@ use tower_lsp::{Client, LanguageServer};
 pub const CMD_FIX_ALL: &str = "falcon.server.fixAll";
 pub const CMD_ANALYZE: &str = "falcon.server.analyze";
 
-/// Pre-0.7 command ids, still accepted so older clients keep working.
+/// Command ids from falcon-lsp 0.7.0 and earlier, still accepted so older
+/// clients keep working.
 const LEGACY_CMD_FIX_ALL: &str = "falcon.fixAll";
 const LEGACY_CMD_ANALYZE: &str = "falcon.analyze";
 
-/// Quiet period after a `didChange` before analysis starts. A burst of
-/// keystrokes collapses into one analysis of the final text.
-pub const CHANGE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+/// The longest a changed document waits before it is analysed. Editors send
+/// the whole document on every keystroke; analysing each one of a burst
+/// wastes work and delays the result that matters, the last.
+const MAX_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// How long to wait after an edit: as long as the document's last analysis
+/// took. A cheap file is analysed at once; an expensive one waits long
+/// enough for a burst of keystrokes to collapse into one analysis.
+fn debounce_for(last_analysis: Option<Duration>) -> Duration {
+    last_analysis.unwrap_or(Duration::ZERO).min(MAX_DEBOUNCE)
+}
 
 pub struct FalconLspServer {
     pub client: Client,
-    pub config: tokio::sync::RwLock<FalconConfig>,
-    pub documents: DashMap<Url, String>,
-    pub diagnostics_cache: DashMap<Url, Vec<Diagnostic>>,
-    /// Latest LSP document version seen per open document; older
-    /// `didChange` notifications that arrive late are ignored.
-    versions: DashMap<Url, i32>,
-    /// Bumped on every event that makes earlier analysis results outdated
-    /// (open, change, save, close, re-analyze). A result is published only
-    /// if its generation is still current when analysis finishes.
+    state: Arc<State>,
+}
+
+/// Shared with the debounced analysis tasks.
+struct State {
+    config: tokio::sync::RwLock<(FalconConfig, Arc<RuleRegistry>)>,
+    documents: DashMap<Url, String>,
+    diagnostics_cache: DashMap<Url, Vec<Diagnostic>>,
+    /// Bumped on every edit; an analysis publishes only if its generation
+    /// is still the latest, so a superseded result is never shown.
     generations: DashMap<Url, u64>,
+    /// How long each document's last analysis took.
+    costs: DashMap<Url, Duration>,
+    /// Latest LSP document version seen per open document; a `didChange`
+    /// older than it arrived late and is ignored.
+    versions: DashMap<Url, i32>,
+}
+
+fn registry_for(config: &FalconConfig) -> Arc<RuleRegistry> {
+    let mut registry = RuleRegistry::new();
+    registry.register_defaults(config);
+    Arc::new(registry)
 }
 
 impl FalconLspServer {
     pub fn new(client: Client) -> Self {
+        let config = FalconConfig::default();
+        let registry = registry_for(&config);
         Self {
             client,
-            config: tokio::sync::RwLock::new(FalconConfig::default()),
-            documents: DashMap::new(),
-            diagnostics_cache: DashMap::new(),
-            versions: DashMap::new(),
-            generations: DashMap::new(),
+            state: Arc::new(State {
+                config: tokio::sync::RwLock::new((config, registry)),
+                documents: DashMap::new(),
+                diagnostics_cache: DashMap::new(),
+                generations: DashMap::new(),
+                costs: DashMap::new(),
+                versions: DashMap::new(),
+            }),
         }
     }
 
-    fn bump_generation(&self, uri: &Url) -> u64 {
-        let mut entry = self.generations.entry(uri.clone()).or_insert(0);
+    /// Record a new version of `uri` and return its generation.
+    fn bump(&self, uri: &Url) -> u64 {
+        let mut entry = self.state.generations.entry(uri.clone()).or_insert(0);
         *entry += 1;
         *entry
     }
 
-    fn is_current(&self, uri: &Url, generation: u64) -> bool {
-        self.generations.get(uri).map(|g| *g) == Some(generation)
+    /// Analyse now (open, save, explicit requests).
+    async fn analyze_and_publish(&self, uri: &Url, source: &str) {
+        let generation = self.bump(uri);
+        analyze(
+            self.client.clone(),
+            Arc::clone(&self.state),
+            uri.clone(),
+            source.to_string(),
+            generation,
+        )
+        .await;
     }
 
-    /// Analyze `source` off the async runtime so other requests (code
-    /// actions, new changes) are served while a large file is analyzed.
+    /// Analyse once typing pauses (see [`debounce_for`]).
+    fn analyze_debounced(&self, uri: Url, source: String) {
+        let generation = self.bump(&uri);
+        let wait = debounce_for(self.state.costs.get(&uri).map(|c| *c));
+        let client = self.client.clone();
+        let state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            analyze(client, state, uri, source, generation).await;
+        });
+    }
+
+    /// Analyse `source` without publishing, for requests that need
+    /// diagnostics matching the current text (cached ones may describe an
+    /// older version while a change waits out its debounce).
     async fn compute_diagnostics(&self, uri: &Url, source: &str) -> Vec<Diagnostic> {
+        let (config, registry) = self.state.config.read().await.clone();
         let file_path = uri_to_path(uri);
-        let config = self.config.read().await.clone();
         let source = source.to_string();
         tokio::task::spawn_blocking(move || {
-            let mut registry = RuleRegistry::new();
-            registry.register_defaults(&config);
             let issues = analyze_source(&source, &file_path, &config, &registry);
             issues_to_diagnostics_with_source(&issues, &source)
         })
@@ -77,31 +126,41 @@ impl FalconLspServer {
         .unwrap_or_default()
     }
 
-    /// Analyze now and publish, superseding any pending analysis.
-    async fn analyze_and_publish(&self, uri: &Url, source: &str) {
-        let generation = self.bump_generation(uri);
-        self.publish_if_current(uri, source, generation).await;
-    }
-
-    async fn publish_if_current(&self, uri: &Url, source: &str, generation: u64) {
-        let diagnostics = self.compute_diagnostics(uri, source).await;
-        // A newer edit (or a close) arrived while analyzing: drop this result.
-        if !self.is_current(uri, generation) {
-            return;
-        }
-        self.diagnostics_cache
-            .insert(uri.clone(), diagnostics.clone());
-        self.client
-            .publish_diagnostics(uri.clone(), diagnostics, None)
-            .await;
-    }
-
     async fn try_load_config(&self, workspace_path: &std::path::Path) {
         if let Ok(config) = FalconConfig::load(workspace_path) {
-            let mut cfg = self.config.write().await;
-            *cfg = config;
+            let registry = registry_for(&config);
+            *self.state.config.write().await = (config, registry);
         }
     }
+}
+
+fn is_current(state: &State, uri: &Url, generation: u64) -> bool {
+    state.generations.get(uri).is_some_and(|g| *g == generation)
+}
+
+/// Analyse `source` off the async workers and publish the diagnostics,
+/// unless a newer version of the document arrived in the meantime.
+async fn analyze(client: Client, state: Arc<State>, uri: Url, source: String, generation: u64) {
+    if !is_current(&state, &uri, generation) {
+        return;
+    }
+    let (config, registry) = state.config.read().await.clone();
+    let file_path = uri_to_path(&uri);
+    let started = std::time::Instant::now();
+    let analysed = tokio::task::spawn_blocking(move || {
+        let issues = analyze_source(&source, &file_path, &config, &registry);
+        issues_to_diagnostics_with_source(&issues, &source)
+    })
+    .await;
+    state.costs.insert(uri.clone(), started.elapsed());
+    let Ok(diagnostics) = analysed else { return };
+    if !is_current(&state, &uri, generation) {
+        return;
+    }
+    state
+        .diagnostics_cache
+        .insert(uri.clone(), diagnostics.clone());
+    client.publish_diagnostics(uri, diagnostics, None).await;
 }
 
 #[tower_lsp::async_trait]
@@ -158,6 +217,13 @@ impl LanguageServer for FalconLspServer {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        // After shutdown the only valid message is `exit`, but tower-lsp only
+        // stops serving when stdin closes, so a client that sends `exit` and
+        // waits would wait forever. Exit shortly after answering instead.
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::process::exit(0);
+        });
         Ok(())
     }
 
@@ -169,8 +235,9 @@ impl LanguageServer for FalconLspServer {
             return;
         }
 
-        self.documents.insert(uri.clone(), source.clone());
-        self.versions
+        self.state.documents.insert(uri.clone(), source.clone());
+        self.state
+            .versions
             .insert(uri.clone(), params.text_document.version);
         self.analyze_and_publish(&uri, &source).await;
     }
@@ -182,24 +249,18 @@ impl LanguageServer for FalconLspServer {
         if !uri.as_str().ends_with(".dart") {
             return;
         }
-
-        let Some(change) = params.content_changes.into_iter().last() else {
-            return;
-        };
         // Ignore a change that arrives after a newer one.
-        if self.versions.get(&uri).is_some_and(|v| *v > version) {
+        if self.state.versions.get(&uri).is_some_and(|v| *v > version) {
             return;
         }
-        self.versions.insert(uri.clone(), version);
-        self.documents.insert(uri.clone(), change.text.clone());
 
-        let generation = self.bump_generation(&uri);
-        tokio::time::sleep(CHANGE_DEBOUNCE).await;
-        if !self.is_current(&uri, generation) {
-            return; // superseded by a later keystroke during the quiet period
+        if let Some(change) = params.content_changes.into_iter().last() {
+            self.state.versions.insert(uri.clone(), version);
+            self.state
+                .documents
+                .insert(uri.clone(), change.text.clone());
+            self.analyze_debounced(uri, change.text);
         }
-        self.publish_if_current(&uri, &change.text, generation)
-            .await;
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
@@ -210,9 +271,9 @@ impl LanguageServer for FalconLspServer {
         }
 
         if let Some(source) = params.text {
-            self.documents.insert(uri.clone(), source.clone());
+            self.state.documents.insert(uri.clone(), source.clone());
             self.analyze_and_publish(&uri, &source).await;
-        } else if let Some(source) = self.documents.get(&uri) {
+        } else if let Some(source) = self.state.documents.get(&uri) {
             let source = source.clone();
             self.analyze_and_publish(&uri, &source).await;
         }
@@ -220,19 +281,18 @@ impl LanguageServer for FalconLspServer {
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let uri = params.text_document.uri;
-        // Removing the generation makes any in-flight analysis stale, so it
-        // cannot re-publish diagnostics for a closed file.
-        self.generations.remove(&uri);
-        self.versions.remove(&uri);
-        self.documents.remove(&uri);
-        self.diagnostics_cache.remove(&uri);
+        self.state.documents.remove(&uri);
+        self.state.diagnostics_cache.remove(&uri);
+        self.state.generations.remove(&uri);
+        self.state.costs.remove(&uri);
+        self.state.versions.remove(&uri);
         self.client.publish_diagnostics(uri, Vec::new(), None).await;
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = &params.text_document.uri;
 
-        let source = match self.documents.get(uri) {
+        let source = match self.state.documents.get(uri) {
             Some(s) => s.clone(),
             None => return Ok(None),
         };
@@ -257,9 +317,7 @@ impl LanguageServer for FalconLspServer {
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
         match params.command.as_str() {
             CMD_ANALYZE | LEGACY_CMD_ANALYZE => {
-                for entry in self.documents.iter() {
-                    let uri = entry.key().clone();
-                    let source = entry.value().clone();
+                for (uri, source) in self.open_documents() {
                     self.analyze_and_publish(&uri, &source).await;
                 }
                 self.client
@@ -267,14 +325,10 @@ impl LanguageServer for FalconLspServer {
                     .await;
             }
             CMD_FIX_ALL | LEGACY_CMD_FIX_ALL => {
-                let documents: Vec<_> = self
-                    .documents
-                    .iter()
-                    .map(|entry| (entry.key().clone(), entry.value().clone()))
-                    .collect();
+                let documents = self.open_documents();
                 let mut changes = std::collections::HashMap::new();
                 for (uri, source) in documents {
-                    // Analyze the current text rather than reading the cache:
+                    // Analyse the current text rather than reading the cache:
                     // during the debounce window cached ranges may describe
                     // an older version, and edits must match this text.
                     let diagnostics = self.compute_diagnostics(&uri, &source).await;
@@ -322,11 +376,20 @@ impl LanguageServer for FalconLspServer {
             }
         }
 
-        for entry in self.documents.iter() {
-            let uri = entry.key().clone();
-            let source = entry.value().clone();
+        for (uri, source) in self.open_documents() {
             self.analyze_and_publish(&uri, &source).await;
         }
+    }
+}
+
+impl FalconLspServer {
+    /// A snapshot of the open documents, so no map lock is held across awaits.
+    fn open_documents(&self) -> Vec<(Url, String)> {
+        self.state
+            .documents
+            .iter()
+            .map(|e| (e.key().clone(), e.value().clone()))
+            .collect()
     }
 }
 
@@ -337,4 +400,19 @@ fn uri_to_path(uri: &Url) -> PathBuf {
 
 fn uri_to_path_opt(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debounce_follows_the_last_analysis_cost_up_to_a_cap() {
+        assert_eq!(debounce_for(None), Duration::ZERO);
+        assert_eq!(
+            debounce_for(Some(Duration::from_millis(12))),
+            Duration::from_millis(12)
+        );
+        assert_eq!(debounce_for(Some(Duration::from_secs(2))), MAX_DEBOUNCE);
+    }
 }

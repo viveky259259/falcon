@@ -10,6 +10,7 @@
 
 pub mod features;
 pub mod render;
+pub mod skills;
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};

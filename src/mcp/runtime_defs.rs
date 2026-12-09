@@ -54,8 +54,8 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
         ),
         def(
             "stop_app",
-            "Stop the app started by run_app.",
-            json!({ "$schema": JSON_SCHEMA_DRAFT_07, "type": "object", "additionalProperties": false, "properties": {} }),
+            "Stop the app started by run_app. With apps running for several projects, pass `path` to choose one.",
+            json!({ "$schema": JSON_SCHEMA_DRAFT_07, "type": "object", "additionalProperties": false, "properties": { "path": { "type": "string", "description": "Flutter project whose app to stop (needed only when several run)" } } }),
         ),
         def(
             "reload",
@@ -123,7 +123,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
                     "duration_secs": { "type": "integer", "default": 15, "description": "Max 120" },
                     "steps": super::interact_tool::steps_schema("while recording, starting 0.5 s in, so the journey captures a flow"),
                     "interval_secs": { "type": "integer", "default": 3, "description": "Seconds between screenshots" },
-                    "output_dir": { "type": "string", "description": "Defaults to a new temp directory" },
+                    "output_dir": { "type": "string", "description": "Defaults to a new folder in the project's .falcon-data/outputs/journeys/" },
                     "max_images": { "type": "integer", "default": 4, "description": "Most new-screen screenshots to return inline (max 10)" }
                 }),
                 &[],
@@ -141,7 +141,7 @@ fn observe_definitions() -> Vec<ToolDefinition> {
                     "target": { "type": "string", "description": "Test file inside integration_test/, e.g. integration_test/login_test.dart" },
                     "device": { "type": "string", "description": "Exact device id; never falls back to another device" },
                     "timeout_secs": { "type": "integer", "default": 180, "description": "Deadline in seconds, device discovery included" },
-                    "output_dir": { "type": "string", "description": "New directory for evidence; defaults to a temp directory" },
+                    "output_dir": { "type": "string", "description": "New directory for evidence; defaults to a new folder in the project's .falcon-data/outputs/verify/" },
                     "physical_camera": { "type": "boolean", "default": false, "description": "Require a physical iOS/Android device (for camera tests)" }
                 },
                 "required": ["target", "device"]

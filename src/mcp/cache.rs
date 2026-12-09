@@ -47,6 +47,22 @@ impl McpCache {
         }
     }
 
+    /// The cache for `file`: inside its project's `.falcon-data/cache/mcp`,
+    /// so each project keeps its own and nothing is shared between them.
+    /// `FALCON_MCP_CACHE_DIR` still wins; a file outside any Flutter project
+    /// uses the temp folder.
+    pub fn for_file(file: &Path) -> Self {
+        let overridden = std::env::var("FALCON_MCP_CACHE_DIR").is_ok_and(|r| !r.trim().is_empty());
+        if !overridden {
+            if let Some(project) = crate::project_data::project_root(file) {
+                if let Ok(root) = crate::project_data::ensure(&project, "cache/mcp") {
+                    return Self { root };
+                }
+            }
+        }
+        Self::new()
+    }
+
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
@@ -137,6 +153,24 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn each_project_keeps_its_own_cache() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        for p in [a.path(), b.path()] {
+            std::fs::write(p.join("pubspec.yaml"), "name: x\n").unwrap();
+            std::fs::create_dir_all(p.join("lib")).unwrap();
+        }
+        let in_a = McpCache::for_file(&a.path().join("lib/main.dart"));
+        let in_b = McpCache::for_file(&b.path().join("lib/main.dart"));
+        if std::env::var("FALCON_MCP_CACHE_DIR").is_err() {
+            assert!(in_a.root().starts_with(a.path().canonicalize().unwrap()));
+            assert!(in_a.root().ends_with(".falcon-data/cache/mcp"));
+            assert_ne!(in_a.root(), in_b.root());
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

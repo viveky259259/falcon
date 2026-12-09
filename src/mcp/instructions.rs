@@ -9,14 +9,24 @@ pub const SERVER_INSTRUCTIONS: &str = "\
 Falcon checks Flutter/Dart code statically and drives the running app. Use it as a loop, \
 not a one-off: each step below produces evidence the next one relies on.
 
+Before your first edit to any .dart file in a task, load the falcon-dev-loop skill \
+(Skill tool; the name may be falcon:falcon-dev-loop) and follow it.
+
+Falcon's skills hold the full workflow for each kind of task. Before starting one, load \
+the matching skill with the Skill tool (its name may carry a `falcon:` prefix): reviewing \
+changes, a diff or a PR -> falcon-review; writing or changing Flutter code -> \
+falcon-dev-loop; running, trying or checking the app -> falcon-verify-app; jank, \
+rebuilds, memory, network -> falcon-performance; installing or connecting Falcon -> \
+falcon-setup. If no such skill is available, follow the steps below.
+
 1. Before writing code
    - doctor {path}: confirm the Flutter toolchain works (call again with execute:true only \
 when the user agrees to install).
    - conventions {path}: learn the project's state management, naming and structure, and match them.
 
 2. After every edit
-   - lint_file {path:<file>} on each file you changed, or lint_diff {path} for everything \
-changed against a git ref.
+   - lint_file {file_path} on each file you changed, or lint_diff {path} for everything \
+changed against a git ref (triage:true adds a verdict, must-fix bugs and checks by hand).
    - explain {rule} for any rule you think is wrong before you ignore it; say why in your report.
    - fix_safe {path} to preview mechanical fixes; apply the ones that are right, then lint again.
 

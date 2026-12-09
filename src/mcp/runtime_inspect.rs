@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::app_session;
 use super::runtime_tools::{
-    connect, png_images, refuse_remote, resolve_target, run_async, temp_output, MCP_IMAGES_KEY,
+    connect, png_images, refuse_remote, resolve_target, run_async, MCP_IMAGES_KEY,
 };
 use crate::doctor::Trust;
 use crate::runtime::connection::VmServiceClient;
@@ -229,13 +229,8 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
     match name {
         "run_app" => run(execute_run_app),
         "stop_app" => run(|args| {
-            parse::<serde_json::Map<String, Value>>("stop_app", args).and_then(|m| {
-                if m.is_empty() {
-                    Ok(app_session::stop_app())
-                } else {
-                    Err("Invalid stop_app arguments: it takes none".to_string())
-                }
-            })
+            let a: StopArgs = parse("stop_app", args)?;
+            app_session::stop_app(a.path.as_deref().map(std::path::Path::new))
         }),
         "reload" => run(execute_reload),
         "widget_tree" => run(execute_widget_tree),
@@ -248,6 +243,13 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopArgs {
+    #[serde(default)]
+    path: Option<String>,
+}
+
 fn execute_run_app(args: &Value) -> Result<Value, String> {
     app_session::run_app(parse("run_app", args)?)
 }
@@ -255,7 +257,9 @@ fn execute_run_app(args: &Value) -> Result<Value, String> {
 fn execute_reload(args: &Value) -> Result<Value, String> {
     let a: ReloadArgs = parse("reload", args)?;
     if a.attach.is_none() {
-        if let Some(result) = app_session::hot_reload(a.full_restart) {
+        if let Some(result) =
+            app_session::hot_reload(a.path.as_deref().map(std::path::Path::new), a.full_restart)
+        {
             return result;
         }
     }
@@ -314,8 +318,9 @@ fn execute_logs(args: &Value) -> Result<Value, String> {
     let a: LogsArgs = parse("logs", args)?;
     let limit = a.limit.clamp(1, 2000);
     if a.attach.is_none() {
-        if let Some(v) = app_session::session_logs(a.since, a.errors_only, limit) {
-            return Ok(v);
+        let project = a.path.as_deref().map(std::path::Path::new);
+        if let Some(v) = app_session::session_logs(project, a.since, a.errors_only, limit) {
+            return v;
         }
     }
     let (uri, _) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
@@ -424,10 +429,13 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
     let a: JourneyArgs = parse("journey", args)?;
     let (uri, project) = resolve_target(a.attach.as_deref(), a.path.as_deref())?;
     let secs = a.duration_secs.clamp(1, MAX_WINDOW_SECS);
-    let output_dir = a
-        .output_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-journeys", "journey", ""));
+    let managed = a.output_dir.is_none();
+    let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
+        super::runtime_tools::default_output(&project, "journeys", "journey", "")
+    });
+    if !managed {
+        super::runtime_tools::pin_output(&output_dir, "journeys", "mcp:journey")?;
+    }
     let config = crate::runtime::journey::JourneyConfig {
         project_path: project,
         device: a.device,
@@ -459,6 +467,9 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
         .filter(|p| p.is_file())
         .take(a.max_images.min(10))
         .collect();
+    if managed {
+        super::runtime_tools::record_managed(&output_dir, "journeys", "mcp:journey");
+    }
     let mut v = encode(&report)?;
     if let Some(s) = steps_out {
         v["acted"] = s;
@@ -471,10 +482,17 @@ fn execute_journey(args: &Value) -> Result<Value, String> {
 
 fn execute_verify(args: &Value) -> Result<Value, String> {
     let a: VerifyArgs = parse("verify", args)?;
-    let output_dir = a
-        .output_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-verify", "verify", ""));
+    let managed = a.output_dir.is_none();
+    let output_dir = a.output_dir.map(PathBuf::from).unwrap_or_else(|| {
+        let label = std::path::Path::new(&a.target)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "verify".into());
+        super::runtime_tools::default_output(std::path::Path::new(&a.path), "verify", &label, "")
+    });
+    if !managed {
+        super::runtime_tools::pin_output(&output_dir, "verify", "mcp:verify")?;
+    }
     let timeout = a.timeout_secs.clamp(10, 1800);
     let config = crate::runtime::verify::VerifyConfig {
         physical_camera: a.physical_camera,
@@ -493,6 +511,9 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
     )?;
     let mut v = encode(&report)?;
     v["output_dir"] = json!(output_dir.display().to_string());
+    if managed {
+        super::runtime_tools::record_managed(&output_dir, "verify", "mcp:verify");
+    }
     Ok(v)
 }
 
