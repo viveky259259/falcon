@@ -4,7 +4,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/install.sh | sh
 #
-# Downloads the falcon / falcon-lsp / falcon-mcp binaries for your platform
+# Downloads the falcon / falcon-flutter / falcon-lsp / falcon-mcp binaries for your platform
 # from a GitHub Release, verifies them against SHA256SUMS, and installs them
 # to $FALCON_INSTALL_DIR (default: $HOME/.local/bin). No Rust toolchain, npm,
 # or Homebrew required.
@@ -22,7 +22,7 @@ VERSION="${FALCON_VERSION:-}"
 INSTALL_DIR="${FALCON_INSTALL_DIR:-"$HOME/.local/bin"}"
 ASSUME_YES="${FALCON_INSTALL_YES:-}"
 SKIP_SHORTCUT=""
-BINARIES="falcon falcon-lsp falcon-mcp"
+BINARIES="falcon falcon-flutter falcon-lsp falcon-mcp"
 
 usage() {
   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
@@ -147,7 +147,12 @@ main() {
   staging="${tmp_dir}/falcon-${VERSION}-${LABEL}"
 
   for bin in $BINARIES; do
-    [ -f "${staging}/${bin}" ] || fail "release archive did not contain ${bin}."
+    if [ ! -f "${staging}/${bin}" ]; then
+      # falcon-flutter (the same CLI under an unambiguous name) arrived after
+      # 0.8.0; older releases do not have it.
+      [ "$bin" = "falcon-flutter" ] && continue
+      fail "release archive did not contain ${bin}."
+    fi
     cp "${staging}/${bin}" "${INSTALL_DIR}/${bin}"
     chmod +x "${INSTALL_DIR}/${bin}"
   done

@@ -1,3 +1,8 @@
+## Unreleased
+
+- The wrapper no longer runs another tool's `falcon`. In each folder it searches it runs `falcon-flutter` if present (installed by Falcon releases after 0.8.0), else `falcon` only with `falcon-mcp` beside it, and otherwise keeps looking. If it finds only another tool's `falcon` (such as Dart Falcon's), it names it in the error.
+- Also installs the `falcon-flutter` command.
+
 ## 0.8.0
 
 - Updated the CLI wrapper to Falcon 0.8.0.

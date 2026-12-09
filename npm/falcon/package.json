@@ -12,7 +12,8 @@
     "url": "https://github.com/viveky259259/falcon/issues"
   },
   "bin": {
-    "falcon": "bin/falcon.js"
+    "falcon": "bin/falcon.js",
+    "falcon-flutter": "bin/falcon.js"
   },
   "files": [
     "bin/",

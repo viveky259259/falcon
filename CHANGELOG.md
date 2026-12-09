@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Falcon also installs as `falcon-flutter`, the same CLI under a name no other tool uses. [Dart Falcon](https://github.com/JacobDevelops/dart_falcon), a different Dart/Flutter linter, also installs a `falcon` binary with `check` and `lsp` commands, so whichever comes first on `PATH` ran. The release archives, install scripts, Homebrew formula and npm package include it; the install scripts and Homebrew skip it for releases that do not have it.
+
+### Fixed
+
+- The pre-commit hook template suggested `cargo install falcon`, a different crate; it now says `cargo install falcon-flutter`, and runs `falcon-flutter` when installed.
+
 ## 0.8.0 (2026-12-05)
 
 JSON reports now carry a schema version, `falcon.yaml` typos are reported instead of silently ignored, `falcon-mcp` records sessions and tells agents how to use all of its tools, and every command was tested against real projects and fixed. Some changes can alter existing output:

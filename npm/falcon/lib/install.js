@@ -9,7 +9,9 @@ const path = require("node:path");
 const PACKAGE_ROOT = path.resolve(__dirname, "..");
 const PACKAGE_VERSION = require("../package.json").version;
 const DEFAULT_REPO = "viveky259259/falcon";
-const BINARIES = ["falcon", "falcon-lsp", "falcon-mcp"];
+// falcon-flutter (the same CLI under an unambiguous name) is optional: releases
+// up to 0.8.0 do not ship it, and missing binaries are skipped below.
+const BINARIES = ["falcon", "falcon-flutter", "falcon-lsp", "falcon-mcp"];
 
 class UnsupportedPlatformError extends Error {}
 

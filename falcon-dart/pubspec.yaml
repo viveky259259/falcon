@@ -19,8 +19,12 @@ environment:
 
 executables:
   falcon: falcon
+  falcon-flutter: falcon
 
 platforms:
   linux:
   macos:
   windows:
+
+dev_dependencies:
+  test: ^1.25.0

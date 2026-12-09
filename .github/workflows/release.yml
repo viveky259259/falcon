@@ -1,6 +1,6 @@
 name: Release
 
-# Builds release binaries for falcon, falcon-lsp, and falcon-mcp on tag push.
+# Builds release binaries for falcon, falcon-flutter, falcon-lsp, and falcon-mcp on tag push.
 # Triggered on annotated/lightweight tags of the form vX.Y.Z (e.g. v0.4.0).
 
 on:
@@ -117,7 +117,7 @@ jobs:
           set -euo pipefail
           expected="${{ steps.version.outputs.version }}"
           bin_dir="target/${{ matrix.target }}/release"
-          for bin in falcon falcon-lsp falcon-mcp; do
+          for bin in falcon falcon-flutter falcon-lsp falcon-mcp; do
             actual="$("${bin_dir}/${bin}${{ matrix.exe }}" --version | awk '{print $NF}' | tr -d '\r')"
             if [ "${actual}" != "${expected}" ]; then
               echo "::error::${bin} reports version ${actual}, expected ${expected}"
@@ -195,7 +195,7 @@ jobs:
           fi
 
           bin_dir="target/${{ matrix.target }}/release"
-          for bin in falcon falcon-lsp falcon-mcp; do
+          for bin in falcon falcon-flutter falcon-lsp falcon-mcp; do
             codesign --force \
               --options runtime \
               --timestamp \
@@ -219,6 +219,7 @@ jobs:
           notary_zip="${RUNNER_TEMP}/falcon-notary-${target}.zip"
           mkdir -p "${notary_dir}"
           cp "${bin_dir}/falcon" "${notary_dir}/"
+          cp "${bin_dir}/falcon-flutter" "${notary_dir}/"
           cp "${bin_dir}/falcon-lsp" "${notary_dir}/"
           cp "${bin_dir}/falcon-mcp" "${notary_dir}/"
           ditto -c -k --keepParent "${notary_dir}" "${notary_zip}"
@@ -251,7 +252,7 @@ jobs:
 
           bin_dir="target/${target}/release"
           exe="${{ matrix.exe }}"
-          for bin in falcon falcon-lsp falcon-mcp; do
+          for bin in falcon falcon-flutter falcon-lsp falcon-mcp; do
             cp "${bin_dir}/${bin}${exe}" "${staging}/"
           done
 

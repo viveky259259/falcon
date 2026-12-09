@@ -11,8 +11,8 @@ curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/
 ```
 
 Downloads the release archive for your platform from GitHub Releases, verifies
-it against `SHA256SUMS`, and installs `falcon`, `falcon-lsp`, and `falcon-mcp`
-to `~/.local/bin` — no Rust toolchain required. It also offers to add a short
+it against `SHA256SUMS`, and installs `falcon` (also as `falcon-flutter`),
+`falcon-lsp`, and `falcon-mcp` to `~/.local/bin` — no Rust toolchain required. It also offers to add a short
 `ff` alias for `falcon` (so `falcon run` becomes `ff run`); pass `--no-shortcut`
 to skip that, or `--install-dir DIR` to install elsewhere. See
 `scripts/install.sh --help` for all options.
@@ -27,8 +27,10 @@ cargo binstall falcon-flutter   # fetches the prebuilt binary — seconds
 cargo install falcon-flutter    # builds from source — a few minutes
 ```
 
-Each of these installs three binaries:
+Each of these installs these binaries:
 - `falcon` — the main CLI
+- `falcon-flutter` — the same CLI under a name no other tool uses (see
+  [Another tool named `falcon`](#another-tool-named-falcon))
 - `falcon-lsp` — Language Server Protocol for VS Code
 - `falcon-mcp` — MCP server for AI tool integration
 
@@ -37,13 +39,13 @@ Each of these installs three binaries:
 Needs Node.js 18 or later; no Rust toolchain required.
 
 ```bash
-npm install -g falcon-flutter   # installs the `falcon` command
+npm install -g falcon-flutter   # installs the `falcon` and `falcon-flutter` commands
 npx falcon-flutter@latest score .   # or run it once without installing
 ```
 
 The package downloads the release archive for your platform (macOS arm64,
 macOS x64, Linux x64 or Windows x64) from GitHub Releases and verifies it
-against `SHA256SUMS`. It puts only `falcon` on your PATH; if you need
+against `SHA256SUMS`. It puts only `falcon` (and `falcon-flutter`) on your PATH; if you need
 `falcon-lsp` (for the [VS Code extension](#vs-code-extension)) or `falcon-mcp`
 as commands, use one of the other methods.
 
@@ -57,7 +59,7 @@ of these:
   Gives you `falcon` only.
 - **Cargo** — `cargo binstall falcon-flutter` fetches the prebuilt `.exe`
   files; `cargo install falcon-flutter` builds from source and needs the MSVC
-  build tools. Both install all three binaries to `%USERPROFILE%\.cargo\bin`,
+  build tools. Both install all the binaries to `%USERPROFILE%\.cargo\bin`,
   which rustup already puts on your PATH.
 - **Release zip** — download it yourself. In PowerShell, replacing `0.8.0`
   with the [latest release](https://github.com/viveky259259/falcon/releases/latest):
@@ -156,14 +158,27 @@ are unaffected, but if you download a release archive in a browser, macOS
 quarantines it and refuses to run `falcon`. Clear the flag after extracting:
 
 ```bash
-xattr -d com.apple.quarantine falcon falcon-lsp falcon-mcp
+xattr -d com.apple.quarantine falcon falcon-flutter falcon-lsp falcon-mcp
 ```
+
+### Another tool named `falcon`
+
+[Dart Falcon](https://github.com/JacobDevelops/dart_falcon), a different Dart
+and Flutter linter, also installs a binary called `falcon` with `check` and
+`lsp` commands. When both are installed, whichever comes first on your `PATH`
+runs, and the two cannot share `~/.cargo/bin`.
+
+Releases after 0.8.0 also install this Falcon as `falcon-flutter`, a name no
+other tool uses: run `falcon-flutter check .` (or any other command) to be
+sure you get this one. `falcon_cli`'s wrapper looks for `falcon-flutter` first
+and accepts a plain `falcon` only when `falcon-mcp` is installed beside it.
+`falcon-mcp` and `falcon-lsp` have no clash.
 
 ### Uninstalling
 
 ```bash
 # Installed with the install script (default location; `ff` is the optional shortcut)
-rm -f ~/.local/bin/falcon ~/.local/bin/falcon-lsp ~/.local/bin/falcon-mcp ~/.local/bin/ff
+rm -f ~/.local/bin/falcon ~/.local/bin/falcon-flutter ~/.local/bin/falcon-lsp ~/.local/bin/falcon-mcp ~/.local/bin/ff
 
 # Installed with cargo
 cargo uninstall falcon-flutter

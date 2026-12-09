@@ -3,7 +3,7 @@
 # Usage (PowerShell):
 #   irm https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/install.ps1 | iex
 #
-# Downloads the falcon / falcon-lsp / falcon-mcp binaries from a GitHub
+# Downloads the falcon / falcon-flutter / falcon-lsp / falcon-mcp binaries from a GitHub
 # Release, verifies them against SHA256SUMS, installs them to
 # $env:FALCON_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\falcon\bin) and
 # adds that folder to your user PATH. No Rust toolchain, npm or admin rights
@@ -112,9 +112,12 @@ function Install-Falcon {
         Expand-Archive -Path $archivePath -DestinationPath $extract -Force
         $staging = Join-Path $extract "falcon-$ver-$label"
         New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-        foreach ($bin in @('falcon', 'falcon-lsp', 'falcon-mcp')) {
+        foreach ($bin in @('falcon', 'falcon-flutter', 'falcon-lsp', 'falcon-mcp')) {
             $source = Join-Path $staging "$bin.exe"
             if (-not (Test-Path $source -PathType Leaf)) {
+                # falcon-flutter (the same CLI under an unambiguous name)
+                # arrived after 0.8.0; older releases do not have it.
+                if ($bin -eq 'falcon-flutter') { continue }
                 Stop-Install "release archive did not contain $bin.exe."
             }
             try {
