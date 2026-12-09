@@ -45,7 +45,7 @@ pub fn device_state(adb_devices: &str, serial: &str) -> Option<String> {
 }
 
 /// Run `adb -s <serial> <args>`.
-fn adb(
+pub(crate) fn adb(
     serial: &str,
     args: &[&str],
     timeout: Duration,

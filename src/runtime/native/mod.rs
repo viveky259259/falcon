@@ -14,6 +14,7 @@ pub mod android;
 pub mod app_id;
 pub mod command;
 pub mod ios;
+pub mod lifecycle;
 pub mod permissions;
 pub mod ui_dump;
 

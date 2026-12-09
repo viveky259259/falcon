@@ -23,8 +23,8 @@ pub const RECORD_SEP: char = '\u{1e}';
 /// The service extension the helper registers. Bump the version whenever
 /// [`HELPER`] changes: an app keeps the first helper registered under a name
 /// for the life of its isolate, so a newer Falcon must not reuse an old name.
-pub const EXTENSION: &str = "ext.flutter.falconInteractV3";
-const EXTENSION_NAME: &str = "falconInteractV3";
+pub const EXTENSION: &str = "ext.flutter.falconInteractV4";
+const EXTENSION_NAME: &str = "falconInteractV4";
 
 /// Parameters for one call to [`EXTENSION`]. Service extension parameters
 /// are strings.
@@ -169,6 +169,14 @@ pub fn scroll_by(within: Option<&Finder>, dx: f64, dy: f64, pages: bool) -> Para
 /// Pop the current route, like the system back button.
 pub fn back() -> Params {
     vec![param("op", "back")]
+}
+
+/// The current route of every navigator on screen, outermost first:
+/// `ROUTE` then one name per navigator whose top route is current. A route
+/// pushed without a name reads `(unnamed MaterialPageRoute)`. Routers that
+/// do not build their screens as `ModalRoute`s list nothing.
+pub fn route() -> Params {
+    vec![param("op", "route")]
 }
 
 /// The frame clock, as `stamp scheduled enabled lifecycle`: the start time of the latest frame

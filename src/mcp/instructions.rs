@@ -45,19 +45,22 @@ changed against a git ref (triage:true adds a verdict, must-fix bugs and checks 
 other tools. permissions pre-grants camera, photos and similar prompts.
    - reload after each edit (full_restart:true for state changes) instead of pressing r or R. \
 If reload says 0 libraries changed, read its hint: the edit may not have been picked up.
-   - widget_tree to read the screen; it is far cheaper than a screenshot. interact to tap, type \
+   - widget_tree to read the screen; far cheaper than a screenshot. interact to tap, type \
 and scroll by key or text, not `adb shell input`; it refuses ambiguous matches and returns what \
 changed (`changed` shows keyed text such as a display going 0 -> 15); pass screen:\"full\" only \
 when you need every element. A sequence of taps fits one interact call with action:\"steps\"; \
 run_flow runs a whole multi-step check with assertions and one report.
    - tree_diff, app_metrics (rebuilds, performance, ...) and journey record over a window: \
-give them `steps` to perform the flow during it, since you can't act while the call runs.
+give them `steps` to perform during it.
    - logs {errors_only:true, since:<next_cursor>} after each flow. screenshot only to judge \
 layout (images cost many tokens; its `note` says when the image is the Flutter surface only), \
 with source=auto after an action that may open a system dialog; don't use adb, \
 `xcrun simctl io screenshot` or `flutter screenshot`.
    - mock_api fakes backend responses (empty, huge, errors) without code changes. \
 journey records a multi-screen flow as screenshots with heap and dropped frames.
+   - deep_link {uri, cold} opens a link warm or cold and reports the route it lands on \
+(not `adb shell am start` or `simctl openurl`). simulate_process_death (Android) kills the \
+backgrounded app, restores it and lists the state it lost.
    - app_metrics kind=rebuilds and kind=performance with the main flow as `steps`, to catch \
 needless rebuilds and jank. app_metrics kind=memory gc:true before and after a flow tells a \
 leak (heap stays up after GC) from garbage not yet collected.

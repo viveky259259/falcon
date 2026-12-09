@@ -19,19 +19,21 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-struct AppSession {
-    child: Child,
-    stdin: ChildStdin,
-    project: PathBuf,
-    device: Option<String>,
-    shared: Arc<Mutex<Shared>>,
-    next_request: u64,
-    started_at: Instant,
-    last_reload: Option<LastReload>,
+pub(super) struct AppSession {
+    pub(super) child: Child,
+    pub(super) stdin: ChildStdin,
+    pub(super) project: PathBuf,
+    pub(super) device: Option<String>,
+    pub(super) shared: Arc<Mutex<Shared>>,
+    pub(super) next_request: u64,
+    pub(super) started_at: Instant,
+    pub(super) last_reload: Option<LastReload>,
+    /// `flutter run`, or `flutter attach` for an app started without it.
+    pub(super) via: &'static str,
 }
 
 /// The outcome of the last `reload`, for `preflight`.
-struct LastReload {
+pub(super) struct LastReload {
     ok: bool,
     full_restart: bool,
     at: Instant,
@@ -42,14 +44,14 @@ struct LastReload {
 
 static SESSIONS: Mutex<Vec<AppSession>> = Mutex::new(Vec::new());
 
-fn sessions() -> MutexGuard<'static, Vec<AppSession>> {
+pub(super) fn sessions() -> MutexGuard<'static, Vec<AppSession>> {
     SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The session for `project`, or the only one when no project is given.
 /// Several running and no project is an error naming them.
 /// Drop sessions whose app has exited, so they don't count as running.
-fn retire_stopped(all: &mut Vec<AppSession>) {
+pub(super) fn retire_stopped(all: &mut Vec<AppSession>) {
     let mut i = 0;
     while i < all.len() {
         if alive(&mut all[i]) {
@@ -64,13 +66,16 @@ fn retire_stopped(all: &mut Vec<AppSession>) {
 }
 
 /// Remove the session's `app.json`, if it is still this session's.
-fn forget_record(s: &AppSession) {
+pub(super) fn forget_record(s: &AppSession) {
     if let Some(uri) = lock(&s.shared).ws_uri.clone() {
         crate::project_data::clear_running_app_if(&s.project, std::process::id(), &uri);
     }
 }
 
-fn select(all: &mut Vec<AppSession>, project: Option<&Path>) -> Result<Option<usize>, String> {
+pub(super) fn select(
+    all: &mut Vec<AppSession>,
+    project: Option<&Path>,
+) -> Result<Option<usize>, String> {
     retire_stopped(all);
     let projects: Vec<&Path> = all.iter().map(|s| s.project.as_path()).collect();
     select_index(&projects, project)
@@ -158,11 +163,11 @@ pub fn current_project() -> Option<PathBuf> {
     (all.len() == 1).then(|| all[0].project.clone())
 }
 
-fn alive(s: &mut AppSession) -> bool {
+pub(super) fn alive(s: &mut AppSession) -> bool {
     matches!(s.child.try_wait(), Ok(None)) && !lock(&s.shared).stopped
 }
 
-fn status_json(s: &mut AppSession) -> Value {
+pub(super) fn status_json(s: &mut AppSession) -> Value {
     let running = alive(s);
     let shared = lock(&s.shared);
     json!({
@@ -174,6 +179,7 @@ fn status_json(s: &mut AppSession) -> Value {
         "vm_service_uri": shared.ws_uri,
         "uptime_secs": s.started_at.elapsed().as_secs(),
         "log_cursor": shared.next_seq,
+        "via": s.via,
     })
 }
 
@@ -311,6 +317,7 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         next_request: 1,
         started_at: Instant::now(),
         last_reload: None,
+        via: "flutter run",
     };
 
     let timeout = Duration::from_secs(args.timeout_secs.clamp(10, 1800));
@@ -341,7 +348,7 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
 /// `flutter run --machine` turns on structured errors, which sends framework
 /// exceptions to IDEs as VM Service events instead of printing them. Turn it
 /// off so exceptions land in the app output that `logs` reads. Best effort.
-fn print_framework_errors(shared: &Mutex<Shared>) {
+pub(super) fn print_framework_errors(shared: &Mutex<Shared>) {
     let Some(uri) = lock(shared).ws_uri.clone() else {
         return;
     };
@@ -364,7 +371,7 @@ fn print_framework_errors(shared: &Mutex<Shared>) {
 }
 
 /// Write `.falcon-data/runtime/app.json` for the session's project.
-fn record_running_app(s: &AppSession) {
+pub(super) fn record_running_app(s: &AppSession) {
     let shared = lock(&s.shared);
     let Some(uri) = shared.ws_uri.clone() else {
         return;
@@ -402,7 +409,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn wait_until_started(s: &mut AppSession, timeout: Duration) -> Result<(), String> {
+pub(super) fn wait_until_started(s: &mut AppSession, timeout: Duration) -> Result<(), String> {
     let started = Instant::now();
     let mut last_progress: Option<String> = None;
     loop {
@@ -412,7 +419,7 @@ fn wait_until_started(s: &mut AppSession, timeout: Duration) -> Result<(), Strin
                 return Ok(());
             }
             if shared.stopped {
-                return Err("flutter run stopped before the app started".to_string());
+                return Err(format!("{} stopped before the app started", s.via));
             }
             if shared.progress != last_progress {
                 last_progress = shared.progress.clone();
@@ -423,7 +430,8 @@ fn wait_until_started(s: &mut AppSession, timeout: Duration) -> Result<(), Strin
         }
         if let Ok(Some(status)) = s.child.try_wait() {
             return Err(format!(
-                "flutter run exited with {status} before the app started"
+                "{} exited with {status} before the app started",
+                s.via
             ));
         }
         if started.elapsed() > timeout {
@@ -436,7 +444,7 @@ fn wait_until_started(s: &mut AppSession, timeout: Duration) -> Result<(), Strin
     }
 }
 
-fn spawn_readers(child: &mut Child, shared: &Arc<Mutex<Shared>>) {
+pub(super) fn spawn_readers(child: &mut Child, shared: &Arc<Mutex<Shared>>) {
     if let Some(out) = child.stdout.take() {
         let shared = Arc::clone(shared);
         std::thread::spawn(move || {
@@ -457,7 +465,7 @@ fn spawn_readers(child: &mut Child, shared: &Arc<Mutex<Shared>>) {
 }
 
 /// Send a daemon request and wait for its response.
-fn request(
+pub(super) fn request(
     s: &mut AppSession,
     method: &str,
     params: Value,
@@ -517,7 +525,7 @@ pub fn hot_reload(project: Option<&Path>, full_restart: bool) -> Option<Result<V
         let (message, hint) = reload_summary(full_restart, success, raw);
         let mut out = json!({
             "mode": if full_restart { "restart" } else { "reload" },
-            "via": "flutter run",
+            "via": s.via,
             "success": success,
             "message": message,
             "elapsed_ms": started.elapsed().as_millis() as u64,
@@ -587,7 +595,7 @@ pub fn session_logs(
     let lines = logs_since(&s.shared, since, errors_only, limit);
     let cursor = lock(&s.shared).next_seq;
     Some(Ok(
-        json!({ "source": "flutter run", "lines": lines, "next_cursor": cursor }),
+        json!({ "source": s.via, "lines": lines, "next_cursor": cursor }),
     ))
 }
 

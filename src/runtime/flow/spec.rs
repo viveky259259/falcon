@@ -160,6 +160,26 @@ pub struct ReloadStep {
     pub full_restart: bool,
 }
 
+/// Open a deep link in the app (see the `deep_link` MCP tool). Needs the
+/// MCP server's `run_flow`, which owns the app session a cold link restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeepLinkStep {
+    pub uri: String,
+    /// Stop the app first so the link cold-starts it.
+    #[serde(default)]
+    pub cold: bool,
+    /// The route the link must land on; a different route fails the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_route: Option<String>,
+    #[serde(default = "default_link_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_link_timeout_ms() -> u64 {
+    10_000
+}
+
 /// One thing a flow does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -175,6 +195,7 @@ pub enum Step {
     AssertText(AssertTextStep),
     Screenshot(ScreenshotStep),
     Reload(ReloadStep),
+    Deeplink(DeepLinkStep),
 }
 
 /// Every step keyword, in the order the docs list them.
@@ -190,6 +211,7 @@ pub const STEP_KINDS: &[&str] = &[
     "assert_text",
     "screenshot",
     "reload",
+    "deeplink",
 ];
 
 impl Step {
@@ -206,6 +228,7 @@ impl Step {
             Step::AssertText(_) => "assert_text",
             Step::Screenshot(_) => "screenshot",
             Step::Reload(_) => "reload",
+            Step::Deeplink(_) => "deeplink",
         }
     }
 
@@ -272,6 +295,15 @@ impl Step {
                     (Some(_), None) | (None, Some(_)) => Ok(()),
                     _ => bail!("`assert_text` needs exactly one of `equals` or `contains`"),
                 }
+            }
+            Step::Deeplink(d) => {
+                if !d.uri.contains(':') {
+                    bail!("`uri` must be a link such as myapp://path");
+                }
+                if d.timeout_ms > MAX_TIMEOUT_MS {
+                    bail!("`timeout_ms` is at most {MAX_TIMEOUT_MS}");
+                }
+                Ok(())
             }
             Step::Back {} | Step::Screenshot(_) | Step::Reload(_) => Ok(()),
         }

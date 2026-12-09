@@ -1,6 +1,6 @@
 //! Integration test: PR-E MCP tool surface lockdown.
 //!
-//! Pins the contract: exactly 24 advertised tools, with old names accepted
+//! Pins the contract: exactly 26 advertised tools, with old names accepted
 //! as aliases. Council mapping: EPIC 2.1.
 
 use falcon::doctor::Trust;
@@ -28,6 +28,8 @@ const CANONICAL: &[&str] = &[
     "interact",
     "run_flow",
     "mock_api",
+    "deep_link",
+    "simulate_process_death",
     "logs",
     "tree_diff",
     "app_metrics",
@@ -47,9 +49,9 @@ const DEPRECATED: &[&str] = &[
 ];
 
 #[test]
-fn list_tools_returns_exactly_twenty_four_canonical_entries() {
+fn list_tools_returns_exactly_twenty_six_canonical_entries() {
     let tools = falcon::mcp::tools::list_tools();
-    assert_eq!(tools.len(), 24, "locked surface size is 24");
+    assert_eq!(tools.len(), 26, "locked surface size is 26");
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     for canon in CANONICAL {
         assert!(names.contains(canon), "missing canonical '{}'", canon);

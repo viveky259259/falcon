@@ -4,13 +4,13 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 24 tools**: nine that analyze code, fourteen that
+The surface is **locked at 26 tools**: nine that analyze code, sixteen that
 run, watch and drive the app, and `generate_report`, which writes the session
 recording as one page. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
-## The 21 canonical tools
+## The 26 canonical tools
 
 ### Code
 
@@ -39,6 +39,8 @@ one release as aliases. They go to the same handler but do **not** appear in
 | `interact`    | Tap, long press, type, scroll, go back, or wait for a widget.                                      | `action`           |
 | `run_flow`    | Run a whole multi-step flow (taps, typing, waits, assertions, screenshots) in one call; one report. | `steps` or `file`  |
 | `mock_api`    | Fake backend responses in the app with no code change: `start`, `add_rule`, `list`, `observed`, `stop`. | `action`      |
+| `deep_link`   | Open a link warm (app running) or `cold` (the link launches the app, then Falcon re-attaches); route before/after, `matched`, screen, errors. | `uri` |
+| `simulate_process_death` | Android: background the app, kill it, restore it from recents, re-attach; what route and typed text were lost. | none |
 | `logs`        | What the app printed, including whole Flutter error blocks. Cursor-based.                          | none               |
 | `tree_diff`   | Widgets that appeared or disappeared over a short window.                                          | none               |
 | `app_metrics` | `memory`, `network`, `performance`, `profiler`, `rebuilds`, `trace` or `routes`.                   | `kind`             |
@@ -354,7 +356,7 @@ A whole flow can go in one call:
 
 `interact` and `widget_tree` need a debug build and nothing added to the app's
 code. The first call installs a small Dart helper in the running app (a VM
-Service extension, `ext.flutter.falconInteractV3`); every step after that calls
+Service extension, `ext.flutter.falconInteractV4`); every step after that calls
 it, so steps compile nothing and don't add to the app's memory.
 
 ### Running a whole flow
@@ -382,8 +384,11 @@ steps:
 
 Steps are `tap`, `long_press`, `type`, `scroll`, `back`, `wait_for`,
 `assert_visible`, `assert_not_visible`, `assert_text` (`equals` or
-`contains`), `screenshot` and `reload` (`full_restart` for a hot restart);
-any step can carry a `name` for the report. Selectors are the `find` object
+`contains`), `screenshot`, `reload` (`full_restart` for a hot restart) and
+`deeplink` (`uri`, `cold`, `expect_route`, `timeout_ms`; see [Deep links and
+process death](#deep-links-and-process-death); MCP only, since `falcon flow
+run` has no app session to restart); any step can carry a `name` for the
+report. Selectors are the `find` object
 `interact` takes, plus `index`, and are refused the same way when ambiguous
 or covered. `${NAME}` is replaced from `vars` (`$${` is a literal `${`); a
 variable marked `secret` is shown as `***` everywhere in the report. The run
@@ -444,6 +449,87 @@ says so); call `start` again. A backend with a self-signed certificate fails
 on pass-through, because the server checks certificates against the system
 trust store. For manual use, `falcon mock serve --rules rules.yaml [--attach
 <vm-service-uri>]` runs the same server until Ctrl-C.
+
+### Deep links and process death
+
+`deep_link` opens a link in the app and reports where it landed. Without
+`cold`, the app from `run_app` keeps running: Falcon reads the route, sends
+the link, and waits up to `timeout_ms` (default 10000) for the route to change
+(or to become `expect_route`). With `cold: true` it stops the app (`stop_app`,
+then `am force-stop` or `simctl terminate`, checked with the process list),
+sends the link so it launches the app, and re-attaches a session to the new
+process, so `widget_tree`, `interact`, `reload`, `logs` and `screenshot` keep
+working.
+
+```json
+{ "uri": "myapp://app/details/7", "expect_route": "/details/7" }
+{ "uri": "myapp://app/details/7", "cold": true, "expect_route": "/details/7" }
+```
+
+The link is sent with `adb -s <serial> shell am start -W -a
+android.intent.action.VIEW -d '<uri>' <applicationId>` (the applicationId comes
+from `android/app/build.gradle(.kts)`) or `xcrun simctl openurl <udid> <uri>` on
+a booted iOS simulator. Physical iPhones, desktop and web are refused with the
+reason. The result has `route_before`, `route_after`, `matched` (with
+`expect_route`; a trailing slash, and a query or fragment you did not ask for,
+are ignored), `screen` (the visible elements as `widget_tree` lists them,
+compact), `fields` (text fields and their contents), `errors` logged since the
+link, `sent` (the command, and on Android `am`'s launch state and time),
+`waited_ms` and `elapsed_ms`. A warm link also reports `navigation_event`, the
+route of the first `Flutter.Navigation` event the app posted.
+
+The route is read in the app by Falcon's helper: the current route of every
+navigator on screen (`MaterialApp.routes`, `go_router` and `auto_route` all
+build `ModalRoute`s). `Flutter.Navigation` events only exist from the moment
+Falcon subscribes, so after a cold start the helper is the only source. When
+no route can be read, `route_after` and `matched` are null, a note says so,
+and the result carries `screen_before` so the screens can be compared.
+
+In `run_flow`, `{"deeplink": {"uri": "...", "cold": true, "expect_route": "/details"}}`
+does the same; landing on another route (or on one that can't be read) fails
+the step, and the flow follows the app to its new session so later steps still
+reach it.
+
+Re-attaching uses `flutter attach --machine`, which speaks the same daemon
+protocol as `flutter run --machine` (`app.start` with `launchMode: attach`,
+`app.debugPort`, `app.started`, `app.restart`, `app.detach`, `app.stop`). On
+Android, `--app-id <applicationId>` discovery finds an app that is already
+running (it reads past logcat lines). On the iOS simulator, discovery only
+finds apps launched after `flutter attach` starts, so Falcon reads the URL the
+process logged (`The Dart VM service is listening on ...`, via `simctl spawn
+<udid> log show`) and passes it as `--debug-url`; that is also the Android
+fallback, from logcat, when discovery finds nothing. The session reports `via:
+"flutter attach"` and how it attached in `attach_method`.
+
+`simulate_process_death` (Android) records the route, screen and text fields,
+lets go of the app with `app.detach` (stopping the session would force-stop
+the app and discard its saved state), presses Home, waits `background_ms`
+(default 1500), kills the process with `am kill <package>` and checks with
+`pidof` that it is gone (if `am kill` declines because Android does not
+consider the app safe to kill, it uses `run-as <package> kill -9 <pid>`, which
+debug builds allow). It then brings the task back the way the launcher does
+(`am start -W -a MAIN -c LAUNCHER -f 0x10200000 -n <launcher activity>`);
+Android answers "its current task has been brought to the front" (reported as
+`resumed.task_reused`) and recreates the activity from its saved state. Falcon
+re-attaches and records the same things again. The result has `before`,
+`after`, `restored_route`, `lost` (the route, typed field values and on-screen
+elements present before and missing after), `errors` and `notes`. On the iOS
+simulator it is refused: `simctl terminate` is a user-initiated quit, after
+which iOS discards the state-restoration data, so a result would not match a
+real device.
+
+| Target | `deep_link` | `simulate_process_death` |
+|---|---|---|
+| Android emulator (API 36), debug build | Run end to end: warm and cold, `run_flow` step | Run end to end: restored and not-restored screens |
+| iOS simulator, debug build | Run end to end: warm and cold, `run_flow` step | Refused with the reason |
+| Physical Android phone | Not tested | Not tested |
+| Physical iPhone, desktop, web | Refused | Refused |
+
+The first time a custom-scheme link is opened from `simctl`, iOS asks "Open
+in <app>?" and waits for a tap; a cold link then fails with that hint.
+Accept it once on the simulator. On the iOS simulator, errors printed before
+Falcon attached after a cold start are not captured; on Android they are read
+from logcat.
 
 ### `screenshot`, `journey`, metrics and tests
 

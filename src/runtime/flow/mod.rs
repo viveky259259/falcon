@@ -3,7 +3,7 @@
 //!
 //! A flow (see [`spec`] for the format) is a list of steps: tap, long_press,
 //! type, scroll, back, wait_for, assert_visible, assert_not_visible,
-//! assert_text, screenshot and reload. [`runner::run_flow`] runs them in
+//! assert_text, screenshot, reload and deeplink. [`runner::run_flow`] runs them in
 //! order against one app through a [`runner::StepExecutor`]; [`vm`] is the
 //! executor for a debug app reached over its VM Service. The result renders
 //! as JSON or, through [`junit`], as JUnit XML for CI.
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 pub use runner::{run_flow, FlowResult, RunOptions, StepExecutor, StepResult, StepStatus};
 pub use spec::{from_value, load, parse, Flow, Format, Step};
 pub use vars::Vars;
-pub use vm::{FlowTarget, VmExecutor};
+pub use vm::{FlowTarget, LinkOpener, LinkOutcome, VmExecutor};
 
 /// Resolve a flow's variables (overrides, then environment, then values)
 /// and check that every `${VAR}` its steps use is defined, so a typo is
@@ -67,7 +67,18 @@ pub async fn run_on_target(
     target: FlowTarget,
     opts: &RunOptions,
 ) -> Result<FlowResult> {
+    run_on_target_with(flow, vars, target, opts, None).await
+}
+
+/// [`run_on_target`], with `deeplink` steps opened by `opener`.
+pub async fn run_on_target_with(
+    flow: &Flow,
+    vars: &Vars,
+    target: FlowTarget,
+    opts: &RunOptions,
+    opener: Option<LinkOpener>,
+) -> Result<FlowResult> {
     let uri = target.uri.clone();
-    let mut exec = VmExecutor::connect(target).await?;
+    let mut exec = VmExecutor::connect(target).await?.with_link_opener(opener);
     Ok(run_flow(flow, vars, &mut exec, opts, &uri).await)
 }
