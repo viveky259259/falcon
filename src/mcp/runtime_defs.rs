@@ -37,7 +37,7 @@ fn lifecycle_definitions() -> Vec<ToolDefinition> {
     vec![
         def(
             "run_app",
-            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output). Calling it again for the same project returns the running app.",
+            "Start the Flutter app with `flutter run` and keep it running for the other runtime tools. Returns once the app is up (or fails with the build output), with a `devtools` block: the DevTools link, whether the app shows Falcon's DevTools tab (`falcon_tab`), a link straight to it (`falcon_tab_url`) and a `hint`. Calling it again for the same project returns the running app.",
             json!({
                 "$schema": JSON_SCHEMA_DRAFT_07,
                 "type": "object",

@@ -404,6 +404,19 @@ The `falcon_cli` package ships a DevTools extension that shows the same page as 
 2. Open DevTools for the running app, click the extensions (puzzle) icon and enable `package:falcon_cli`. DevTools saves this in `devtools_options.yaml`.
 3. Open the **Falcon** tab. It opens the newest session for the connected app's project and adds calls as the agent makes them. The dropdown switches between sessions; the arrow button opens the page in a browser.
 
+`run_app` reports this in a `devtools` block, so the agent can hand the user a link:
+
+```json
+"devtools": {
+  "url": "http://127.0.0.1:58662/AXkuC0Btx6s=/devtools/?uri=ws://127.0.0.1:58662/AXkuC0Btx6s=/ws",
+  "falcon_tab": "enabled",
+  "falcon_tab_url": "http://127.0.0.1:58662/AXkuC0Btx6s=/devtools/falcon_cli_ext?uri=ws://127.0.0.1:58662/AXkuC0Btx6s=/ws",
+  "hint": "Open falcon_tab_url to watch this session live in the Falcon tab of DevTools."
+}
+```
+
+`falcon_tab` is `enabled`, `not_enabled_yet` (a dependency; DevTools asks once), `disabled` (turned off in `devtools_options.yaml`) or `not_installed` (no `falcon_cli` dependency). `falcon_tab_url` is present for the first two. Falcon reads `pubspec.yaml` and `devtools_options.yaml` but never changes them; `hint` says what to change. The DevTools address is the one `flutter run` reports, or else the one the Dart Development Service serves beside the VM Service.
+
 The tab reads from a session server on `127.0.0.1`. `falcon-mcp` starts one while it records (first free port from 9187; its URL is in `session.json` as `server_url`). For sessions from earlier runs, start one yourself:
 
 ```bash

@@ -60,9 +60,10 @@ A finished task reports: lint and review results (fixed vs. knowingly left, with
 the score, the flows checked and how (interact, verify), errors seen in logs, and metrics.
 
 Every call is recorded under <project>/.falcon-data/sessions/ with its arguments, result, \
-timing and screenshots. Tell the user they can watch it live in the Falcon tab of Flutter \
-DevTools (with falcon_cli as a dev dependency) or review the whole run with \
-`falcon x session report <project>`.";
+timing and screenshots. run_app's `devtools` block says whether the app shows the Falcon tab \
+of Flutter DevTools: give the user `devtools.falcon_tab_url` to watch the session live, or \
+relay `devtools.hint` (adding falcon_cli changes their pubspec, so ask first). The whole run \
+can also be reviewed with `falcon x session report <project>`.";
 
 #[cfg(test)]
 mod tests {
