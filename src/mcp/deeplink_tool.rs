@@ -200,7 +200,25 @@ fn warm(
         out["navigation_event"] = json!(event);
     }
     wait_note(&mut out, a, wait.changed, timeout);
+    if !wait.changed && before.route == after.route {
+        if let Some(hint) = ios_prompt_hint(target, &a.uri) {
+            note(&mut out, hint);
+        }
+    }
     Ok(out)
+}
+
+/// iOS holds the first custom-scheme link opened from simctl behind an
+/// "Open in <app>?" prompt that Falcon cannot answer, so a link that seems to
+/// do nothing may be waiting there.
+fn ios_prompt_hint(target: &AppTarget, uri: &str) -> Option<String> {
+    let custom_scheme = !uri.starts_with("http://") && !uri.starts_with("https://");
+    (matches!(target, AppTarget::IosSimulator { .. }) && custom_scheme).then(|| {
+        "If this is the first custom-scheme link opened on this simulator, iOS may be showing \
+         \"Open in <app>?\": check with screenshot source=auto, accept it once on the simulator, \
+         and call deep_link again"
+            .to_string()
+    })
 }
 
 /// Say so when the wait ran out.
@@ -375,6 +393,23 @@ pub fn step_failure(result: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios_custom_scheme_links_get_the_prompt_hint() {
+        let ios = AppTarget::IosSimulator {
+            udid: "U".into(),
+            bundle: "b".into(),
+        };
+        let android = AppTarget::Android {
+            serial: "emulator-5554".into(),
+            package: "p".into(),
+        };
+        assert!(ios_prompt_hint(&ios, "falconprobe://app/details")
+            .unwrap()
+            .contains("Open in"));
+        assert!(ios_prompt_hint(&ios, "https://example.com/x").is_none());
+        assert!(ios_prompt_hint(&android, "falconprobe://app/details").is_none());
+    }
 
     #[test]
     fn strict_args_and_remote_refusal() {
