@@ -140,21 +140,35 @@ class SessionClient {
 SessionSummary? pickSession(List<SessionSummary> sessions, String? appProject) {
   if (sessions.isEmpty) return null;
   if (appProject != null) {
-    final norm = _trimSlash(appProject);
+    final norm = samePathKey(appProject);
     for (final s in sessions) {
-      if (_trimSlash(s.project) == norm) return s;
+      if (samePathKey(s.project) == norm) return s;
     }
   }
   return sessions.firstWhere((s) => s.live, orElse: () => sessions.first);
 }
 
-/// `file:///work/app/lib/main.dart` → `/work/app`.
+/// `file:///work/app/lib/main.dart` → `/work/app`;
+/// `file:///C:/work/app/lib/main.dart` → `C:/work/app`.
 String? projectFromRootLib(String? rootLibUri) {
   if (rootLibUri == null || !rootLibUri.startsWith('file://')) return null;
-  final path = Uri.decodeFull(Uri.parse(rootLibUri).path);
+  var path = Uri.decodeFull(Uri.parse(rootLibUri).path);
+  if (_slashDrive.hasMatch(path)) path = path.substring(1);
   final lib = path.lastIndexOf('/lib/');
   return lib > 0 ? path.substring(0, lib) : null;
 }
 
-String _trimSlash(String p) =>
-    p.endsWith('/') ? p.substring(0, p.length - 1) : p;
+final _slashDrive = RegExp(r'^/[A-Za-z]:/');
+final _drive = RegExp(r'^[A-Za-z]:/');
+
+/// A key under which two spellings of one folder compare equal: the
+/// server reports `C:\work\app` on Windows, the VM service `/C:/work/app`.
+/// Windows paths compare case-insensitively; POSIX paths as they are.
+String samePathKey(String path) {
+  var p = path.replaceAll('\\', '/');
+  if (_slashDrive.hasMatch(p)) p = p.substring(1);
+  while (p.length > 1 && p.endsWith('/')) {
+    p = p.substring(0, p.length - 1);
+  }
+  return _drive.hasMatch(p) ? p.toLowerCase() : p;
+}

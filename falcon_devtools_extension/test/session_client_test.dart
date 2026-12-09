@@ -39,6 +39,17 @@ void main() {
     expect(pickSession([], null), isNull);
   });
 
+  test('matches a Windows app to its session', () {
+    final root = projectFromRootLib('file:///C:/Work/My%20App/lib/main.dart');
+    expect(root, 'C:/Work/My App');
+    final sessions = [
+      session('x', r'D:\other', 30),
+      session('w', r'c:\work\my app\', 20, ended: 21),
+    ];
+    expect(pickSession(sessions, root)?.id, 'w');
+    expect(samePathKey('/work/App/'), '/work/App'); // POSIX keeps its case
+  });
+
   test('page URL carries theme and embed flags', () {
     final uri = session('1-2', '/p', 1).pageUri(dark: false);
     expect(
