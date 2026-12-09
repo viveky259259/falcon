@@ -129,6 +129,9 @@ Response:
 If no Dart files changed, the tool returns zero counts and an empty issue
 list. If the base ref is missing, the git error is returned to the caller.
 
+
+With `triage: true`, `lint_diff` also returns `review`: a `verdict` (`request_changes`, `approve_with_suggestions` or `approve`), `must_fix` (findings from rules whose own default is Error: security, lifecycle, lost errors), `should_fix` (Warning rules), `style` (Info rules, counted per rule), `manual_checks` chosen from what the changed code contains, and `markdown` ready to post on a pull request. Duplicate findings collapse. The same review is `falcon review <path> --diff <ref> --format review`.
+
 ### `review`
 
 `review` runs full-project Falcon analysis. `preset` is optional and may be one
@@ -260,8 +263,15 @@ Known limits:
 
 ### Which app they target
 
-`run_app` starts `flutter run --machine` and keeps it alive across calls (one
-app per server). Every other running-app tool uses that app by default. To use
+Each project runs its own app: `run_app` for a second project starts alongside the first, and tools pick one with `path` (required once more than one runs). A running app is recorded in `<project>/.falcon-data/runtime/app.json`, so other Falcon processes can attach to it. See [project data](project-data.md).
+
+`run_app` starts `flutter run --machine` and keeps it alive across calls, one
+app per project. The other running-app tools use the running app by default,
+or the one for `path` when several run. Another Falcon server can attach to it
+through `app.json` to inspect and drive it (`reload` and `logs` then go through
+the VM Service, and `logs` listens for a window instead of returning the
+buffered history), but only the server that started an app can `stop_app` it:
+stop it from there, or it stops when that server exits. To use
 an app you started yourself, pass `attach` with the VM Service URI that
 `flutter run` prints; `path` names the project when it can't be inferred.
 
@@ -270,8 +280,8 @@ an app you started yourself, pass `attach` with the VM Service URI that
 ```
 
 `run_app` returns once the app is up, or fails with the end of the build
-output. Calling it again for the same project returns the running app;
-another project is refused until `stop_app`. Set `device` to `flutter-tester`
+output. Calling it again for the same project returns the running app; another
+project starts alongside it. Set `device` to `flutter-tester`
 for a headless run that needs no simulator or emulator. When the MCP server
 exits, it stops the app.
 
@@ -442,7 +452,7 @@ trust store. For manual use, `falcon mock serve --rules rules.yaml [--attach
 supported. The inspector image is cut to the screen, so content that overflows
 is not drawn below it. The PNG comes back as an
 `image` content block (unless `include_image:false`) and is written to `out` or
-a new temp file. `journey` returns up to `max_images` screenshots of new
+a new file in the project's `.falcon-data/outputs/screenshots/` (see [project data](project-data.md#outputs)). `journey` returns up to `max_images` screenshots of new
 screens the same way.
 
 `app_metrics`, `tree_diff`, `journey` and VM-based `logs` record for a window

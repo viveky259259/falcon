@@ -1,0 +1,252 @@
+[
+ {
+  "id": "f01_percent",
+  "prompt": "Add a % button (key btn_percent) that divides the number on the display by 100. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f01_percent_test.dart"
+ },
+ {
+  "id": "f02_sign",
+  "prompt": "Add a \u00b1 button (key btn_sign) that flips the sign of the number on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f02_sign_test.dart"
+ },
+ {
+  "id": "f03_backspace",
+  "prompt": "Add a \u232b button (key btn_backspace) that deletes the last digit; deleting the only digit shows 0. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f03_backspace_test.dart"
+ },
+ {
+  "id": "f04_precision",
+  "prompt": "1 \u00f7 3 currently displays 0.3333333333333333. Round every result to at most 10 decimal places, without trailing zeros. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f04_precision_test.dart"
+ },
+ {
+  "id": "f05_square",
+  "prompt": "Add an x\u00b2 button (key btn_square) that squares the number on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f05_square_test.dart"
+ },
+ {
+  "id": "f06_sqrt",
+  "prompt": "Add a \u221a button (key btn_sqrt) for the square root of the display; a negative number shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f06_sqrt_test.dart"
+ },
+ {
+  "id": "f07_reciprocal",
+  "prompt": "Add a 1/x button (key btn_reciprocal); 1/0 shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f07_reciprocal_test.dart"
+ },
+ {
+  "id": "f08_power",
+  "prompt": "Add an x\u02b8 operator button (key btn_power): 2 x\u02b8 10 = gives 1024. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f08_power_test.dart"
+ },
+ {
+  "id": "f09_mod",
+  "prompt": "Add a mod operator button (key btn_mod) giving the remainder: 10 mod 3 = 1. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f09_mod_test.dart"
+ },
+ {
+  "id": "f10_pi",
+  "prompt": "Add a \u03c0 button (key btn_pi) that puts \u03c0 on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f10_pi_test.dart"
+ },
+ {
+  "id": "f11_clear_entry",
+  "prompt": "Add a CE button (key btn_ce) that clears only the number being entered, keeping the pending operation. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f11_clear_entry_test.dart"
+ },
+ {
+  "id": "f12_repeat_equals",
+  "prompt": "Pressing = again repeats the last operation: 2 + 3 = = gives 8. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f12_repeat_equals_test.dart"
+ },
+ {
+  "id": "f13_input_limit",
+  "prompt": "Limit entry to 15 digits; further digits are ignored. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f13_input_limit_test.dart"
+ },
+ {
+  "id": "f14_double_zero",
+  "prompt": "Add a 00 button (key btn_00) that appends two zeros; on 0 it stays 0. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f14_double_zero_test.dart"
+ },
+ {
+  "id": "f15_expression",
+  "prompt": "Show the pending calculation above the display in a Text with key `expression`: after 12 + it shows `12 +`, after = it shows `12 + 3 =`. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f15_expression_test.dart"
+ },
+ {
+  "id": "f16_memory_add",
+  "prompt": "Add M+ (key btn_mplus) to add the display to memory and MR (key btn_mr) to recall it. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f16_memory_add_test.dart"
+ },
+ {
+  "id": "f17_memory_subtract",
+  "prompt": "Add M- (key btn_mminus) to subtract the display from memory. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f17_memory_subtract_test.dart"
+ },
+ {
+  "id": "f18_memory_clear",
+  "prompt": "Add MC (key btn_mc) to clear memory. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f18_memory_clear_test.dart"
+ },
+ {
+  "id": "f19_memory_indicator",
+  "prompt": "Show `M` in a Text with key `memory_indicator` while memory is not zero, and nothing (empty or absent) when it is. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f19_memory_indicator_test.dart"
+ },
+ {
+  "id": "f20_history",
+  "prompt": "Show a history of results in a list with key `history_list`, newest first; entries read like `1 + 2 = 3` and the newest has key `history_item_0`, the next `history_item_1`, and so on. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f20_history_test.dart"
+ },
+ {
+  "id": "f21_history_recall",
+  "prompt": "Tapping a history entry puts its result on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f21_history_recall_test.dart"
+ },
+ {
+  "id": "f22_history_clear",
+  "prompt": "Add a button (key btn_clear_history) that empties the history. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f22_history_clear_test.dart"
+ },
+ {
+  "id": "f23_history_limit",
+  "prompt": "Keep only the 10 most recent history entries. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f23_history_limit_test.dart"
+ },
+ {
+  "id": "f24_undo",
+  "prompt": "Add an undo button (key btn_undo) that undoes the last key press, restoring the display and the pending operation. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f24_undo_test.dart"
+ },
+ {
+  "id": "f25_settings",
+  "prompt": "Add a settings button (key btn_settings) that opens a settings screen whose Scaffold has key `settings_page`, with the usual back navigation. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f25_settings_test.dart"
+ },
+ {
+  "id": "f26_dark_mode",
+  "prompt": "In settings, add a dark mode switch (key `dark_mode_switch`); when on, the whole app uses a dark theme. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f26_dark_mode_test.dart"
+ },
+ {
+  "id": "f27_decimals_setting",
+  "prompt": "In settings, let the user choose 2 or 10 decimal places with buttons keyed `decimals_2` and `decimals_10` (10 by default). Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f27_decimals_setting_test.dart"
+ },
+ {
+  "id": "f28_separators",
+  "prompt": "In settings, add a thousands-separator switch (key `separators_switch`, off by default); when on, the display groups digits: 1234567 shows as 1,234,567. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f28_separators_test.dart"
+ },
+ {
+  "id": "f29_persist_settings",
+  "prompt": "Persist the settings (dark mode, decimal places, separators) across app restarts using the shared_preferences package. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f29_persist_settings_test.dart"
+ },
+ {
+  "id": "f30_long_press_clear",
+  "prompt": "Long-pressing C (btn_clear) clears memory and history as well as the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f30_long_press_clear_test.dart"
+ },
+ {
+  "id": "f31_scientific_mode",
+  "prompt": "Add a scientific mode toggle (key btn_scientific) that shows extra function buttons; they are hidden until it is on. The first one is sin (key btn_sin). Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f31_scientific_mode_test.dart"
+ },
+ {
+  "id": "f32_sin",
+  "prompt": "In scientific mode, sin (key btn_sin) takes degrees: sin 30 is 0.5. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f32_sin_test.dart"
+ },
+ {
+  "id": "f33_cos",
+  "prompt": "Add cos (key btn_cos) in scientific mode, in degrees. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f33_cos_test.dart"
+ },
+ {
+  "id": "f34_tan",
+  "prompt": "Add tan (key btn_tan) in scientific mode, in degrees; tan 90 shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f34_tan_test.dart"
+ },
+ {
+  "id": "f35_log",
+  "prompt": "Add log\u2081\u2080 (key btn_log) in scientific mode; log 0 shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f35_log_test.dart"
+ },
+ {
+  "id": "f36_ln",
+  "prompt": "Add natural log (key btn_ln) in scientific mode; ln of 0 or a negative number shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f36_ln_test.dart"
+ },
+ {
+  "id": "f37_factorial",
+  "prompt": "Add n! (key btn_fact) in scientific mode for whole numbers 0 to 170; anything else shows Error. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f37_factorial_test.dart"
+ },
+ {
+  "id": "f38_keyboard",
+  "prompt": "Support a hardware keyboard: digits, + - * / (main row and numpad) and Enter for =. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f38_keyboard_test.dart"
+ },
+ {
+  "id": "f39_keyboard_edit",
+  "prompt": "On a hardware keyboard, Backspace deletes the last digit and Escape clears. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f39_keyboard_edit_test.dart"
+ },
+ {
+  "id": "f40_copy",
+  "prompt": "Add a copy button (key btn_copy) that copies the display to the clipboard. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f40_copy_test.dart"
+ },
+ {
+  "id": "f41_paste",
+  "prompt": "Add a paste button (key btn_paste) that puts a number from the clipboard on the display; anything that isn't a number is ignored. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f41_paste_test.dart"
+ },
+ {
+  "id": "f42_currency",
+  "prompt": "Add a currency converter: a button (key btn_convert) opens a screen (key `converter_page`) that shows the display's value in EUR in a Text with key `converted_EUR`. Put the network code behind `abstract class RatesService { Future<Map<String, double>> fetchRates(); }` in lib/rates_service.dart, with `HttpRatesService` fetching JSON like {\"EUR\": 0.9} from http://127.0.0.1:8765/rates.json, and accept an optional `ratesService` in `CalcApp`. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f42_currency_test.dart"
+ },
+ {
+  "id": "f43_offline",
+  "prompt": "When rates can't be fetched, the converter shows `Rates unavailable` (Text key `rates_error`) and a retry button (key `rates_retry`) instead of crashing. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f43_offline_test.dart"
+ },
+ {
+  "id": "f44_rates_cache",
+  "prompt": "Fetch rates at most once per 10 minutes: opening the converter again reuses them. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f44_rates_cache_test.dart"
+ },
+ {
+  "id": "f45_semantics",
+  "prompt": "Give the operator buttons screen-reader labels: plus, minus, times, divide, equals, clear, and decimal point for the dot. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f45_semantics_test.dart"
+ },
+ {
+  "id": "f46_cube_root",
+  "prompt": "Add a cube root button (key btn_cbrt) in scientific mode; it works for negative numbers too. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f46_cube_root_test.dart"
+ },
+ {
+  "id": "f47_random",
+  "prompt": "Add a Rand button (key btn_rand) in scientific mode that puts a random number from 0 (inclusive) to 1 (exclusive) on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f47_random_test.dart"
+ },
+ {
+  "id": "f48_comma_decimal",
+  "prompt": "In settings, add a switch (key `comma_decimal_switch`, off by default) that uses a comma as the decimal separator: 2.5 shows as 2,5. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f48_comma_decimal_test.dart"
+ },
+ {
+  "id": "f49_landscape",
+  "prompt": "Support a wide landscape window (1600\u00d7800): no overflow, and in scientific mode the functions sit beside the keypad. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f49_landscape_test.dart"
+ },
+ {
+  "id": "f50_e",
+  "prompt": "Add an e button (key btn_e) in scientific mode that puts Euler's number on the display. Keep `const CalcApp()` working (add only optional named constructor parameters). Give every new control exactly the key named here. Results show at most 10 decimal places with trailing zeros removed. Keep all existing behaviour working.",
+  "test": "f50_e_test.dart"
+ }
+]

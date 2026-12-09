@@ -1,0 +1,11 @@
+{
+  "name": "falcon",
+  "displayName": "Falcon for Flutter",
+  "version": "0.7.0",
+  "description": "Static analysis and app driving for Flutter/Dart: skills for building, reviewing, verifying and measuring Flutter apps with Falcon, plus the falcon-mcp server.",
+  "author": { "name": "Falcon maintainers", "url": "https://github.com/viveky259259/falcon" },
+  "homepage": "https://github.com/viveky259259/falcon",
+  "repository": "https://github.com/viveky259259/falcon",
+  "license": "MIT",
+  "keywords": ["flutter", "dart", "static-analysis", "mcp", "testing", "performance"]
+}

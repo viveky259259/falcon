@@ -14,6 +14,16 @@ Falcon checks Flutter/Dart code statically and drives the running app. Use it as
 not a one-off: each step below produces evidence the next one relies on. Prefer its tools \
 to raw commands: they refuse unsafe actions, recover from errors and keep output short.
 
+Before your first edit to any .dart file in a task, load the falcon-dev-loop skill \
+(Skill tool; the name may be falcon:falcon-dev-loop) and follow it.
+
+Falcon's skills hold the full workflow for each kind of task. Before starting one, load \
+the matching skill with the Skill tool (its name may carry a `falcon:` prefix): reviewing \
+changes, a diff or a PR -> falcon-review; writing or changing Flutter code -> \
+falcon-dev-loop; running, trying or checking the app -> falcon-verify-app; jank, \
+rebuilds, memory, network -> falcon-performance; installing or connecting Falcon -> \
+falcon-setup. If no such skill is available, follow the steps below.
+
 1. Before writing code
    - doctor {path}: confirm the Flutter toolchain works (call again with execute:true only \
 when the user agrees to install).
@@ -21,8 +31,8 @@ when the user agrees to install).
    - preflight {path}: whether a device and the app are ready, and what to do next, without a screenshot.
 
 2. After every edit
-   - lint_file {path:<file>} on each file you changed, or lint_diff {path} for everything \
-changed against a git ref.
+   - lint_file {file_path} on each file you changed, or lint_diff {path} for everything \
+changed against a git ref (triage:true adds a verdict, must-fix bugs and checks by hand).
    - explain {rule} for any rule you think is wrong before you ignore it; say why in your report.
    - fix_safe {path} to preview mechanical fixes; apply the ones that are right, then lint again.
 
@@ -46,11 +56,11 @@ give them `steps` to perform the flow during it, since you can't act while the c
 layout (images cost many tokens; its `note` says when the image is the Flutter surface only), \
 with source=auto after an action that may open a system dialog; don't use adb, \
 `xcrun simctl io screenshot` or `flutter screenshot`.
-   - mock_api fakes backend responses (empty, huge, errors) without code changes.
+   - mock_api fakes backend responses (empty, huge, errors) without code changes. \
+journey records a multi-screen flow as screenshots with heap and dropped frames.
    - app_metrics kind=rebuilds and kind=performance with the main flow as `steps`, to catch \
 needless rebuilds and jank. app_metrics kind=memory gc:true before and after a flow tells a \
 leak (heap stays up after GC) from garbage not yet collected.
-   - journey to record a multi-screen flow as screenshots with heap and dropped-frame figures.
    - generate_report writes an HTML record of the session; stop_app when finished.
 
 5. Leave tests behind, not just a manual check
@@ -58,25 +68,23 @@ leak (heap stays up after GC) from garbage not yet collected.
    - Write an integration test under integration_test/ for each user flow you checked by hand, \
 then verify {path, target, device} to run it and keep pass/fail evidence.
 
-Runtime tools have been run on macOS desktop, the iOS simulator and an Android emulator; \
-physical devices, Windows, Linux and web are untested, and widget_tree and interact need a \
-debug build. If a tool fails there, say so and use the platform's own tooling.
+Runtime tools are proven on macOS, the iOS simulator and an Android emulator, in debug \
+builds; elsewhere, if a tool fails, say so and use the platform's own tooling.
 
 A finished task reports: lint and review results (fixed vs. knowingly left, with reasons), \
 the score, the flows checked and how (interact, run_flow, verify), errors seen in logs, and metrics.
 
-Every call is recorded under <project>/.falcon-data/sessions/ with its arguments, result, \
-timing and screenshots. Tell the user they can watch it live in the Falcon tab of Flutter \
-DevTools (with falcon_cli as a dev dependency) or review the whole run with \
-`falcon x session report <project>`.";
+Every call is recorded under <project>/.falcon-data/sessions/. Tell the user they can watch \
+it live in the Falcon tab of Flutter DevTools (falcon_cli as a dev dependency) or open the \
+page generate_report writes.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Upper bound on the instructions, which clients put in the prompt.
-    const MAX_WORDS: usize = 720;
-    const MAX_CHARS: usize = 4900;
+    const MAX_WORDS: usize = 780;
+    const MAX_CHARS: usize = 5300;
 
     #[test]
     fn instructions_stay_bounded() {
@@ -110,6 +118,7 @@ mod tests {
             "next_cursor",
             "integration_test",
             "falcon_cli",
+            "file_path",
         ];
         for word in SERVER_INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
             if word.contains('_') && !known.contains(&word) {

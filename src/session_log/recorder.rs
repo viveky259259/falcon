@@ -240,6 +240,13 @@ fn write_meta(dir: &Path, meta: &SessionMeta) -> std::io::Result<()> {
 
 fn flush(s: &mut State, dir: &Path) -> std::io::Result<()> {
     if !dir.join(META_FILE).is_file() {
+        // <project>/.falcon-data/sessions/<id>: give the data folder its
+        // README and .gitignore the first time anything is written.
+        if dir.parent().is_some_and(|p| p.ends_with(SESSIONS_DIR)) {
+            if let Some(project) = dir.ancestors().nth(3) {
+                let _ = crate::project_data::ensure(project, "sessions");
+            }
+        }
         std::fs::create_dir_all(dir.join(IMAGES_DIR))?;
         ignore_in_git(dir)?;
         write_meta(dir, &meta_for(s))?;

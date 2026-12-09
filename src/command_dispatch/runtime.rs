@@ -120,6 +120,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         Commands::Manage { action } => handle_manage(action)?,
         Commands::Mcp => handle_mcp()?,
         Commands::Session { action } => handle_session(action)?,
+        Commands::Outputs { action } => handle_outputs(action)?,
         Commands::Api {
             host,
             port,
@@ -147,6 +148,47 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
         _ => unreachable!("runtime command routed to the wrong handler"),
     }
 
+    Ok(())
+}
+
+fn handle_outputs(action: OutputsAction) -> Result<()> {
+    use falcon::project_data;
+    let root = |path: &std::path::Path| {
+        project_data::project_root(path)
+            .ok_or_else(|| anyhow::anyhow!("{} is not inside a Flutter project", path.display()))
+    };
+    match action {
+        OutputsAction::List { path, kind, json } => {
+            let project = root(&path)?;
+            let records = project_data::list_outputs(&project, kind.as_deref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&records)?);
+            } else if records.is_empty() {
+                println!("No outputs kept for {}", project.display());
+            } else {
+                for r in &records {
+                    println!("{:12} {:16} {}", r.kind, r.tool, r.path);
+                }
+            }
+        }
+        OutputsAction::Prune { path, keep } => {
+            let project = root(&path)?;
+            let mut failed = 0;
+            for (kind, _) in project_data::OUTPUT_KINDS {
+                let pruned = project_data::prune_kind(&project, kind, keep);
+                if pruned.removed > 0 {
+                    println!("{kind}: removed {}", pruned.removed);
+                }
+                for (file, why) in &pruned.failed {
+                    eprintln!("{kind}: could not remove {}: {why}", file.display());
+                }
+                failed += pruned.failed.len();
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} output(s) could not be removed");
+            }
+        }
+    }
     Ok(())
 }
 

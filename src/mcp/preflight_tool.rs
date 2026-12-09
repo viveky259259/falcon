@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::runtime_tools::refuse_remote;
 use super::schema::JSON_SCHEMA_DRAFT_07;
@@ -48,7 +48,7 @@ pub fn execute(args: &Value, trust: Trust) -> Result<Value, String> {
     refuse_remote(trust, "preflight")?;
     let a: PreflightArgs = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid preflight arguments: {e}"))?;
-    let session = super::app_session::preflight_snapshot();
+    let session = super::app_session::preflight_snapshot(a.path.as_deref().map(Path::new));
     let path = a
         .path
         .map(PathBuf::from)

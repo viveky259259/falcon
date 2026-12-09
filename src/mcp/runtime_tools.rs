@@ -40,17 +40,24 @@ pub fn resolve_target(
     attach: Option<&str>,
     path: Option<&str>,
 ) -> Result<(String, PathBuf), String> {
-    let uri = match attach.map(str::trim).filter(|a| !a.is_empty()) {
-        Some(a) => a.to_string(),
-        None => super::app_session::current_uri().ok_or(
-            "No running app: call run_app first, or pass `attach` with the VM Service URI \
-             printed by `flutter run`",
-        )?,
-    };
     let project = path
         .map(PathBuf::from)
         .or_else(super::app_session::current_project)
         .unwrap_or_else(|| PathBuf::from("."));
+    let uri = match attach.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None => match super::app_session::current_uri(path.map(std::path::Path::new))? {
+            Some(uri) => uri,
+            // Another Falcon process may be running this project's app; the
+            // project records how to reach it.
+            None => crate::project_data::read_running_app(&project)
+                .map(|app| app.vm_service_uri)
+                .ok_or(
+                    "No running app: call run_app first, or pass `attach` with the VM Service URI \
+                     printed by `flutter run`",
+                )?,
+        },
+    };
     Ok((uri, project))
 }
 
@@ -86,6 +93,38 @@ pub fn png_images(paths: &[PathBuf]) -> Result<Value, String> {
         images.push(json!({ "data": STANDARD.encode(bytes), "mimeType": "image/png" }));
     }
     Ok(Value::Array(images))
+}
+
+/// Where an output of `kind` goes by default: the project's
+/// `.falcon-data/outputs/<kind>/` when `project` is (inside) a Flutter
+/// project, else a new path under the temp directory.
+pub fn default_output(project: &std::path::Path, kind: &str, label: &str, ext: &str) -> PathBuf {
+    crate::project_data::project_root(project)
+        .and_then(|root| crate::project_data::output_path(&root, kind, label, ext).ok())
+        .unwrap_or_else(|| temp_output(&format!("falcon-mcp-{kind}"), label, ext))
+}
+
+/// Pin a path the caller chose before writing to it (see
+/// [`crate::project_data::pin_output_at`]); an error means don't write.
+pub fn pin_output(path: &std::path::Path, kind: &str, tool: &str) -> Result<(), String> {
+    crate::project_data::pin_output_at(path, kind, tool).map_err(|e| {
+        format!(
+            "Not writing to {}: it could not be recorded in the project's .falcon-data, \
+             so it would not be protected from pruning ({e})",
+            path.display()
+        )
+    })
+}
+
+/// Record an output Falcon placed itself (after writing it), so it can be
+/// listed and later pruned.
+pub fn record_managed(path: &std::path::Path, kind: &str, tool: &str) {
+    if let Err(e) = crate::project_data::record_output_at(path, kind, tool, true) {
+        eprintln!(
+            "falcon-mcp: could not index {} ({e}); nothing was pruned",
+            path.display()
+        );
+    }
 }
 
 /// A new file path under the temp directory, e.g. for a screenshot.
@@ -183,15 +222,31 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
     refuse_remote(trust, "screenshot")?;
     let args: ScreenshotArgs = serde_json::from_value(args.clone())
         .map_err(|e| format!("Invalid screenshot arguments: {}", e))?;
+    // Native capture works without a VM Service, so only a Flutter capture
+    // needs the app; the others fall back to `path` (or `.`) for the folder.
+    let target = resolve_target(args.attach.as_deref(), args.path.as_deref());
+    let project = match &target {
+        Ok((_, project)) => project.clone(),
+        Err(e) if matches!(args.source, CaptureSource::Flutter) => return Err(e.clone()),
+        Err(_) => args
+            .path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".")),
+    };
+    let managed = args.out.is_none();
     let out = args
         .out
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| temp_output("falcon-mcp-screenshots", "screenshot", "png"));
+        .unwrap_or_else(|| default_output(&project, "screenshots", "screenshot", "png"));
 
+    if !managed {
+        pin_output(&out, "screenshots", "mcp:screenshot")?;
+    }
     let mut result = match args.source {
         CaptureSource::Flutter => {
-            let (uri, project) = resolve_target(args.attach.as_deref(), args.path.as_deref())?;
+            let (uri, project) = target?;
             let device = args
                 .device
                 .clone()
@@ -205,6 +260,9 @@ pub fn execute_screenshot(args: &Value, trust: Trust) -> Result<Value, String> {
         }
     }
     .map_err(|e| format!("Failed to encode report: {}", e))?;
+    if managed {
+        record_managed(&out, "screenshots", "mcp:screenshot");
+    }
     if args.include_image {
         result[MCP_IMAGES_KEY] = png_images(&[out])?;
     }
