@@ -749,6 +749,7 @@ dependencies = [
  "hf-hub",
  "jsonschema",
  "log",
+ "native-tls",
  "percent-encoding",
  "png",
  "pretty_assertions",

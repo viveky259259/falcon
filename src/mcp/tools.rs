@@ -46,17 +46,21 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "score",
     "conventions",
     "generate_tests",
+    "preflight",
     "run_app",
     "stop_app",
     "reload",
     "screenshot",
     "widget_tree",
     "interact",
+    "run_flow",
+    "mock_api",
     "logs",
     "tree_diff",
     "app_metrics",
     "journey",
     "verify",
+    "generate_report",
 ];
 
 /// The advertised surface: static analysis tools, then tools that run and
@@ -64,6 +68,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
 pub fn list_tools() -> Vec<ToolDefinition> {
     let mut tools = static_tools();
     tools.push(super::test_gen_tool::definition());
+    tools.push(super::preflight_tool::definition());
     let runtime = super::runtime_inspect::definitions();
     let (start, observe): (Vec<_>, Vec<_>) = runtime
         .into_iter()
@@ -77,7 +82,10 @@ pub fn list_tools() -> Vec<ToolDefinition> {
     let (tree, rest): (Vec<_>, Vec<_>) = observe.into_iter().partition(|t| t.name == "widget_tree");
     tools.extend(tree);
     tools.push(super::interact_tool::definition());
+    tools.push(super::flow_tool::definition());
+    tools.push(super::mock_tool::definition());
     tools.extend(rest);
+    tools.push(super::report_tool::definition());
     tools
 }
 
@@ -176,21 +184,28 @@ pub fn execute_tool(name: &str, args: &Value, trust: Trust) -> Result<Value, Str
     result
 }
 
-/// Tools that act on a running app; refused and hidden over `Trust::Remote`.
+/// Tools that act on a running app, the local toolchain or write a session
+/// artefact; refused and hidden over `Trust::Remote`. `preflight` changes
+/// nothing but runs `flutter`, lists local devices and reads the debug port,
+/// so it is here with the read-only `widget_tree`, `logs` and `app_metrics`.
 pub fn is_runtime_tool(name: &str) -> bool {
     matches!(
         name,
-        "run_app"
+        "preflight"
+            | "run_app"
             | "stop_app"
             | "reload"
             | "screenshot"
             | "widget_tree"
             | "interact"
+            | "run_flow"
+            | "mock_api"
             | "logs"
             | "tree_diff"
             | "app_metrics"
             | "journey"
             | "verify"
+            | "generate_report"
     )
 }
 
@@ -236,6 +251,10 @@ fn execute_tool_inner(name: &str, args: &Value, trust: Trust) -> Result<Value, S
         "generate_tests" => super::test_gen_tool::execute(args, trust),
         "screenshot" => super::runtime_tools::execute_screenshot(args, trust),
         "interact" => super::interact_tool::execute(args, trust),
+        "preflight" => super::preflight_tool::execute(args, trust),
+        "generate_report" => super::report_tool::execute(args, trust),
+        "run_flow" => super::flow_tool::execute(args, trust),
+        "mock_api" => super::mock_tool::execute(args, trust),
 
         // Backward-compat aliases (still dispatchable, not in list_tools()).
         "falcon_check_file" => execute_check_file(args),
@@ -686,6 +705,8 @@ mod tests {
         "generate_tests",
         "screenshot",
         "interact",
+        "run_flow",
+        "mock_api",
         "app_metrics",
         "verify",
     ];

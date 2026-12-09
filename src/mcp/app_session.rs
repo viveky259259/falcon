@@ -27,6 +27,17 @@ struct AppSession {
     shared: Arc<Mutex<Shared>>,
     next_request: u64,
     started_at: Instant,
+    last_reload: Option<LastReload>,
+}
+
+/// The outcome of the last `reload`, for `preflight`.
+struct LastReload {
+    ok: bool,
+    full_restart: bool,
+    at: Instant,
+    message: Option<String>,
+    /// Log cursor when the reload was sent.
+    cursor: u64,
 }
 
 static SESSIONS: Mutex<Vec<AppSession>> = Mutex::new(Vec::new());
@@ -98,6 +109,10 @@ pub struct RunAppArgs {
     pub extra_args: Vec<String>,
     #[serde(default = "default_start_timeout")]
     pub timeout_secs: u64,
+    /// Friendly permission names to grant on the device (see
+    /// `runtime::native::permissions::PERMISSIONS`).
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 fn dot() -> String {
@@ -123,6 +138,19 @@ pub fn current_uri(project: Option<&Path>) -> Result<Option<String>, String> {
     Ok(uri)
 }
 
+/// The device id of the only running session: the one `flutter run`
+/// reported, else the one `run_app` was given.
+pub fn current_device() -> Option<String> {
+    let mut all = sessions();
+    retire_stopped(&mut all);
+    if all.len() != 1 {
+        return None;
+    }
+    let s = &all[0];
+    let reported = lock(&s.shared).device_id.clone();
+    reported.or_else(|| s.device.clone())
+}
+
 /// The project directory of the only running session, if exactly one runs.
 pub fn current_project() -> Option<PathBuf> {
     let mut all = sessions();
@@ -136,9 +164,10 @@ fn alive(s: &mut AppSession) -> bool {
 
 fn status_json(s: &mut AppSession) -> Value {
     let running = alive(s);
-    let (app_id, ws_uri, devtools_uri, log_cursor) = {
+    let (device_id, app_id, ws_uri, devtools_uri, log_cursor) = {
         let shared = lock(&s.shared);
         (
+            shared.device_id.clone(),
             shared.app_id.clone(),
             shared.ws_uri.clone(),
             shared.devtools_uri.clone(),
@@ -149,6 +178,7 @@ fn status_json(s: &mut AppSession) -> Value {
         "running": running,
         "project": s.project.display().to_string(),
         "device": s.device,
+        "device_id": device_id,
         "app_id": app_id,
         "vm_service_uri": ws_uri,
         "uptime_secs": s.started_at.elapsed().as_secs(),
@@ -176,17 +206,75 @@ pub fn status() -> Value {
     }
 }
 
+/// The session as `preflight` reports it: `project`'s, else the only one
+/// running. `None` when there is none to report.
+pub fn preflight_snapshot(
+    project: Option<&Path>,
+) -> Option<crate::runtime::preflight::SessionSnapshot> {
+    let mut all = sessions();
+    let i = match select(&mut all, project) {
+        Ok(Some(i)) => i,
+        _ if all.len() == 1 => 0,
+        _ => return None,
+    };
+    let s = &mut all[i];
+    let running = alive(s);
+    let errors_since = s.last_reload.as_ref().map_or(0, |r| r.cursor);
+    let (recent_errors, last_error) =
+        super::session_state::error_summary_since(&s.shared, errors_since);
+    let shared = lock(&s.shared);
+    Some(crate::runtime::preflight::SessionSnapshot {
+        running,
+        project: s.project.clone(),
+        device: s.device.clone().or_else(|| shared.device_id.clone()),
+        uptime_secs: s.started_at.elapsed().as_secs(),
+        vm_service_uri: shared.ws_uri.clone(),
+        log_cursor: shared.next_seq,
+        last_reload: s
+            .last_reload
+            .as_ref()
+            .map(|r| crate::runtime::preflight::ReloadSummary {
+                ok: r.ok,
+                mode: if r.full_restart { "restart" } else { "reload" }.into(),
+                secs_ago: r.at.elapsed().as_secs(),
+                message: r.message.clone(),
+            }),
+        recent_errors,
+        errors_since,
+        last_error: last_error.map(|e| crate::runtime::preflight::clip(&e, 160)),
+    })
+}
+
 /// Start the app, or return the session already running for this project.
 pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
     let project = PathBuf::from(&args.path);
     if !project.join("pubspec.yaml").is_file() {
         return Err(format!("No pubspec.yaml in {}", project.display()));
     }
+    let permissions = crate::runtime::native::permissions::validate(&args.permissions)?;
+    let (runner, tools) = (
+        crate::runtime::native::SystemRunner,
+        crate::runtime::native::Tools::detect(),
+    );
     let mut all = sessions();
     if let Some(i) = select(&mut all, Some(&project))? {
         if alive(&mut all[i]) {
             let mut status = status_json(&mut all[i]);
             status["already_running"] = json!(true);
+            let device = lock(&all[i].shared)
+                .device_id
+                .clone()
+                .or(all[i].device.clone());
+            if let Some(report) = super::app_permissions::after_launch(
+                &project,
+                device.as_deref(),
+                &permissions,
+                None,
+                &runner,
+                &tools,
+            ) {
+                status["permissions"] = report;
+            }
             return Ok(status);
         }
         // A session can look stopped (app.stop, closed stdout) while its
@@ -195,6 +283,14 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         let _ = old.child.kill();
         let _ = old.child.wait();
     }
+
+    let pending = super::app_permissions::before_launch(
+        &project,
+        args.device.as_deref(),
+        &permissions,
+        &runner,
+        &tools,
+    );
 
     let mut cmd = Command::new(crate::program::flutter());
     cmd.arg("run").arg("--machine").current_dir(&project);
@@ -229,6 +325,7 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         shared,
         next_request: 1,
         started_at: Instant::now(),
+        last_reload: None,
     };
 
     let timeout = Duration::from_secs(args.timeout_secs.clamp(10, 1800));
@@ -239,7 +336,18 @@ pub fn run_app(args: RunAppArgs) -> Result<Value, String> {
         return Err(format!("{e}\nLast output from flutter run:\n{tail}"));
     }
     print_framework_errors(&s.shared);
-    let status = status_json(&mut s);
+    let mut status = status_json(&mut s);
+    let device = lock(&s.shared).device_id.clone().or(args.device.clone());
+    if let Some(report) = super::app_permissions::after_launch(
+        &s.project,
+        device.as_deref(),
+        &permissions,
+        pending,
+        &runner,
+        &tools,
+    ) {
+        status["permissions"] = report;
+    }
     record_running_app(&s);
     all.push(s);
     Ok(status)
@@ -411,32 +519,45 @@ pub fn hot_reload(project: Option<&Path>, full_restart: bool) -> Option<Result<V
     let cursor = lock(&s.shared).next_seq;
     let started = Instant::now();
     let params = json!({ "appId": app_id, "fullRestart": full_restart, "pause": false, "reason": "falcon-mcp" });
-    Some(
-        request(s, "app.restart", params, Duration::from_secs(120)).map(|resp| {
-            let result = &resp["result"];
-            let success = resp.get("error").is_none() && result["code"].as_i64().unwrap_or(0) == 0;
-            let errors: Vec<String> = logs_since(&s.shared, cursor, true, 50)
-                .into_iter()
-                .map(|l| l.text)
-                .collect();
-            let raw = result["message"]
-                .as_str()
-                .or_else(|| resp["error"].as_str());
-            let (message, hint) = reload_summary(full_restart, success, raw);
-            let mut out = json!({
-                "mode": if full_restart { "restart" } else { "reload" },
-                "via": "flutter run",
-                "success": success,
-                "message": message,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "errors_since_reload": errors,
-            });
-            if let Some(hint) = hint {
-                out["hint"] = json!(hint);
-            }
-            out
-        }),
-    )
+    let outcome = request(s, "app.restart", params, Duration::from_secs(120)).map(|resp| {
+        let result = &resp["result"];
+        let success = resp.get("error").is_none() && result["code"].as_i64().unwrap_or(0) == 0;
+        let errors: Vec<String> = logs_since(&s.shared, cursor, true, 50)
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
+        let raw = result["message"]
+            .as_str()
+            .or_else(|| resp["error"].as_str());
+        let (message, hint) = reload_summary(full_restart, success, raw);
+        let mut out = json!({
+            "mode": if full_restart { "restart" } else { "reload" },
+            "via": "flutter run",
+            "success": success,
+            "message": message,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "errors_since_reload": errors,
+        });
+        if let Some(hint) = hint {
+            out["hint"] = json!(hint);
+        }
+        out
+    });
+    let (ok, message) = match &outcome {
+        Ok(v) => (
+            v["success"].as_bool().unwrap_or(false),
+            v["message"].as_str().map(str::to_string),
+        ),
+        Err(e) => (false, Some(e.clone())),
+    };
+    s.last_reload = Some(LastReload {
+        ok,
+        full_restart,
+        at: Instant::now(),
+        message: message.filter(|m| !m.trim().is_empty()),
+        cursor,
+    });
+    Some(outcome)
 }
 
 /// The message to report for a reload, and a hint when the result needs one.
@@ -493,6 +614,9 @@ pub fn stop_app(project: Option<&Path>) -> Result<Value, String> {
     };
     let mut s = all.remove(i);
     drop(all);
+    // Unhook a mock server from this app while it can still be reached.
+    let uri = lock(&s.shared).ws_uri.clone();
+    super::mock_tool::on_app_stopping(uri.as_deref());
     if alive(&mut s) {
         let app_id = lock(&s.shared).app_id.clone();
         if let Some(app_id) = app_id {
@@ -564,7 +688,21 @@ mod tests {
             flavor: None,
             extra_args: vec![],
             timeout_secs: 10,
+            permissions: vec![],
         };
         assert!(run_app(args).unwrap_err().contains("pubspec.yaml"));
+    }
+
+    #[test]
+    fn run_app_rejects_unknown_permissions_before_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pubspec.yaml"), "name: app\n").unwrap();
+        let args: RunAppArgs = serde_json::from_value(json!({
+            "path": dir.path().display().to_string(),
+            "permissions": ["camera", "bluetooth"],
+        }))
+        .unwrap();
+        let err = run_app(args).unwrap_err();
+        assert!(err.contains("Unknown permission `bluetooth`"), "{err}");
     }
 }
