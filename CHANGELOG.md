@@ -4,6 +4,9 @@
 
 ### Added
 
+- `deep_link` (MCP): open a link in the running app (`adb am start -a VIEW`, `simctl openurl`) and report where it lands: `route_before`, `route_after`, `matched` against `expect_route`, the screen and errors since. `cold: true` stops the app first so the link launches it, then Falcon re-attaches with `flutter attach`. `run_flow` takes `deeplink` steps.
+- `simulate_process_death` (MCP, Android): put the app in the background, kill it with `am kill`, bring its task back from recents and re-attach, then report whether the route and text fields came back (`restored_route`, `lost`). Refused on iOS, where no command kills an app the way the system does while keeping its restoration data.
+- A Falcon session can attach to an app that was not started by `flutter run` (`flutter attach --machine`; on the iOS simulator through the VM Service URL the app logged), so the other runtime tools keep working after a cold start or a restore.
 - JSON output from `falcon check --format json`, `falcon review --format json` and `falcon score --json` now starts with `schema_version` (currently `1`), `kind` and `falcon_version`. JSON Schemas for all three formats are published in `docs/schemas/`, and a test checks real output against them.
 - `falcon.yaml` is checked for unknown keys and unknown rule names on every load, with a "did you mean" suggestion. They are warnings by default and errors when `FALCON_STRICT_CONFIG=1` is set. Previously a typo such as `metric:` or `avoid-dynamics` silently disabled the setting or rule.
 - `falcon-mcp` records each session (tool calls, results and screenshots) to `.falcon-data/sessions/`, and `falcon x session list|report|serve` turns a session into a self-contained HTML report. A Flutter DevTools extension shows the same report inside DevTools.
