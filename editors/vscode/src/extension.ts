@@ -11,6 +11,17 @@ import { registerFalconChatParticipant } from "./chatParticipant";
 import { buildHandleDiagnosticsMiddleware } from "./diagnosticsMiddleware";
 import { ScoreLensProvider } from "./scoreLens";
 
+// Server-side command ids sent with workspace/executeCommand. falcon-lsp
+// 0.7.0 only understands these legacy ids; later servers advertise
+// `falcon.server.*` but still accept them, so they work with every server.
+//
+// vscode-languageclient registers an editor command for every id a server
+// advertises (0.7.0 advertises these two). The extension must therefore never
+// register `falcon.fixAll` or `falcon.analyze` itself, or client start-up
+// fails with "command already exists".
+const SERVER_CMD_FIX_ALL = "falcon.fixAll";
+const SERVER_CMD_ANALYZE = "falcon.analyze";
+
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem;
 let outputChannel: vscode.OutputChannel;
@@ -46,7 +57,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("falcon.analyzeWorkspace", () => {
       if (client) {
         client.sendRequest("workspace/executeCommand", {
-          command: "falcon.analyze",
+          command: SERVER_CMD_ANALYZE,
         });
         vscode.window.showInformationMessage("Falcon: Re-analyzing workspace...");
       }
@@ -54,10 +65,10 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("falcon.fixAll", () => {
+    vscode.commands.registerCommand("falcon.fixAllIssues", () => {
       if (client) {
         client.sendRequest("workspace/executeCommand", {
-          command: "falcon.fixAll",
+          command: SERVER_CMD_FIX_ALL,
         });
       }
     })

@@ -164,17 +164,32 @@ fn alive(s: &mut AppSession) -> bool {
 
 fn status_json(s: &mut AppSession) -> Value {
     let running = alive(s);
-    let shared = lock(&s.shared);
-    json!({
+    let (device_id, app_id, ws_uri, devtools_uri, log_cursor) = {
+        let shared = lock(&s.shared);
+        (
+            shared.device_id.clone(),
+            shared.app_id.clone(),
+            shared.ws_uri.clone(),
+            shared.devtools_uri.clone(),
+            shared.next_seq,
+        )
+    };
+    let mut status = json!({
         "running": running,
         "project": s.project.display().to_string(),
         "device": s.device,
-        "device_id": shared.device_id,
-        "app_id": shared.app_id,
-        "vm_service_uri": shared.ws_uri,
+        "device_id": device_id,
+        "app_id": app_id,
+        "vm_service_uri": ws_uri,
         "uptime_secs": s.started_at.elapsed().as_secs(),
-        "log_cursor": shared.next_seq,
-    })
+        "log_cursor": log_cursor,
+    });
+    // Read outside the lock: it reads pubspec.yaml and devtools_options.yaml.
+    if let Some(ws) = ws_uri.as_deref() {
+        status["devtools"] =
+            super::devtools_link::devtools_json(&s.project, devtools_uri.as_deref(), ws);
+    }
+    status
 }
 
 /// Current session status, for the `falcon://session` resource: the

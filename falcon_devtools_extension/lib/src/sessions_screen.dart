@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:devtools_extensions/devtools_extensions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:web/web.dart' as web;
 
@@ -10,10 +11,14 @@ import 'session_frame.dart';
 /// The Falcon tab: pick a recorded falcon-mcp session and see every step
 /// Falcon took, with its data and screenshots.
 class SessionsScreen extends StatefulWidget {
-  const SessionsScreen({super.key, this.client});
+  const SessionsScreen({super.key, this.client, this.darkTheme});
 
   /// Overrides the server client (tests).
   final SessionClient? client;
+
+  /// Overrides DevTools' theme setting (tests, where DevTools' globals are
+  /// not registered).
+  final ValueListenable<bool>? darkTheme;
 
   @override
   State<SessionsScreen> createState() => _SessionsScreenState();
@@ -36,7 +41,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     super.initState();
     unawaited(_refresh());
     // New sessions start whenever an agent launches falcon-mcp; keep looking.
-    _poll = Timer.periodic(const Duration(seconds: 4), (_) => _refresh());
+    _poll = Timer.periodic(const Duration(seconds: 4), (_) => _tick());
   }
 
   @override
@@ -45,9 +50,35 @@ class _SessionsScreenState extends State<SessionsScreen> {
     super.dispose();
   }
 
-  Future<void> _refresh() async {
+  /// Set while a refresh runs: the 4 s timer can fire before a slow scan
+  /// (up to 0.8 s per port, 3 s per server) ends, and an older scan
+  /// finishing last would overwrite newer results.
+  bool _refreshing = false;
+
+  /// Probe all ten ports on every 4th tick (16 s), and re-read the servers
+  /// already found on the others: the browser logs every probe of an empty
+  /// port as a console error.
+  static const int _scanEveryTicks = 4;
+  int _ticks = 0;
+
+  void _tick() {
+    _ticks += 1;
+    unawaited(_refresh(scan: _ticks % _scanEveryTicks == 0));
+  }
+
+  Future<void> _refresh({bool scan = true}) async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      await _load(scan: scan);
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  Future<void> _load({required bool scan}) async {
     _appProject ??= await _connectedAppProject();
-    final servers = await _client.discover();
+    final servers = scan ? await _client.discover() : _servers;
     final sessions = await _client.sessions(servers);
     if (!mounted) return;
     setState(() {
@@ -88,7 +119,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<bool>(
-      valueListenable: extensionManager.darkThemeEnabled,
+      valueListenable: widget.darkTheme ?? extensionManager.darkThemeEnabled,
       builder: (context, dark, _) {
         final selected = _selected;
         return Column(
@@ -114,6 +145,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   title: 'No Falcon session server found',
                   lines: [
                     'falcon-mcp serves its session here while an agent is using it, so this tab updates live.',
+                    'Sessions need Falcon 0.8.0 or later; check with: falcon --version',
                     'To look at earlier sessions, run in your project:',
                   ],
                   command: 'falcon x session serve .',

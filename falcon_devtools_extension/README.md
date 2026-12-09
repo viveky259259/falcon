@@ -12,4 +12,5 @@ via `.pubignore`) before publishing `falcon_cli`:
 scripts/build_devtools_extension.sh
 ```
 
-Run the tests with `flutter test`. See [docs/mcp.md](../docs/mcp.md#in-flutter-devtools).
+Run the tests with `flutter test`, and the screen's widget test, which needs a
+browser, with `flutter test --platform chrome`. See [docs/mcp.md](../docs/mcp.md#in-flutter-devtools).

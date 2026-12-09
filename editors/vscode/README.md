@@ -1,27 +1,40 @@
 # Falcon for VS Code
 
-Rust-powered static analysis for Flutter/Dart projects.
-Real-time diagnostics, quick fixes, and AI-powered code quality.
+Rust-powered static analysis for Flutter and Dart projects: diagnostics as you
+type, quick fixes, and a code quality score for your project.
 
 ## Features
 
-- **Real-time analysis** — sub-second diagnostics as you type
-- **Inline diagnostics** — squiggly underlines for issues
-- **Quick fixes** — one-click fixes for common issues
-- **Auto-fix on save** — opt-in automatic fixing
-- **43 lint rules** — Dart, Flutter, Provider/Riverpod, BLoC, Equatable
-- **19 metrics** — complexity, coupling, cohesion, and more
-- **Status bar** — issue counts at a glance
-- **Score lens** — file-header Falcon score with delta from previous save
-- **Chat participant** — ask `@falcon` about score drops and rule explanations
+- **Diagnostics as you type**: findings update about 0.15 s after you stop
+  typing, plus analysis time (under 0.1 s for a 2,000-line file on an Apple
+  M5 Max)
+- **Rules for Dart, Flutter, Riverpod, BLoC, Equatable and security**, such as
+  hardcoded credentials and `print` left in production code
+- **Quick fixes**: one-click fixes, or suppress a rule for a line or a file
+- **Fix All**: apply every auto-fixable fix in open files
+- **Auto-fix on save**: opt-in
+- **Status bar**: issue counts at a glance
+- **Score lens**: the Falcon score at the top of each Dart file, with the change
+  since the previous save
+- **Chat participant**: ask `@falcon` about score changes and rules (VS Code
+  chat, where available)
 
 ## Requirements
 
-Install the Falcon CLI:
+The extension runs the Falcon language server (`falcon-lsp`) and CLI
+(`falcon`), version 0.7.0 or later. Install them with either:
 
 ```bash
-cargo install falcon-flutter
+npm install -g falcon-flutter     # prebuilt binaries, no Rust needed
+cargo install falcon-flutter      # build from source
 ```
+
+The extension looks for `falcon-lsp` on your `PATH`. To use a different copy,
+set `falcon.executablePath`.
+
+Scoring a single Dart file opened without a workspace folder needs falcon
+0.8.0 or later. With 0.7.0 the score lens shows "Falcon score unavailable" in
+that case; with a workspace folder open it works on 0.7.0 too.
 
 ## Extension Settings
 
@@ -45,6 +58,6 @@ On the very first publish for a file, Dart diagnostics may not be visible yet, s
 
 - **Falcon: Analyze Workspace** — re-analyze all open files
 - **Falcon: Quick Fix** — apply preferred safe Falcon fixes at the cursor
-- **Falcon: Fix All** — apply all auto-fixable fixes
+- **Falcon: Fix All Auto-fixable Issues** — apply all auto-fixable fixes in open files
 - **Falcon: Restart Language Server** — restart the LSP server
 - **Falcon: Show Output** — open the Falcon output channel

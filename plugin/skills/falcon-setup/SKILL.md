@@ -14,7 +14,7 @@ falcon --version
 which falcon falcon-mcp falcon-lsp
 ```
 
-The version number alone does not tell a release from a newer build of `master`: both can say `0.7.0`. When it matters, start `falcon-mcp` and read its instructions (below); newer servers describe `interact` `steps` and `app_metrics` `gc`.
+The version number alone does not tell a release from a newer build of `master`: both report the same version. When it matters, start `falcon-mcp` and read its instructions (below); newer servers describe `interact` `steps` and `app_metrics` `gc`.
 
 ## Install
 

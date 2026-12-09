@@ -24,6 +24,8 @@ pub(super) struct Shared {
     /// The device `flutter run` picked (`app.start`'s `deviceId`).
     pub(super) device_id: Option<String>,
     pub(super) ws_uri: Option<String>,
+    /// DevTools address from the `app.devTools` event, when flutter sends one.
+    pub(super) devtools_uri: Option<String>,
     pub(super) started: bool,
     pub(super) stopped: bool,
     pub(super) progress: Option<String>,
@@ -73,6 +75,7 @@ pub(super) fn handle_stdout_line(shared: &mut Shared, line: &str) {
                 shared.device_id = params["deviceId"].as_str().map(str::to_string);
             }
             "app.debugPort" => shared.ws_uri = params["wsUri"].as_str().map(str::to_string),
+            "app.devTools" => shared.devtools_uri = params["uri"].as_str().map(str::to_string),
             "app.started" => shared.started = true,
             "app.stop" => shared.stopped = true,
             "app.progress" => {
@@ -191,6 +194,10 @@ mod tests {
             &mut s,
             r#"[{"event":"app.debugPort","params":{"wsUri":"ws://x/ws"}}]"#,
         );
+        handle_stdout_line(
+            &mut s,
+            r#"[{"event":"app.devTools","params":{"uri":"http://x/devtools/"}}]"#,
+        );
         handle_stdout_line(&mut s, r#"[{"event":"app.started","params":{}}]"#);
         handle_stdout_line(
             &mut s,
@@ -201,6 +208,7 @@ mod tests {
         assert_eq!(s.app_id.as_deref(), Some("a1"));
         assert_eq!(s.device_id.as_deref(), Some("emulator-5554"));
         assert_eq!(s.ws_uri.as_deref(), Some("ws://x/ws"));
+        assert_eq!(s.devtools_uri.as_deref(), Some("http://x/devtools/"));
         assert!(s.started);
         assert!(s.responses.contains_key(&3));
         assert_eq!(s.logs.len(), 2);

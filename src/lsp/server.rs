@@ -11,6 +11,19 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
+/// Server-side command ids advertised in `executeCommandProvider`.
+///
+/// `vscode-languageclient` registers an editor command for every advertised
+/// id, so these must not collide with commands an extension contributes
+/// itself. Hence the `server.` namespace.
+pub const CMD_FIX_ALL: &str = "falcon.server.fixAll";
+pub const CMD_ANALYZE: &str = "falcon.server.analyze";
+
+/// Command ids from falcon-lsp 0.7.0 and earlier, still accepted so older
+/// clients keep working.
+const LEGACY_CMD_FIX_ALL: &str = "falcon.fixAll";
+const LEGACY_CMD_ANALYZE: &str = "falcon.analyze";
+
 /// The longest a changed document waits before it is analysed. Editors send
 /// the whole document on every keystroke; analysing each one of a burst
 /// wastes work and delays the result that matters, the last.
@@ -38,6 +51,9 @@ struct State {
     generations: DashMap<Url, u64>,
     /// How long each document's last analysis took.
     costs: DashMap<Url, Duration>,
+    /// Latest LSP document version seen per open document; a `didChange`
+    /// older than it arrived late and is ignored.
+    versions: DashMap<Url, i32>,
 }
 
 fn registry_for(config: &FalconConfig) -> Arc<RuleRegistry> {
@@ -58,6 +74,7 @@ impl FalconLspServer {
                 diagnostics_cache: DashMap::new(),
                 generations: DashMap::new(),
                 costs: DashMap::new(),
+                versions: DashMap::new(),
             }),
         }
     }
@@ -92,6 +109,21 @@ impl FalconLspServer {
             tokio::time::sleep(wait).await;
             analyze(client, state, uri, source, generation).await;
         });
+    }
+
+    /// Analyse `source` without publishing, for requests that need
+    /// diagnostics matching the current text (cached ones may describe an
+    /// older version while a change waits out its debounce).
+    async fn compute_diagnostics(&self, uri: &Url, source: &str) -> Vec<Diagnostic> {
+        let (config, registry) = self.state.config.read().await.clone();
+        let file_path = uri_to_path(uri);
+        let source = source.to_string();
+        tokio::task::spawn_blocking(move || {
+            let issues = analyze_source(&source, &file_path, &config, &registry);
+            issues_to_diagnostics_with_source(&issues, &source)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn try_load_config(&self, workspace_path: &std::path::Path) {
@@ -160,7 +192,7 @@ impl LanguageServer for FalconLspServer {
                     },
                 )),
                 execute_command_provider: Some(ExecuteCommandOptions {
-                    commands: vec!["falcon.fixAll".to_string(), "falcon.analyze".to_string()],
+                    commands: vec![CMD_FIX_ALL.to_string(), CMD_ANALYZE.to_string()],
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -204,17 +236,26 @@ impl LanguageServer for FalconLspServer {
         }
 
         self.state.documents.insert(uri.clone(), source.clone());
+        self.state
+            .versions
+            .insert(uri.clone(), params.text_document.version);
         self.analyze_and_publish(&uri, &source).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
+        let version = params.text_document.version;
 
         if !uri.as_str().ends_with(".dart") {
             return;
         }
+        // Ignore a change that arrives after a newer one.
+        if self.state.versions.get(&uri).is_some_and(|v| *v > version) {
+            return;
+        }
 
         if let Some(change) = params.content_changes.into_iter().last() {
+            self.state.versions.insert(uri.clone(), version);
             self.state
                 .documents
                 .insert(uri.clone(), change.text.clone());
@@ -244,6 +285,7 @@ impl LanguageServer for FalconLspServer {
         self.state.diagnostics_cache.remove(&uri);
         self.state.generations.remove(&uri);
         self.state.costs.remove(&uri);
+        self.state.versions.remove(&uri);
         self.client.publish_diagnostics(uri, Vec::new(), None).await;
     }
 
@@ -274,7 +316,7 @@ impl LanguageServer for FalconLspServer {
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
         match params.command.as_str() {
-            "falcon.analyze" => {
+            CMD_ANALYZE | LEGACY_CMD_ANALYZE => {
                 for (uri, source) in self.open_documents() {
                     self.analyze_and_publish(&uri, &source).await;
                 }
@@ -282,16 +324,14 @@ impl LanguageServer for FalconLspServer {
                     .log_message(MessageType::INFO, "Falcon: Re-analyzed all open files")
                     .await;
             }
-            "falcon.fixAll" => {
+            CMD_FIX_ALL | LEGACY_CMD_FIX_ALL => {
                 let documents = self.open_documents();
                 let mut changes = std::collections::HashMap::new();
                 for (uri, source) in documents {
-                    let diagnostics = self
-                        .state
-                        .diagnostics_cache
-                        .get(&uri)
-                        .map(|entry| entry.clone())
-                        .unwrap_or_default();
+                    // Analyse the current text rather than reading the cache:
+                    // during the debounce window cached ranges may describe
+                    // an older version, and edits must match this text.
+                    let diagnostics = self.compute_diagnostics(&uri, &source).await;
                     let edits = crate::lsp::actions::fix_all_edits(&source, &diagnostics);
                     if !edits.is_empty() {
                         changes.insert(uri, edits);

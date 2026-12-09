@@ -2,6 +2,7 @@ pub mod app_permissions;
 pub mod app_session;
 pub mod cache;
 pub mod catalog;
+pub mod devtools_link;
 pub mod flow_tool;
 pub mod instructions;
 pub mod interact_tool;

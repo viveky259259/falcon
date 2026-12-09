@@ -74,9 +74,11 @@ builds; elsewhere, if a tool fails, say so and use the platform's own tooling.
 A finished task reports: lint and review results (fixed vs. knowingly left, with reasons), \
 the score, the flows checked and how (interact, run_flow, verify), errors seen in logs, and metrics.
 
-Every call is recorded under <project>/.falcon-data/sessions/. Tell the user they can watch \
-it live in the Falcon tab of Flutter DevTools (falcon_cli as a dev dependency) or open the \
-page generate_report writes.";
+Every call is recorded under <project>/.falcon-data/sessions/. run_app's `devtools` block says \
+whether the app shows the Falcon tab of Flutter DevTools: give the user \
+`devtools.falcon_tab_url` to watch the session live, or relay `devtools.hint` (adding \
+falcon_cli changes their pubspec, so ask first). The page generate_report writes also \
+records the whole run.";
 
 #[cfg(test)]
 mod tests {
@@ -111,11 +113,13 @@ mod tests {
     #[test]
     fn instructions_name_only_tools_that_exist() {
         // Words written like tool names (snake_case) must be real tools,
-        // arguments, the integration_test directory or the falcon_cli package.
+        // arguments or result fields, the integration_test directory or the
+        // falcon_cli package.
         let known = [
             "full_restart",
             "errors_only",
             "next_cursor",
+            "falcon_tab_url",
             "integration_test",
             "falcon_cli",
             "file_path",

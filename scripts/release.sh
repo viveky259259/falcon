@@ -304,6 +304,15 @@ fi
 step "Step 7: Publish Dart Package"
 
 if ! $DRY_RUN; then
+    # The DevTools extension's build is gitignored, so a fresh checkout has
+    # none: build it into falcon-dart/extension/devtools/build first, or the
+    # package ships a Falcon tab that cannot load.
+    info "Building the DevTools extension..."
+    if ! scripts/build_devtools_extension.sh >/dev/null 2>&1 \
+        || [ ! -f falcon-dart/extension/devtools/build/index.html ]; then
+        error "DevTools extension build failed; run scripts/build_devtools_extension.sh to see why"
+    fi
+    ok "DevTools extension built and validated"
     cd falcon-dart
     info "Running pub publish --dry-run..."
     dart pub publish --dry-run 2>&1 | tail -5
