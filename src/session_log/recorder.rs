@@ -16,6 +16,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const IMAGES_KEY: &str = crate::mcp::runtime_tools::MCP_IMAGES_KEY;
+/// Result field naming a file a tool wrote (e.g. `screenshot` with `out`).
+const OUTPUT_PATH_KEY: &str = "output_path";
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Calls kept in memory while the project is unknown; older ones are dropped.
 const MAX_PENDING: usize = 200;
 /// Argument names that carry a project or file path.
@@ -176,7 +179,12 @@ fn build_event(
         Ok(v) => (true, v.clone()),
         Err(e) => (false, Value::String(e.clone())),
     };
-    let images = take_images(&mut result);
+    let mut images = take_images(&mut result);
+    if images.is_empty() {
+        // `screenshot` with `include_image: false` writes the PNG to disk
+        // only: record that file so the session still shows the screenshot.
+        images.extend(png_on_disk(&result));
+    }
     let (args, withheld) = super::redact::redact_args(tool, args);
     let result = super::redact::scrub_value(result, &withheld);
     let (result, result_truncated) = cap_result(result);
@@ -204,6 +212,18 @@ fn take_images(result: &mut Value) -> Vec<Vec<u8>> {
         .filter_map(|img| img.get("data").and_then(Value::as_str))
         .filter_map(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
         .collect()
+}
+
+/// The PNG a tool reports as its `output_path`, if it is a readable PNG of a
+/// sane size.
+fn png_on_disk(result: &Value) -> Option<Vec<u8>> {
+    const MAX_PNG_BYTES: u64 = 20 * 1024 * 1024;
+    let path = Path::new(result.get(OUTPUT_PATH_KEY)?.as_str()?);
+    if std::fs::metadata(path).ok()?.len() > MAX_PNG_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    bytes.starts_with(PNG_MAGIC).then_some(bytes)
 }
 
 fn cap_result(result: Value) -> (Value, bool) {
@@ -303,6 +323,31 @@ mod tests {
         assert!(event.result.get(IMAGES_KEY).is_none());
         assert_eq!(event.result["method"], "inspector");
         assert_eq!(event.duration_ms, 5);
+    }
+
+    #[test]
+    fn screenshot_written_to_disk_is_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shot = tmp.path().join("shot.png");
+        let png = [PNG_MAGIC, b"rest"].concat();
+        std::fs::write(&shot, &png).unwrap();
+        let not_png = tmp.path().join("notes.txt");
+        std::fs::write(&not_png, "hello").unwrap();
+
+        let run = |path: &Path| {
+            build_event(
+                2,
+                "screenshot",
+                &json!({"include_image": false}),
+                &Ok(json!({"method": "inspector", OUTPUT_PATH_KEY: path})),
+                SystemTime::now(),
+                Duration::ZERO,
+            )
+            .1
+        };
+        assert_eq!(run(&shot), vec![png]);
+        assert!(run(&not_png).is_empty());
+        assert!(run(&tmp.path().join("missing.png")).is_empty());
     }
 
     #[test]
