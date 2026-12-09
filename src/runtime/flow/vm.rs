@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use super::near;
 use super::runner::StepExecutor;
-use super::spec::{AssertTextStep, Step, Target};
+use super::spec::{AssertTextStep, DeepLinkStep, Step, Target};
 use crate::runtime::connection::VmServiceClient;
 use crate::runtime::interact::{self, Action, Finder};
 use crate::runtime::tools::{capture_screenshot_file, collect_reload_report, ReloadMode};
+use std::sync::Arc;
 
 /// How many near matches a failed step lists.
 const NEAR_MATCH_LIMIT: usize = 5;
@@ -31,9 +32,25 @@ pub struct FlowTarget {
     pub device: Option<String>,
 }
 
+/// Opens the link of a `deeplink` step. It is blocking and supplied by
+/// whoever owns the app session: the MCP server. `Err` means the app could
+/// not be reached afterwards.
+pub type LinkOpener = Arc<dyn Fn(&DeepLinkStep) -> Result<LinkOutcome> + Send + Sync>;
+
+/// Where the app is after a `deeplink` step, and why the step failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkOutcome {
+    /// The app's VM Service URI afterwards (a cold link restarts the app,
+    /// so it changes).
+    pub uri: String,
+    /// Set when the link landed on another route than `expect_route`.
+    pub failure: Option<String>,
+}
+
 pub struct VmExecutor {
     client: VmServiceClient,
     target: FlowTarget,
+    opener: Option<LinkOpener>,
 }
 
 impl VmExecutor {
@@ -43,7 +60,39 @@ impl VmExecutor {
         let client = VmServiceClient::connect(&target.uri)
             .await
             .with_context(|| format!("Cannot attach to the app at {}", target.uri))?;
-        Ok(Self { client, target })
+        Ok(Self {
+            client,
+            target,
+            opener: None,
+        })
+    }
+
+    /// Let `deeplink` steps run, through `opener`.
+    pub fn with_link_opener(mut self, opener: Option<LinkOpener>) -> Self {
+        self.opener = opener;
+        self
+    }
+
+    async fn deep_link(&mut self, step: &DeepLinkStep) -> Result<()> {
+        let Some(opener) = self.opener.clone() else {
+            bail!("`deeplink` steps need the MCP server's run_flow, which can restart and re-attach the app");
+        };
+        let step = step.clone();
+        let outcome = tokio::task::spawn_blocking(move || opener(&step))
+            .await
+            .context("The deep link step stopped unexpectedly")??;
+        // Follow the app to its new session before judging the step, so
+        // the steps after a failed one still reach it.
+        if outcome.uri != self.target.uri {
+            self.client = VmServiceClient::connect(&outcome.uri)
+                .await
+                .context("Could not attach to the app after the deep link")?;
+            self.target.uri = outcome.uri;
+        }
+        match outcome.failure {
+            Some(failure) => bail!("{failure}"),
+            None => Ok(()),
+        }
     }
 
     async fn perform(&self, action: Action) -> Result<Value> {
@@ -180,6 +229,7 @@ impl StepExecutor for VmExecutor {
             Step::AssertNotVisible(t) => return self.assert_visible(t, false).await,
             Step::AssertText(a) => return self.assert_text(a).await,
             Step::Reload(r) => return self.reload(r.full_restart).await,
+            Step::Deeplink(d) => return self.deep_link(d).await,
             Step::Screenshot(_) => bail!("screenshot steps are taken by the runner"),
         };
         self.perform(action).await.map(|_| ())

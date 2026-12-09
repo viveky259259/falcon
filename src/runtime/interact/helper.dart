@@ -137,6 +137,34 @@
       visit(root);
       return out.join(rs);
     }
+    if (op == 'route') {
+      final names = <String>[];
+      final fields = <String>[];
+      const fieldTypes = <String>{'TextField', 'TextFormField', 'CupertinoTextField', 'EditableText'};
+      void rv(Element e, bool cur, String? fk) {
+        final w = e.widget;
+        final t = tn(w);
+        var c = cur;
+        var k = fk;
+        if (t == '_ModalScopeStatus') {
+          try {
+            final dynamic s = w;
+            final dynamic r = s.route;
+            final String kind = '${r.runtimeType}'.split('<').first;
+            c = cur && s.isCurrent == true;
+            if (c) names.add(clean(r.settings.name ?? '(unnamed $kind)'));
+          } catch (_) {}
+        }
+        if (fieldTypes.contains(t) && w.key != null && w.key is! GlobalKey) k = keyOf(w);
+        if (t == 'EditableText') {
+          if (c) fields.add(['FIELD', clean(k), clean(txt(w))].join(sep));
+          return;
+        }
+        e.visitChildren((x) => rv(x, c, k));
+      }
+      rv(root, true, null);
+      return (<String>[(<String>['ROUTE', ...names]).join(sep), ...fields]).join(rs);
+    }
     if (op == 'pointer_at') return pointer(Offset(d('x'), d('y')), b('down'), b('up'), null);
     if (op == 'back') {
       Timer.run(binding.handlePopRoute);

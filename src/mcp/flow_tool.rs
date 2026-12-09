@@ -14,7 +14,8 @@ use super::runtime_tools::{
 use super::tools::ToolDefinition;
 use crate::doctor::Trust;
 use crate::runtime::flow::{
-    self, junit, runner::slug, spec::VarDef, spec::VarSpec, Flow, FlowTarget, RunOptions, Step,
+    self, junit, runner::slug, spec::DeepLinkStep, spec::VarDef, spec::VarSpec, Flow, FlowTarget,
+    RunOptions, Step,
 };
 
 #[derive(Debug, Deserialize)]
@@ -48,7 +49,7 @@ fn default_true() -> bool {
     true
 }
 
-pub const DESCRIPTION: &str = "Run a whole multi-step check against the running app in one call and get one compact report: pass/fail overall and per step, with timings. Pass the steps inline (`steps`) or a YAML/JSON flow file (`file`). Steps: tap, long_press, type, scroll, back, wait_for, assert_visible, assert_not_visible, assert_text, screenshot, reload; selectors are the same `find` object `interact` takes, plus `index`. Example step list: [{\"tap\": {\"find\": {\"text\": \"Sign in\"}}}, {\"type\": {\"find\": {\"key\": \"email\"}, \"text\": \"${EMAIL}\"}}, {\"wait_for\": {\"find\": {\"text\": \"Welcome\"}, \"timeout_ms\": 8000}}, {\"assert_text\": {\"find\": {\"key\": \"greeting\"}, \"contains\": \"Hi\"}}, {\"screenshot\": \"home\"}, \"back\"]. `${VAR}` is replaced from `vars`; a var given as {\"value\": ..., \"secret\": true} (or {\"env\": NAME, \"secret\": true}) never appears in the report. Stops at the first failed step unless continue_on_failure; a failed step reports the error, near matches on screen when its selector missed, and a screenshot. Runs on one app per call: the app from run_app (only one is kept running) or the debug app whose VM Service URI you pass as `attach`. For several devices, call run_flow once per device with that device's `attach` URI. Needs a debug build.";
+pub const DESCRIPTION: &str = "Run a whole multi-step check against the running app in one call and get one compact report: pass/fail overall and per step, with timings. Pass the steps inline (`steps`) or a YAML/JSON flow file (`file`). Steps: tap, long_press, type, scroll, back, wait_for, assert_visible, assert_not_visible, assert_text, screenshot, reload, deeplink; selectors are the same `find` object `interact` takes, plus `index`. A deeplink step ({\"deeplink\": {\"uri\": \"myapp://app/details\", \"cold\": true, \"expect_route\": \"/details\"}}) opens the link like the deep_link tool and fails when the app lands on another route. Example step list: [{\"tap\": {\"find\": {\"text\": \"Sign in\"}}}, {\"type\": {\"find\": {\"key\": \"email\"}, \"text\": \"${EMAIL}\"}}, {\"wait_for\": {\"find\": {\"text\": \"Welcome\"}, \"timeout_ms\": 8000}}, {\"assert_text\": {\"find\": {\"key\": \"greeting\"}, \"contains\": \"Hi\"}}, {\"screenshot\": \"home\"}, \"back\"]. `${VAR}` is replaced from `vars`; a var given as {\"value\": ..., \"secret\": true} (or {\"env\": NAME, \"secret\": true}) never appears in the report. Stops at the first failed step unless continue_on_failure; a failed step reports the error, near matches on screen when its selector missed, and a screenshot. Runs on one app per call: the app from run_app (only one is kept running) or the debug app whose VM Service URI you pass as `attach`. For several devices, call run_flow once per device with that device's `attach` URI. Needs a debug build.";
 
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
@@ -104,8 +105,9 @@ pub fn execute(args: &Value, trust: Trust) -> Result<Value, String> {
         project,
         device: a.device.clone(),
     };
+    let opener = link_opener(a.path.clone(), a.device.clone());
     let result = run_async("run_flow", deadline_secs(&flow), async {
-        flow::run_on_target(&flow, &vars, target, &opts).await
+        flow::run_on_target_with(&flow, &vars, target, &opts, Some(opener)).await
     })?;
     if let Some(junit_path) = &a.junit {
         write_file(
@@ -126,6 +128,31 @@ pub fn execute(args: &Value, trust: Trust) -> Result<Value, String> {
         }
     }
     Ok(out)
+}
+
+/// Runs a `deeplink` step through the `deep_link` tool, which may restart
+/// and re-attach the app, and returns the app's VM Service URI afterwards.
+fn link_opener(path: Option<String>, device: Option<String>) -> flow::LinkOpener {
+    std::sync::Arc::new(move |step: &DeepLinkStep| {
+        let args = super::deeplink_tool::DeepLinkArgs {
+            uri: step.uri.clone(),
+            cold: step.cold,
+            expect_route: step.expect_route.clone(),
+            path: path.clone(),
+            device: device.clone(),
+            timeout_ms: step.timeout_ms,
+        };
+        let result = super::deeplink_tool::open(&args).map_err(|e| anyhow::anyhow!(e))?;
+        let project = path.as_deref().map(Path::new);
+        let uri = super::app_attach::session_info(project)
+            .map_err(|e| anyhow::anyhow!(e))?
+            .and_then(|s| s.uri)
+            .ok_or_else(|| anyhow::anyhow!("No app is running after the deep link"))?;
+        Ok(flow::LinkOutcome {
+            uri,
+            failure: super::deeplink_tool::step_failure(&result),
+        })
+    })
 }
 
 /// The flow from `steps` or `file`; exactly one must be given.
@@ -200,6 +227,7 @@ fn deadline_secs(flow: &Flow) -> u64 {
         .map(|s| match &s.step {
             Step::WaitFor(w) => 30 + w.timeout_ms / 1000,
             Step::Reload(_) | Step::Scroll(_) => 150,
+            Step::Deeplink(d) => 180 + d.timeout_ms / 1000,
             _ => 30,
         })
         .sum();

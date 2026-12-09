@@ -26,6 +26,7 @@ steps:
   - reload
   - reload: { full_restart: true }
   - back
+  - deeplink: { uri: "falconprobe://app/details", cold: true, expect_route: /details }
 "#;
 
 #[test]
@@ -120,4 +121,39 @@ fn undefined_vars_are_listed_once() {
     ]}))
     .unwrap();
     assert_eq!(flow.undefined_vars(&|n| n == "A"), vec!["B", "C"]);
+}
+
+#[test]
+fn deeplink_steps_parse_with_defaults_and_are_validated() {
+    let flow = from_value(json!({"steps": [
+        {"deeplink": {"uri": "app://x/details?id=${ID}"}},
+        {"deeplink": {"uri": "app://x/", "cold": true, "expect_route": "/", "timeout_ms": 20000}}
+    ]}))
+    .unwrap();
+    match &flow.steps[0].step {
+        Step::Deeplink(d) => {
+            assert!(!d.cold);
+            assert_eq!(d.timeout_ms, 10_000);
+            assert_eq!(d.expect_route, None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(flow.steps[1].step.kind(), "deeplink");
+    assert_eq!(flow.undefined_vars(&|_| false), vec!["ID"]);
+    let e = format!(
+        "{:#}",
+        from_value(json!({"steps": [{"deeplink": {"uri": "details"}}]})).unwrap_err()
+    );
+    assert!(e.contains("must be a link"), "{e}");
+    let e = format!(
+        "{:#}",
+        from_value(json!({"steps": [{"deeplink": {"uri": "a://b", "timeout_ms": 999999}}]}))
+            .unwrap_err()
+    );
+    assert!(e.contains("at most"), "{e}");
+    let e = format!(
+        "{:#}",
+        from_value(json!({"steps": [{"deeplink": {"uri": "a://b", "warm": true}}]})).unwrap_err()
+    );
+    assert!(e.contains("warm"), "{e}");
 }

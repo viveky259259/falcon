@@ -4,6 +4,7 @@
 //! collects runtime diagnostics (memory, rendering, network, CPU),
 //! and produces both CLI and HTML reports.
 
+pub mod app_state;
 pub mod capture_order;
 pub mod combined_capture;
 pub mod connection;
