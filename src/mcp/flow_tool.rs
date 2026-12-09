@@ -169,7 +169,8 @@ fn locate(file: &str, project: Option<&str>) -> PathBuf {
 }
 
 /// Add `extra` to the flow's variables. A variable the flow marks secret
-/// stays secret when the caller overrides it with a plain value.
+/// stays secret when the caller overrides it, with a plain value or with a
+/// `{ value, env }` object that leaves `secret` out.
 fn merge_vars(flow: &mut Flow, extra: Value) -> Result<(), String> {
     let extra = flow::spec::parse_vars(Some(extra)).map_err(|e| format!("{e:#}"))?;
     for (name, spec) in extra {
@@ -180,6 +181,10 @@ fn merge_vars(flow: &mut Flow, extra: Value) -> Result<(), String> {
                 env: None,
                 secret: true,
             }),
+            VarSpec::Spec(mut def) if was_secret => {
+                def.secret = true;
+                VarSpec::Spec(def)
+            }
             other => other,
         };
         flow.vars.insert(name, spec);
@@ -269,6 +274,26 @@ mod tests {
         merge_vars(&mut flow, json!({"PW": "override", "PIN": 1234})).unwrap();
         assert!(flow.vars["PW"].is_secret());
         assert_eq!(flow.vars["PIN"], VarSpec::Value("1234".into()));
+    }
+
+    #[test]
+    fn overriding_a_secret_with_an_object_keeps_it_secret() {
+        let mut flow = flow::from_value(json!({
+            "vars": {"CODE": {"value": "a", "secret": true}},
+            "steps": ["back"]
+        }))
+        .unwrap();
+        merge_vars(
+            &mut flow,
+            json!({"CODE": {"value": "4321"}, "OTHER": {"env": "HOME"}}),
+        )
+        .unwrap();
+        assert!(flow.vars["CODE"].is_secret());
+        assert!(!flow.vars["OTHER"].is_secret());
+        let VarSpec::Spec(def) = &flow.vars["CODE"] else {
+            panic!("expected a spec");
+        };
+        assert_eq!(def.value.as_deref(), Some("4321"));
     }
 
     #[test]

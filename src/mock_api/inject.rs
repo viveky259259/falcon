@@ -25,7 +25,11 @@
 //!   connection. Once the override is removed (`uninstall`) it connects
 //!   directly, using the client's own `SecurityContext` and
 //!   `badCertificateCallback`. If the mock server is gone (Falcon exited
-//!   without stopping) the connect fails and it also connects directly.
+//!   without stopping) the connect fails and it also connects directly. The
+//!   app cannot tell the mock server from another process that later listens
+//!   on the same port, which would get the requests unencrypted; the port is
+//!   a fresh one per run unless the caller picks it, and a restart of the
+//!   app removes the hook.
 //! - Our closures carry an extra named parameter `falconMockApi`, which is how
 //!   later calls recognise them without keeping any state in the app.
 //!
@@ -356,25 +360,39 @@ async fn evaluate(
         .to_string())
 }
 
-/// `adb reverse tcp:port tcp:port`, so `127.0.0.1:port` on the Android
-/// device reaches the mock server on this machine.
-pub fn adb_reverse(serial: Option<&str>, port: u16, remove: bool) -> Result<()> {
-    let mut cmd = std::process::Command::new(crate::runtime::native::Tools::detect().adb);
+/// How long one `adb reverse` call may take before it is killed.
+const ADB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The `adb` arguments for adding or removing a reverse mapping of `port`.
+fn adb_reverse_args(serial: Option<&str>, port: u16, remove: bool) -> Vec<String> {
+    let mut args = Vec::new();
     if let Some(s) = serial {
-        cmd.arg("-s").arg(s);
+        args.extend(["-s".to_string(), s.to_string()]);
     }
-    cmd.arg("reverse");
+    args.push("reverse".to_string());
     if remove {
-        cmd.arg("--remove").arg(format!("tcp:{port}"));
+        args.extend(["--remove".to_string(), format!("tcp:{port}")]);
     } else {
-        cmd.arg(format!("tcp:{port}")).arg(format!("tcp:{port}"));
+        args.extend([format!("tcp:{port}"), format!("tcp:{port}")]);
     }
-    let out = cmd.output().context("cannot run adb")?;
-    if !out.status.success() {
-        bail!(
-            "adb reverse failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    args
+}
+
+/// `adb reverse tcp:port tcp:port`, so `127.0.0.1:port` on the Android
+/// device reaches the mock server on this machine. Runs on a blocking thread
+/// and is killed after [`ADB_TIMEOUT`], so a hung adb cannot stall the caller.
+pub async fn adb_reverse(serial: Option<&str>, port: u16, remove: bool) -> Result<()> {
+    use crate::runtime::native::{Runner, SystemRunner, Tools};
+    let args = adb_reverse_args(serial, port, remove);
+    let out = tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        SystemRunner.run(&Tools::detect().adb, &args, ADB_TIMEOUT)
+    })
+    .await
+    .context("adb thread failed")?
+    .map_err(|e| anyhow::anyhow!("cannot run adb: {e}"))?;
+    if !out.success() {
+        bail!("adb reverse failed: {}", out.message());
     }
     Ok(())
 }
@@ -434,6 +452,18 @@ mod tests {
                 "a line comment would swallow the rest"
             );
         }
+    }
+
+    #[test]
+    fn adb_reverse_args_add_and_remove() {
+        assert_eq!(
+            adb_reverse_args(Some("emulator-5554"), 8787, false),
+            ["-s", "emulator-5554", "reverse", "tcp:8787", "tcp:8787"]
+        );
+        assert_eq!(
+            adb_reverse_args(None, 1, true),
+            ["reverse", "--remove", "tcp:1"]
+        );
     }
 
     #[test]

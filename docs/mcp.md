@@ -426,14 +426,18 @@ plain socket to that server. For `https://` URLs the app then speaks plain
 HTTP to the server (no certificate involved), and the server makes the real
 TLS connection for pass-through. `stop`, `stop_app` and the MCP server exiting
 remove the hook; if Falcon dies first, the app finds the server gone and
-connects directly again.
+connects directly again. The hook stays until the app restarts, though, and
+the app cannot tell the mock server from another program that later listens
+on the same port: that program would receive the app's requests, `https://`
+ones included, unencrypted. After a crash, restart the app (a hot restart is
+enough).
 
 | Target | Status |
 |---|---|
 | macOS desktop, debug build | Run end to end (mock, `add_rule`, pass-through, `stop`, hot restart) |
 | Dart VM app on macOS | Run end to end, including a client mid-connect and Falcon killed without `stop` |
 | iOS simulator | Not tested; dials 127.0.0.1, which the simulator shares with the host |
-| Android emulator or device | Not tested; uses `adb reverse`, else the emulator alias 10.0.2.2 |
+| Android emulator or device | Not tested; uses `adb reverse`. If that fails, an `emulator-*` device falls back to 10.0.2.2; any other device is refused, because 10.0.2.2 may be another host on its network |
 | Physical iPhone, Flutter web | Not supported |
 | Profile and release builds | Not supported (no expression evaluation) |
 

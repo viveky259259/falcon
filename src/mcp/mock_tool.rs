@@ -3,8 +3,9 @@
 //!
 //! One mock server per MCP server process. `stop`, `stop_app` (for the app it
 //! hooked) and the MCP server exiting all unhook the app and stop it. If
-//! Falcon dies without stopping, the hook in the app finds the server gone
-//! and connects directly again.
+//! Falcon dies without stopping, the hook stays in the app until it restarts:
+//! while nothing listens on the port the app connects directly again, but a
+//! process that later listens there would get its requests unencrypted.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -63,7 +64,7 @@ fn session() -> MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub const DESCRIPTION: &str = "Fake backend responses in the running app without changing its code, e.g. make GET /orders return an empty list, 500 items or a 500 error. action=start runs a mock server on 127.0.0.1 with `rules` (method + path pattern, optional host and query -> status, headers, body / body_text / body_file, delay_ms) and hooks the app's dart:io HttpClient, http and https alike; requests no rule matches pass through to the real host. add_rule adds a rule, or replaces the one with the same id; the last matching rule wins. list shows the rules and whether the hook is still in place. observed lists requests seen (method, host, path, outcome, status; no headers or bodies). stop unhooks the app and stops the server; stop_app and exiting the MCP server do this too. Debug builds on desktop, the iOS simulator and Android (adb reverse; without adb, the emulator only). Not supported: Flutter web, a physical iPhone, cupertino_http, cronet_http or other native HTTP stacks. A hot restart removes the hook; call start again.";
+pub const DESCRIPTION: &str = "Fake backend responses in the running app without changing its code, e.g. make GET /orders return an empty list, 500 items or a 500 error. action=start runs a mock server on 127.0.0.1 with `rules` (method + path pattern, optional host and query -> status, headers, body / body_text / body_file, delay_ms) and hooks the app's dart:io HttpClient, http and https alike; requests no rule matches pass through to the real host. add_rule adds a rule, or replaces the one with the same id; the last matching rule wins. list shows the rules and whether the hook is still in place. observed lists requests seen (method, host, path, outcome, status; no headers or bodies). stop unhooks the app and stops the server; stop_app and exiting the MCP server do this too. Debug builds on desktop, the iOS simulator and Android (adb reverse; if that fails, only an emulator-* device works, via 10.0.2.2). Not supported: Flutter web, a physical iPhone, cupertino_http, cronet_http or other native HTTP stacks. A hot restart removes the hook; call start again.";
 
 fn rule_schema(description: &str) -> Value {
     json!({
@@ -182,8 +183,10 @@ fn start(a: &MockArgs) -> Result<Value, String> {
     };
     let port = s.server.addr().port();
     if let Some((uri, device)) = target {
-        // Re-hooking a different app: unhook the old one first.
-        if let Some(old) = s.hook.take().filter(|h| h.vm_service_uri != uri) {
+        // Re-hooking a different app: unhook the old one first. The same app
+        // keeps its hook record until the new hook is in, so a failed
+        // re-hook still leaves `stop` something to undo.
+        if let Some(old) = take_if_other_app(&mut s.hook, &uri) {
             let _ = run_async("mock_api unhook", HOOK_DEADLINE_SECS, async {
                 Ok(unhook_app(&old, port).await)
             });
@@ -211,6 +214,15 @@ fn start(a: &MockArgs) -> Result<Value, String> {
         None => "Point a client at the server address yourself, or call start again without hook_app: false.",
     });
     Ok(out)
+}
+
+/// Take the current hook only when it belongs to an app other than `uri`.
+fn take_if_other_app(hook: &mut Option<AppHook>, uri: &str) -> Option<AppHook> {
+    if hook.as_ref().is_some_and(|h| h.vm_service_uri != uri) {
+        hook.take()
+    } else {
+        None
+    }
 }
 
 fn status_json(s: &Session) -> Value {
@@ -355,6 +367,30 @@ mod tests {
         assert_eq!(paths, ["/from-file", "/inline"]);
         assert!(a.hook_app);
         assert_eq!(a.limit, 100);
+    }
+
+    fn hook_for(uri: &str) -> AppHook {
+        AppHook {
+            vm_service_uri: uri.to_string(),
+            os: "macos".to_string(),
+            address: "127.0.0.1:1".to_string(),
+            patched_clients: 0,
+            adb_reverse: None,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rehooking_the_same_app_keeps_its_hook_record() {
+        let mut hook = Some(hook_for("ws://a"));
+        assert!(take_if_other_app(&mut hook, "ws://a").is_none());
+        assert_eq!(hook, Some(hook_for("ws://a")));
+        assert_eq!(
+            take_if_other_app(&mut hook, "ws://b"),
+            Some(hook_for("ws://a"))
+        );
+        assert!(hook.is_none());
+        assert!(take_if_other_app(&mut hook, "ws://b").is_none());
     }
 
     #[test]

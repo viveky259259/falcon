@@ -1,7 +1,7 @@
 //! Hooking a running app to a mock server and unhooking it again, including
 //! the Android `adb reverse` port mapping.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::Serialize;
 
 use super::inject;
@@ -40,19 +40,15 @@ pub async fn hook_app(uri: &str, port: u16, device: Option<&str>) -> Result<AppH
     let mut notes = Vec::new();
     let mut adb = None;
     let address = match probe.os.as_str() {
-        "android" => match inject::adb_reverse(device, port, false) {
-            Ok(()) => {
+        "android" => {
+            let reverse = inject::adb_reverse(device, port, false).await;
+            if reverse.is_ok() {
                 adb = Some(device.map(str::to_string));
-                format!("127.0.0.1:{port}")
             }
-            Err(e) => {
-                notes.push(format!(
-                    "{e:#}; using 10.0.2.2, the Android emulator's alias for this machine, \
-                     which a physical device cannot reach"
-                ));
-                format!("10.0.2.2:{port}")
-            }
-        },
+            let (address, note) = android_address(reverse, device, port)?;
+            notes.extend(note);
+            address
+        }
         os => {
             if os == "ios" {
                 notes.push(
@@ -68,7 +64,7 @@ pub async fn hook_app(uri: &str, port: u16, device: Option<&str>) -> Result<AppH
         Ok(n) => n,
         Err(e) => {
             if let Some(serial) = &adb {
-                let _ = inject::adb_reverse(serial.as_deref(), port, true);
+                let _ = inject::adb_reverse(serial.as_deref(), port, true).await;
             }
             return Err(e);
         }
@@ -81,6 +77,35 @@ pub async fn hook_app(uri: &str, port: u16, device: Option<&str>) -> Result<AppH
         adb_reverse: adb,
         notes,
     })
+}
+
+/// The mock address an Android app should dial, given how `adb reverse`
+/// went. With the mapping in place it is the device's own loopback. Without
+/// it the only way back to this machine is `10.0.2.2`, the emulator's alias
+/// for its host; on a physical device that address may be some other machine
+/// on the network, and the hook sends requests to the mock unencrypted, even
+/// `https://` ones with their auth headers. So it is used only when the
+/// device id names an emulator.
+fn android_address(
+    reverse: Result<()>,
+    device: Option<&str>,
+    port: u16,
+) -> Result<(String, Option<String>)> {
+    match reverse {
+        Ok(()) => Ok((format!("127.0.0.1:{port}"), None)),
+        Err(e) if device.is_some_and(|d| d.starts_with("emulator-")) => Ok((
+            format!("10.0.2.2:{port}"),
+            Some(format!(
+                "{e:#}; using 10.0.2.2, the Android emulator's alias for this machine"
+            )),
+        )),
+        Err(e) => bail!(
+            "{e:#}. Without adb reverse the app could only dial 10.0.2.2, which reaches this \
+             machine from an emulator but may be another host on a physical device's network, \
+             and the hook sends requests (https ones too) to the mock unencrypted. Fix adb \
+             (`adb devices` should list the device), or run the app on an emulator"
+        ),
+    }
 }
 
 /// Undo [`hook_app`]. Best effort: every step is tried and failures are
@@ -103,7 +128,7 @@ pub async fn unhook_app(hook: &AppHook, port: u16) -> Unhooked {
         )),
     }
     if let Some(serial) = &hook.adb_reverse {
-        if let Err(e) = inject::adb_reverse(serial.as_deref(), port, true) {
+        if let Err(e) = inject::adb_reverse(serial.as_deref(), port, true).await {
             out.warnings.push(format!("{e:#}"));
         }
     }
@@ -114,4 +139,29 @@ pub async fn unhook_app(hook: &AppHook, port: u16) -> Unhooked {
 pub async fn is_hooked(uri: &str) -> Result<bool> {
     let client = VmServiceClient::connect(uri).await?;
     Ok(inject::probe(&client).await?.hooked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_uses_loopback_when_adb_reverse_works() {
+        let (addr, note) = android_address(Ok(()), Some("R58M123"), 8787).unwrap();
+        assert_eq!(addr, "127.0.0.1:8787");
+        assert!(note.is_none());
+    }
+
+    #[test]
+    fn android_falls_back_to_10_0_2_2_only_on_an_emulator() {
+        let failed = || Err(anyhow::anyhow!("adb reverse failed: no devices"));
+        let (addr, note) = android_address(failed(), Some("emulator-5554"), 9).unwrap();
+        assert_eq!(addr, "10.0.2.2:9");
+        assert!(note.unwrap().contains("emulator"));
+
+        for device in [Some("R58M123"), None] {
+            let err = android_address(failed(), device, 9).unwrap_err();
+            assert!(format!("{err:#}").contains("unencrypted"), "{err:#}");
+        }
+    }
 }

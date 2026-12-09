@@ -208,16 +208,24 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
             );
             continue;
         }
-        let conn_shared = shared.clone();
-        let spawned = std::thread::Builder::new()
+        // The slot is released when the guard drops: after `handle` returns,
+        // if it panics, or with the closure if the thread cannot start.
+        let slot = Slot(shared.clone());
+        let _ = std::thread::Builder::new()
             .name("falcon-mock-conn".into())
             .spawn(move || {
-                handle(stream, &conn_shared);
-                conn_shared.active.fetch_sub(1, Ordering::SeqCst);
+                handle(stream, &slot.0);
+                drop(slot);
             });
-        if spawned.is_err() {
-            shared.active.fetch_sub(1, Ordering::SeqCst);
-        }
+    }
+}
+
+/// One of the [`MAX_CONNECTIONS`] connection slots, given back on drop.
+struct Slot(Arc<Shared>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

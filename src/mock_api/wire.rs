@@ -235,7 +235,11 @@ fn read_chunked<R: Read>(input: &mut Input<'_, R>) -> Result<Vec<u8>> {
             while !input.line(MAX_HEAD_BYTES)?.is_empty() {}
             return Ok(body);
         }
-        if body.len() + size > MAX_BODY_BYTES {
+        if body
+            .len()
+            .checked_add(size)
+            .is_none_or(|n| n > MAX_BODY_BYTES)
+        {
             bail!("request body exceeds {MAX_BODY_BYTES} bytes");
         }
         body.extend(input.take(size)?);
@@ -287,6 +291,14 @@ mod tests {
             (t.scheme.as_str(), t.host.as_str(), t.port),
             ("http", "example.com", 80)
         );
+    }
+
+    #[test]
+    fn huge_chunk_size_is_refused_without_overflow() {
+        let raw =
+            "POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\nffffffffffffffff\r\n";
+        let err = read_request(&mut raw.as_bytes()).unwrap_err();
+        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
     }
 
     #[test]

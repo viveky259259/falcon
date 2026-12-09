@@ -95,6 +95,9 @@ pub fn redact_args(tool: &str, args: &Value) -> (Value, Vec<String>) {
     if tool == "interact" || tool == "run_flow" {
         redact_typed_text(args, &mut redacted, &mut withheld);
     }
+    if tool == "run_flow" {
+        redact_flow_vars(args, &mut redacted, &mut withheld);
+    }
     (redacted, withheld)
 }
 
@@ -125,6 +128,46 @@ fn scrub(text: &str, withheld: &[String]) -> String {
         .iter()
         .filter(|w| w.len() >= 3)
         .fold(text.to_string(), |acc, w| acc.replace(w.as_str(), REDACTED))
+}
+
+/// `run_flow` variables: the value of one marked `secret` is withheld (and
+/// scrubbed from the result), whatever its name. With a flow `file`, which
+/// may mark a variable secret where the arguments cannot show it, every
+/// override's value is left out of the recording; the flow's own report
+/// already masks the file's secrets.
+fn redact_flow_vars(args: &Value, out: &mut Value, withheld: &mut Vec<String>) {
+    let Some(vars) = args["vars"].as_object() else {
+        return;
+    };
+    let from_file = args.get("file").is_some_and(|f| !f.is_null());
+    for (name, spec) in vars {
+        let secret = spec["secret"].as_bool() == Some(true);
+        if !secret && !from_file {
+            continue;
+        }
+        let value = if spec.is_object() {
+            &spec["value"]
+        } else {
+            spec
+        };
+        let text = match value {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        if secret && !text.is_empty() {
+            withheld.push(text);
+        }
+        match out["vars"].get_mut(name) {
+            Some(Value::Object(o)) => {
+                if o.contains_key("value") {
+                    o.insert("value".to_string(), json!(REDACTED));
+                }
+            }
+            Some(slot) if !value.is_null() => *slot = json!(REDACTED),
+            _ => {}
+        }
+    }
 }
 
 /// Typing into a field whose finder looks secret: drop the text. Applies to
@@ -236,6 +279,41 @@ mod tests {
         let (redacted, withheld) = redact_args("interact", &args);
         assert_eq!(redacted["text"], "a@b.co");
         assert!(withheld.is_empty());
+    }
+
+    #[test]
+    fn run_flow_secret_vars_are_withheld_whatever_their_name() {
+        let args = json!({
+            "steps": [{"type": {"find": {"key": "code"}, "text": "${CODE}"}}],
+            "vars": {
+                "CODE": {"value": "48213", "secret": true},
+                "FROM_ENV": {"env": "MY_CODE", "secret": true},
+                "USER": "ada"
+            }
+        });
+        let (redacted, withheld) = redact_args("run_flow", &args);
+        assert_eq!(redacted["vars"]["CODE"]["value"], json!(REDACTED));
+        assert_eq!(redacted["vars"]["CODE"]["secret"], json!(true));
+        assert_eq!(redacted["vars"]["FROM_ENV"]["env"], json!("MY_CODE"));
+        assert_eq!(redacted["vars"]["USER"], json!("ada"));
+        assert_eq!(withheld, ["48213"]);
+        let result = scrub_value(json!({"typed": "48213"}), &withheld);
+        assert_eq!(result["typed"], json!(REDACTED));
+    }
+
+    #[test]
+    fn run_flow_overrides_of_a_flow_file_are_left_out() {
+        // The file may mark CODE secret; the arguments cannot show that.
+        let args = json!({
+            "file": "login.yaml",
+            "vars": {"CODE": "48213", "N": 7, "TOKEN_X": "abc", "E": {"env": "X"}}
+        });
+        let (redacted, _) = redact_args("run_flow", &args);
+        assert_eq!(redacted["vars"]["CODE"], json!(REDACTED));
+        assert_eq!(redacted["vars"]["N"], json!(REDACTED));
+        assert_eq!(redacted["vars"]["TOKEN_X"], json!(REDACTED));
+        assert_eq!(redacted["vars"]["E"], json!({"env": "X"}));
+        assert_eq!(redacted["file"], json!("login.yaml"));
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //!
 //! Platforms: macOS/Linux/Windows desktop and the iOS simulator dial the
 //! server on 127.0.0.1. Android uses `adb reverse` (emulator or device), or
-//! the emulator alias 10.0.2.2 when adb is unavailable. A physical iPhone and
+//! the emulator alias 10.0.2.2 when adb fails on an `emulator-*` device; on
+//! any other device a failed `adb reverse` is an error. A physical iPhone and
 //! Flutter web are not supported.
 
 pub mod app_hook;
