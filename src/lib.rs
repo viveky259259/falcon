@@ -35,6 +35,7 @@ pub mod manage;
 pub mod mcp;
 pub mod metrics;
 pub mod migration;
+pub mod mock_api;
 pub mod parser;
 pub mod paths;
 pub mod platform;

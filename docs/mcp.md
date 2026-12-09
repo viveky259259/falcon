@@ -4,12 +4,13 @@
 JSON-RPC over stdio so any MCP-aware agent (Claude Code, Cursor, etc.) can
 call Falcon as a tool.
 
-The surface is **locked at 20 tools**: nine that analyze code and eleven that
-run, watch and drive the app. Older names (`falcon_*`) are still accepted for
+The surface is **locked at 24 tools**: nine that analyze code, fourteen that
+run, watch and drive the app, and `generate_report`, which writes the session
+recording as one page. Older names (`falcon_*`) are still accepted for
 one release as aliases. They go to the same handler but do **not** appear in
 `tools/list`, and each call logs a `log::warn!` line.
 
-## The 20 canonical tools
+## The 21 canonical tools
 
 ### Code
 
@@ -29,17 +30,26 @@ one release as aliases. They go to the same handler but do **not** appear in
 
 | Name          | What it does                                                                                       | Required args      |
 |---------------|----------------------------------------------------------------------------------------------------|--------------------|
+| `preflight`   | In a few seconds, no screenshot: SDK, devices, pub get, run_app session, VM Service, route, recent errors, `next_steps`. | none |
 | `run_app`     | Start the app with `flutter run` and keep it running for the tools below.                          | none               |
 | `stop_app`    | Stop that app.                                                                                     | none               |
 | `reload`      | Hot reload (or `full_restart`) after an edit; reports compile errors.                              | none               |
 | `screenshot`  | PNG of the screen, returned as an image.                                                           | none               |
 | `widget_tree` | The screen as text: on-screen text, buttons, fields and controls with positions (or the inspector tree). | none         |
 | `interact`    | Tap, long press, type, scroll, go back, or wait for a widget.                                      | `action`           |
+| `run_flow`    | Run a whole multi-step flow (taps, typing, waits, assertions, screenshots) in one call; one report. | `steps` or `file`  |
+| `mock_api`    | Fake backend responses in the app with no code change: `start`, `add_rule`, `list`, `observed`, `stop`. | `action`      |
 | `logs`        | What the app printed, including whole Flutter error blocks. Cursor-based.                          | none               |
 | `tree_diff`   | Widgets that appeared or disappeared over a short window.                                          | none               |
 | `app_metrics` | `memory`, `network`, `performance`, `profiler`, `rebuilds`, `trace` or `routes`.                   | `kind`             |
 | `journey`     | Screenshot every few seconds and report each distinct screen; returns new-screen images.           | none               |
 | `verify`      | Run one `integration_test` file on an exact device and keep the evidence.                          | `target`, `device` |
+
+### Session report
+
+| Name              | What it does                                                                                     | Required args |
+|-------------------|--------------------------------------------------------------------------------------------------|---------------|
+| `generate_report` | Write the session recording as one self-contained page (every call with arguments, results, timings and screenshots) to attach to a pull request. | none (`path`, `out`) |
 
 All schemas are JSON-Schema draft-07 and surfaced via the standard MCP
 `inputSchema` field on `tools/list`. The canonical argument structs and schema
@@ -231,7 +241,8 @@ They are in Falcon 0.7.0 and later. Falcon 0.6.0 has none of them; run
 |---|---|
 | macOS desktop, debug build | Run end to end, see [loop-evidence](loop-evidence/README.md) |
 | iOS simulator, debug build | Run end to end, see [loop-evidence](loop-evidence/README.md) |
-| Android emulator or device | Not tested |
+| Android emulator, debug build | `run_app`, `widget_tree`, `interact`, `reload`, `logs`, `app_metrics`, `tree_diff` and `stop_app` run on an API 36 emulator. `screenshot` used to crash the app there (the engine capture under Impeller); it now uses the inspector capture or `adb screencap` on Android |
+| Physical Android phone | Not tested |
 | Physical iPhone or iPad | Not tested |
 | Windows and Linux desktop | Not tested |
 | Flutter web | `screenshot` is not supported; the other tools are not tested |
@@ -308,8 +319,9 @@ another route or a dialog are left out and counted in `covered_count`.
 
 A `find` that matches more than one widget is refused with the candidates
 listed; pass `index` to pick one. `tap` and `long_press` also take `index`
-without `find`: that is the element `widget_tree` lists at that index. Nothing is tapped on a guess, and widgets
-covered by another screen are never tapped. After each action the result says
+without `find`: that is the element `widget_tree` lists at that index. Nothing is tapped on a guess, and a `find`
+whose matches are all covered by another screen or dialog is refused. An
+explicit `index` or an `x`/`y` tap is not checked for cover. After each action the result says
 what it hit, which labels `appeared` and `disappeared` once the screen settled,
 and `changed`: keyed widgets whose text changed, such as a display going from
 `0` to `15`. Pass `screen: "full"` to also get every element on screen
@@ -345,6 +357,98 @@ code. The first call installs a small Dart helper in the running app (a VM
 Service extension, `ext.flutter.falconInteractV3`); every step after that calls
 it, so steps compile nothing and don't add to the app's memory.
 
+### Running a whole flow
+
+`run_flow` runs many steps in one call and returns one compact report:
+`passed`, a `summary` (total, passed, failed, skipped) and one row per step
+with its `status` and `duration_ms`. Pass the steps inline (`steps`) or a
+YAML/JSON flow file (`file`, the format `falcon flow run` reads):
+
+```yaml
+name: login
+vars:
+  EMAIL: demo@example.com
+  PASSWORD: { env: DEMO_PASSWORD, secret: true }
+steps:
+  - tap: { find: { text: Sign in } }
+  - type: { find: { key: email }, text: "${EMAIL}" }
+  - type: { find: { key: password }, text: "${PASSWORD}", submit: true }
+  - wait_for: { find: { text: Welcome }, timeout_ms: 8000 }
+  - assert_text: { find: { key: greeting }, contains: "${EMAIL}" }
+  - assert_not_visible: { find: { text: Error } }
+  - screenshot: home
+  - back
+```
+
+Steps are `tap`, `long_press`, `type`, `scroll`, `back`, `wait_for`,
+`assert_visible`, `assert_not_visible`, `assert_text` (`equals` or
+`contains`), `screenshot` and `reload` (`full_restart` for a hot restart);
+any step can carry a `name` for the report. Selectors are the `find` object
+`interact` takes, plus `index`, and are refused the same way when ambiguous
+or covered. `${NAME}` is replaced from `vars` (`$${` is a literal `${`); a
+variable marked `secret` is shown as `***` everywhere in the report. The run
+stops at the first failed step and reports the rest as skipped, unless
+`continue_on_failure`. A failed step carries its `error`, `near_matches` (what
+is on screen that looks like a selector that missed) and a `screenshot`,
+which is also returned as an image. `junit` writes a JUnit XML report too.
+
+Each call runs on one app: the one `run_app` started (only one is kept
+running) or the one whose VM Service URI is passed as `attach`. To cover
+several devices, call `run_flow` once per device with its `attach` URI.
+
+### `mock_api`
+
+Fake backend responses in the running app with no code change, e.g. make
+`GET /orders` return an empty list, 500 items or a 500 error, then look at the
+screen.
+
+```json
+{ "action": "start", "rules": [ { "id": "empty", "method": "GET", "path": "/orders", "body": [] } ] }
+{ "action": "add_rule", "rule": { "id": "down", "method": "GET", "path": "/orders", "status": 500, "body": { "error": "down" }, "delay_ms": 800 } }
+{ "action": "observed", "since": 0 }
+{ "action": "stop" }
+```
+
+A rule matches `method` (default any), a `path` pattern (`/orders`, `/orders/*`
+or `/orders/:id` for one segment, `/api/**` for any rest), and optionally
+`host` (`api.example.com`, `*.example.com`) and `query` (`"*"` = any value).
+It answers with `status`, `headers` and one of `body` (JSON), `body_text` or
+`body_file` (relative to the project directory), after `delay_ms`. The last
+matching rule wins; `add_rule` with an existing `id` replaces that rule.
+Requests no rule matches are passed through to the real host. `observed`
+reports method, host, path, outcome and status only, with secret-looking
+query values redacted.
+
+How it works: Falcon runs a small HTTP server on 127.0.0.1 and evaluates Dart
+in the app isolate (in `dart:_http`) that sets `HttpOverrides.global` and gives
+every `HttpClient`, existing ones included, a `connectionFactory` that opens a
+plain socket to that server. For `https://` URLs the app then speaks plain
+HTTP to the server (no certificate involved), and the server makes the real
+TLS connection for pass-through. `stop`, `stop_app` and the MCP server exiting
+remove the hook; if Falcon dies first, the app finds the server gone and
+connects directly again. The hook stays until the app restarts, though, and
+the app cannot tell the mock server from another program that later listens
+on the same port: that program would receive the app's requests, `https://`
+ones included, unencrypted. After a crash, restart the app (a hot restart is
+enough).
+
+| Target | Status |
+|---|---|
+| macOS desktop, debug build | Run end to end (mock, `add_rule`, pass-through, `stop`, hot restart) |
+| Dart VM app on macOS | Run end to end, including a client mid-connect and Falcon killed without `stop` |
+| iOS simulator | Not tested; dials 127.0.0.1, which the simulator shares with the host |
+| Android emulator or device | Not tested; uses `adb reverse`. If that fails, an `emulator-*` device falls back to 10.0.2.2; any other device is refused, because 10.0.2.2 may be another host on its network |
+| Physical iPhone, Flutter web | Not supported |
+| Profile and release builds | Not supported (no expression evaluation) |
+
+Only `dart:io` `HttpClient` traffic is hooked: `package:http`'s `IOClient`,
+Dio's default adapter, `NetworkImage` and `WebSocket`. `cupertino_http`,
+`cronet_http` and native SDKs are not. A hot restart removes the hook (`list`
+says so); call `start` again. A backend with a self-signed certificate fails
+on pass-through, because the server checks certificates against the system
+trust store. For manual use, `falcon mock serve --rules rules.yaml [--attach
+<vm-service-uri>]` runs the same server until Ctrl-C.
+
 ### `screenshot`, `journey`, metrics and tests
 
 `screenshot` tries the Flutter rasterizer first, then the Flutter inspector
@@ -378,6 +482,16 @@ running-app tools are not listed, and calls to them are refused.
 | `images/` | PNGs the tools returned (`screenshot`, `journey`), named by call number |
 
 The project is the nearest folder with a `pubspec.yaml` above the first `path` argument, or the server's working directory when it is a Flutter project. Calls made before the project is known are kept in memory and written once it is.
+
+Secrets stay out of the recording: text typed (with `interact` or a `run_flow`
+`type` step) into a field whose finder looks like a password, PIN, OTP or token,
+values under secret-looking keys, `--dart-define=API_TOKEN=…` values and
+token-like strings are replaced by `[redacted]` before an event is written, and
+a withheld value is scrubbed from that call's result too.
+
+An agent can write the page itself with the `generate_report` tool (`out` for a
+single file with screenshots embedded); it returns the path, the live URL and a
+short summary: calls, failures, tools used, screenshots and duration.
 
 Render a session as a DevTools-style page:
 
@@ -521,7 +635,7 @@ If `falcon-mcp` is not on PATH, point `command` at the absolute binary path
 - Transport is **stdio only**. There is no HTTP/WebSocket variant.
 - The server name reported during `initialize` is `falcon`; the version
   matches the crate version.
-- `cargo test --test mcp_tool_surface` exercises the locked 20-tool surface
+- `cargo test --test mcp_tool_surface` exercises the locked 21-tool surface
   and deprecated aliases.
 - `cargo test --test mcp_cache` exercises disk-backed `lint_file` cache reuse
   and invalidation.

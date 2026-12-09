@@ -72,7 +72,9 @@ pub fn run_mcp_server() -> anyhow::Result<()> {
         }
     }
 
-    // Don't leave a `flutter run` from run_app behind.
+    // Unhook the app from any mock server, and don't leave a `flutter run`
+    // from run_app behind.
+    super::mock_tool::shutdown();
     super::app_session::shutdown();
     crate::session_log::finish();
     Ok(())
@@ -293,6 +295,31 @@ mod tests {
         assert!(result["instructions"]
             .as_str()
             .is_some_and(|s| s.contains("run_app")));
+    }
+
+    #[test]
+    fn initialize_sends_instructions_for_every_protocol_version() {
+        for version in SUPPORTED_PROTOCOL_VERSIONS {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{version}"}}}}"#
+            );
+            let result = process_line(&line).unwrap().result.unwrap();
+            assert_eq!(result["protocolVersion"], *version);
+            let text = result["instructions"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{version}: instructions missing"));
+            assert_eq!(text, super::super::instructions::SERVER_INSTRUCTIONS);
+            assert!(
+                text.split_whitespace().count() <= 780,
+                "{version}: too long"
+            );
+            for tool in tools::CANONICAL_TOOLS
+                .iter()
+                .filter(|t| tools::is_runtime_tool(t))
+            {
+                assert!(text.contains(tool), "{version}: should name {tool}");
+            }
+        }
     }
 
     #[test]

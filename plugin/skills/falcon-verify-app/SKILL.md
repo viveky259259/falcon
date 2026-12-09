@@ -11,7 +11,9 @@ description: "Use to run a Flutter app and check it on a device, simulator, emul
 
 ## Start, read, act
 
+- `preflight {path}` first: whether the SDK, a device and an app are ready, the current route and errors since the last reload, with next steps. It takes no screenshot.
 - `run_app {path, device}` builds and launches (iOS takes about 30 s). Calling it again for the same project returns the running app and ignores `device`: check the returned `device` is the one you chose, or `stop_app` first to switch.
+- `run_app {path, device, permissions}` with a list such as camera and photos grants those permissions up front on an Android device or iOS simulator, so a system prompt doesn't block the flow.
 - `widget_tree` (`mode: "visible"`) lists on-screen elements with label, key and rect. Prefer finding widgets by `key`, then `text`, then `tooltip`; `type` alone usually matches several.
 - `interact` acts: `tap`, `long_press`, `type` (with `text`, optional `submit`), `scroll` (`find` to bring a widget into view through lazy lists, or `dx`/`dy`, optional `within`), `back`, `wait` (for a widget to appear, or `gone: true`).
 - A whole flow in one call: `{"action": "steps", "steps": [{"action": "tap", "find": {"key": "btn_1"}}, ...]}`. Each step waits for its frame; the screen settles once at the end.
@@ -19,14 +21,18 @@ description: "Use to run a Flutter app and check it on a device, simulator, emul
 - An ambiguous `find` is refused with the candidates listed. Pick one with `index` (its `match_index`), never by guessing coordinates.
 - A result with `warning` means the app is not drawing frames (window hidden, screen locked, app paused): the read may be stale. Bring the app to the foreground and read again before concluding anything.
 - Results that arrive later (network replies, timers) need `{"action": "wait", "find": {...}}`.
+- A check with assertions and one pass/fail report: `run_flow {steps: [...]}` with `tap`, `type`, `wait_for`, `assert_visible`, `assert_text` and `screenshot` steps. A failed step returns near matches and a screenshot. In CI, `falcon flow run <file> --attach <uri> --junit out.xml`.
+- Edge cases from the backend without changing the app: `mock_api {action: "start", rules: [...]}` (empty lists, huge lists, 500s, delays), then look at the screen; `mock_api {action: "stop"}` when done.
 
 ## Evidence
 
 - `logs {errors_only: true}` after every flow; `lines: []` is the evidence of no errors.
-- `screenshot`: check its `note`. `method: "inspector"` or `"rasterizer"` shows the Flutter surface only, without the status bar. Good for layout, not a device capture.
+- `screenshot`: check its `note`. After an action that may open a system dialog (permissions, photo picker, sign-in, share sheet), use `screenshot {source: "auto"}`: it returns the device's own capture when something native covers the app.
+- `screenshot` without `source`: `method: "inspector"` or `"rasterizer"` shows the Flutter surface only, without the status bar. Good for layout, not a device capture.
 - `tree_diff {steps: [...]}`: which widgets and texts changed across a flow.
 - `journey {duration_secs, interval_secs, steps: [...]}`: screenshots of each distinct screen with heap and dropped frames; the steps' result is in `acted`.
 - `verify {path, target, device}` runs one `integration_test/` file on that exact device and writes pass/fail, device details and logs to a new directory. It is the evidence that survives the session; checks done by hand with `interact` do not.
+- `generate_report {out}` writes the session's calls, results and screenshots as one HTML page to attach to the pull request.
 
 ## Hot reload
 

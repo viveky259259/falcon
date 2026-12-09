@@ -33,6 +33,29 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             let code = falcon::doctor::run(&opts)?;
             std::process::exit(code);
         }
+        Commands::Preflight {
+            path,
+            attach,
+            no_devices,
+            format,
+        } => {
+            // A CLI process never owns a run_app session; only `attach`
+            // reaches a running app.
+            let report =
+                falcon::runtime::preflight::run(falcon::runtime::preflight::PreflightOptions {
+                    path,
+                    attach,
+                    list_devices: !no_devices,
+                    session: None,
+                });
+            match format {
+                DoctorFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                DoctorFormat::Text => {
+                    println!("{}", falcon::runtime::preflight::render_text(&report))
+                }
+            }
+            Ok(())
+        }
         _ => unreachable!("environment group received a non-environment command"),
     }
 }
