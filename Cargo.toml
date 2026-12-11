@@ -81,7 +81,7 @@ rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 serde_json = { version = "1", features = ["unbounded_depth"] }
-colored = "2"
+colored = "3"
 walkdir = "2"
 glob = "0.3"
 anyhow = "1"
