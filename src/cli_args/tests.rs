@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 #[test]
 fn tracking_last_flags_reject_counts_that_show_nothing() {
