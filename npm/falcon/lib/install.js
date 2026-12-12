@@ -25,12 +25,15 @@ function platformInfo(platform = process.platform, arch = process.arch) {
   if (platform === "linux" && arch === "x64") {
     return { os: "linux", arch: "x64", label: "linux-x64" };
   }
+  if (platform === "linux" && arch === "arm64") {
+    return { os: "linux", arch: "arm64", label: "linux-arm64" };
+  }
   if (platform === "win32" && arch === "x64") {
     return { os: "windows", arch: "x64", label: "windows-x64" };
   }
 
   throw new UnsupportedPlatformError(
-    `unsupported platform ${platform}-${arch}; Falcon npm supports macOS arm64, macOS x64, Linux x64, and Windows x64`,
+    `unsupported platform ${platform}-${arch}; Falcon npm supports macOS arm64, macOS x64, Linux x64, Linux arm64, and Windows x64`,
   );
 }
 

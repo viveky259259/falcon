@@ -75,12 +75,7 @@ detect_platform() {
   esac
 
   case "$arch" in
-    arm64|aarch64)
-      if [ "$plat_os" = "linux" ]; then
-        fail "linux-arm64 has no prebuilt release yet. Run 'cargo install falcon-flutter' (or 'cargo binstall falcon-flutter') instead."
-      fi
-      plat_arch="arm64"
-      ;;
+    arm64|aarch64) plat_arch="arm64" ;;
     x86_64|amd64) plat_arch="x64" ;;
     *)
       fail "unsupported architecture '$arch'. Run 'cargo install falcon-flutter' instead."
