@@ -98,7 +98,7 @@ tower-lsp = "0.20"
 tokio = { version = "1", features = ["full"] }
 dashmap = "6"
 futures-util = "0.3"
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 url = "2"
 percent-encoding = "2"
 native-tls = "0.2"
