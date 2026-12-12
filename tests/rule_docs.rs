@@ -38,7 +38,10 @@ fn every_doc_page_names_a_rule() {
         .into_iter()
         .filter(|name| !rules.contains(name))
         .collect();
-    assert!(stray.is_empty(), "docs/rules pages for unknown rules: {stray:?}");
+    assert!(
+        stray.is_empty(),
+        "docs/rules pages for unknown rules: {stray:?}"
+    );
 }
 
 #[test]
