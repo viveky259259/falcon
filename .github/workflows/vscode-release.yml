@@ -1,0 +1,88 @@
+name: VS Code Extension Release
+
+# Publishes editors/vscode to the VS Code Marketplace and Open VSX, and attaches
+# the .vsix to a GitHub Release, when a tag `falcon-vscode-vX.Y.Z` is pushed.
+#
+# The tag deliberately does not start with "v": release.yml runs on "v*.*.*",
+# which would also match a tag such as "vscode-v0.1.0" and cut a CLI release.
+#
+# Needs two repository secrets:
+#   VSCE_PAT  Azure DevOps personal access token with Marketplace > Manage
+#             scope, for the `falcon-lint` publisher.
+#   OVSX_PAT  Open VSX access token for an account that owns the
+#             `falcon-lint` namespace.
+# A missing secret fails the job instead of skipping that store.
+
+on:
+  push:
+    tags:
+      - "falcon-vscode-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Package and publish
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20"
+
+      - name: Check the tag matches package.json
+        id: version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#falcon-vscode-v}"
+          if [ "$tag_version" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "vsix=falcon-vscode-$version.vsix" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package
+        run: npx vsce package --out "${{ steps.version.outputs.vsix }}"
+
+      - name: Publish to the VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "::error::VSCE_PAT secret is not set"
+            exit 1
+          fi
+          npx vsce publish --packagePath "${{ steps.version.outputs.vsix }}"
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::error::OVSX_PAT secret is not set"
+            exit 1
+          fi
+          npx --yes ovsx@1.5.0 publish "${{ steps.version.outputs.vsix }}"
+
+      - name: Attach the .vsix to a GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          name: Falcon for VS Code ${{ steps.version.outputs.version }}
+          files: editors/vscode/${{ steps.version.outputs.vsix }}
+          make_latest: false
+          body: |
+            Falcon for VS Code ${{ steps.version.outputs.version }}.
+            See [editors/vscode/CHANGELOG.md](https://github.com/viveky259259/falcon/blob/${{ github.ref_name }}/editors/vscode/CHANGELOG.md).
+            Install it from the VS Code Marketplace or Open VSX, or download the .vsix below and run
+            `code --install-extension ${{ steps.version.outputs.vsix }}`.
