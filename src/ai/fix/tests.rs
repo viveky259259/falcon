@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::config::Severity;
 use crate::reporters::Issue;

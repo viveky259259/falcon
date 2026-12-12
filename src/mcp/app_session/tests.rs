@@ -1,4 +1,3 @@
-
 #[test]
 fn reload_summary_fills_empty_restart_message_and_flags_zero_libraries() {
     let (m, h) = reload_summary(true, true, Some(""));

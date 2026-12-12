@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::doctor::types::{Plan, Probe, Step};
 use std::path::PathBuf;

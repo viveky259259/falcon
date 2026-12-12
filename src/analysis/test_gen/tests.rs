@@ -1,4 +1,3 @@
-
 use super::*;
 
 const HOME_SCREEN: &str = r#"

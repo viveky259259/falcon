@@ -1,8 +1,9 @@
-
 use super::*;
 use std::io::Cursor;
 use std::sync::Once;
 use tempfile::TempDir;
+
+mod part2;
 
 static INIT: Once = Once::new();
 fn disable_colors() {
@@ -22,47 +23,7 @@ fn sample_error(number: usize, title: &str, md_path: PathBuf) -> FlutterError {
 
 // ── is_error_start ────────────────────────────────────────────────────────
 
-#[test]
-fn is_error_start_error_prefix_returns_true() {
-    assert!(is_error_start("Error: something went wrong"));
-}
-
-#[test]
-fn is_error_start_exception_caught_returns_true() {
-    assert!(is_error_start("EXCEPTION CAUGHT by framework"));
-}
-
-#[test]
-fn is_error_start_flutter_error_returns_true() {
-    assert!(is_error_start("FlutterError(RenderBox was not laid out)"));
-}
-
-#[test]
-fn is_error_start_error_tag_returns_true() {
-    assert!(is_error_start("[ERROR] some error message"));
-}
-
-#[test]
-fn is_error_start_normal_line_returns_false() {
-    assert!(!is_error_start("I/flutter (12345): normal log output"));
-}
-
-#[test]
-fn is_error_start_empty_line_returns_false() {
-    assert!(!is_error_start(""));
-}
-
-#[test]
-fn is_error_start_whitespace_line_returns_false() {
-    assert!(!is_error_start("   "));
-}
-
 // ── is_error_end ─────────────────────────────────────────────────────────
-
-#[test]
-fn is_error_end_long_bar_returns_true() {
-    assert!(is_error_end("═══════════════════════════════════"));
-}
 
 #[test]
 fn is_error_end_medium_bar_returns_true() {

@@ -1,4 +1,3 @@
-
 //! Helper coverage for AST classification predicates and name extraction.
 use super::*;
 use crate::parser::{find_descendants_by_kind, DartParser};

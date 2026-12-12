@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A canonical root for handler tests that send no path.

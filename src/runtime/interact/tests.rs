@@ -1,4 +1,3 @@
-
 use super::*;
 #[test]
 fn one_line_joins_and_trims() {
