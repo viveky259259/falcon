@@ -19,7 +19,9 @@ fn tracking_name_flags_reject_empty_values() {
         .unwrap()
         .command
     {
-        Commands::BenchmarkDb { tool, .. } => assert_eq!(tool.as_deref(), Some("cursor")),
+        Commands::BenchmarkDb(BenchmarkDbArgs { tool, .. }) => {
+            assert_eq!(tool.as_deref(), Some("cursor"))
+        }
         _ => panic!("expected benchmark-db command"),
     }
 }
@@ -41,7 +43,7 @@ fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
 fn screenshot_defaults_to_flutter_capture() {
     let cli = parse(&["falcon", "screenshot"]).unwrap();
     match cli.command {
-        Commands::Screenshot {
+        Commands::Screenshot(ScreenshotArgs {
             path,
             attach,
             out,
@@ -49,7 +51,7 @@ fn screenshot_defaults_to_flutter_capture() {
             window,
             source,
             json,
-        } => {
+        }) => {
             assert_eq!(path, PathBuf::from("."));
             assert!(attach.is_none());
             assert_eq!(out, PathBuf::from("falcon-screenshot.png"));
@@ -77,7 +79,7 @@ fn screenshot_source_parses_and_conflicts_with_window() {
     ])
     .unwrap();
     match cli.command {
-        Commands::Screenshot { source, device, .. } => {
+        Commands::Screenshot(ScreenshotArgs { source, device, .. }) => {
             assert_eq!(
                 source,
                 falcon::runtime::combined_capture::CaptureSource::Auto

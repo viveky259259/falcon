@@ -42,6 +42,7 @@ SEMANTIC COMMAND GROUPS:
 
 Use 'falcon <command> --help' for details on any command.
 "#;
+mod args;
 mod commands;
 mod config_actions;
 mod formats;
@@ -49,6 +50,7 @@ mod platform_actions;
 mod session_actions;
 mod x_action;
 
+pub use args::*;
 pub use commands::*;
 pub use config_actions::*;
 pub use formats::*;
