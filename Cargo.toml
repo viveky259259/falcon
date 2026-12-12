@@ -1,6 +1,6 @@
 [package]
 name = "falcon-flutter"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 description = "Rust-powered static analysis CLI for Flutter/Dart"
 license = "MIT"
@@ -15,6 +15,9 @@ include = [
     "/LICENSE",
     "/src/**/*.rs",
     "/src/**/*.swift",
+    # Read at build time with include_str! (session report, interact helper).
+    "/src/**/*.html",
+    "/src/**/*.dart",
     # Agent skills embedded by src/agents/skills.rs (`falcon x agents skills`).
     "/plugin/skills/**/SKILL.md",
     "/plugin/.claude-plugin/plugin.json",

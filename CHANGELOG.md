@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 (2026-12-12)
+
+0.8.0 could not be published to crates.io: the crate left out two files it reads at build time. This release adds them.
 
 ### Added
 
@@ -8,6 +10,7 @@
 
 ### Fixed
 
+- The crates.io package now includes `src/session_log/report.html` and `src/runtime/interact/helper.dart`, which the build reads; without them `cargo install falcon-flutter` could not build 0.8.0.
 - The pre-commit hook template suggested `cargo install falcon`, a different crate; it now says `cargo install falcon-flutter`, and runs `falcon-flutter` when installed.
 
 ## 0.8.0 (2026-12-05)
