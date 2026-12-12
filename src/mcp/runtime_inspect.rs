@@ -16,6 +16,10 @@ use crate::runtime::connection::VmServiceClient;
 use crate::runtime::interact::{self, Action, ScreenDetail};
 use crate::runtime::tools as rt;
 
+mod args;
+
+use args::*;
+
 /// How far into a recording window `steps` start, so recording is running
 /// before the app is touched.
 const STEPS_DELAY: Duration = Duration::from_millis(500);
@@ -67,159 +71,6 @@ fn encode<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| format!("Failed to encode report: {}", e))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReloadArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    full_restart: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WidgetTreeArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default = "default_mode")]
-    mode: String,
-    #[serde(default = "default_limit")]
-    limit: usize,
-    #[serde(default)]
-    native: bool,
-    #[serde(default)]
-    device: Option<String>,
-}
-
-fn default_mode() -> String {
-    "visible".to_string()
-}
-
-fn default_limit() -> usize {
-    150
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LogsArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    since: u64,
-    #[serde(default)]
-    errors_only: bool,
-    #[serde(default = "default_log_limit")]
-    limit: usize,
-    #[serde(default = "default_listen")]
-    listen_secs: u64,
-}
-
-fn default_log_limit() -> usize {
-    200
-}
-
-fn default_listen() -> u64 {
-    3
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TimedArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default = "default_duration")]
-    duration_secs: u64,
-    #[serde(default = "default_jank")]
-    jank_ms: f64,
-    #[serde(default)]
-    gc: bool,
-    #[serde(default)]
-    steps: Vec<Value>,
-}
-
-fn default_duration() -> u64 {
-    5
-}
-
-fn default_jank() -> f64 {
-    16.0
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JourneyArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    device: Option<String>,
-    #[serde(default = "default_journey_duration")]
-    duration_secs: u64,
-    #[serde(default = "default_interval")]
-    interval_secs: u64,
-    #[serde(default)]
-    output_dir: Option<String>,
-    #[serde(default = "default_max_images")]
-    max_images: usize,
-    #[serde(default)]
-    steps: Vec<Value>,
-}
-
-fn default_journey_duration() -> u64 {
-    15
-}
-
-fn default_interval() -> u64 {
-    3
-}
-
-fn default_max_images() -> usize {
-    4
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifyArgs {
-    #[serde(default = "dot")]
-    path: String,
-    target: String,
-    device: String,
-    #[serde(default = "default_verify_timeout")]
-    timeout_secs: u64,
-    #[serde(default)]
-    output_dir: Option<String>,
-    #[serde(default)]
-    physical_camera: bool,
-}
-
-fn dot() -> String {
-    ".".to_string()
-}
-
-fn default_verify_timeout() -> u64 {
-    180
-}
-
 /// Longest recording window any timed tool accepts.
 const MAX_WINDOW_SECS: u64 = 120;
 
@@ -245,13 +96,6 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
         "verify" => run(execute_verify),
         _ => None,
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StopArgs {
-    #[serde(default)]
-    path: Option<String>,
 }
 
 fn execute_run_app(args: &Value) -> Result<Value, String> {
