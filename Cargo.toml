@@ -17,6 +17,8 @@ include = [
     "/src/**/*.swift",
     # Read at build time with include_str! (session report, interact helper).
     "/src/**/*.html",
+    # HTML reporter stylesheet (src/reporters/html/report.css).
+    "/src/**/*.css",
     "/src/**/*.dart",
     # Agent skills embedded by src/agents/skills.rs (`falcon x agents skills`).
     "/plugin/skills/**/SKILL.md",
