@@ -1,5 +1,5 @@
 use crate::config::Severity;
-use crate::parser::{dart_ast, find_descendants_by_kind, node_start_line, walk_tree};
+use crate::parser::{dart_ast, find_descendants_by_kind, node_start_line};
 use crate::reporters::Issue;
 use crate::rules::Rule;
 use std::path::Path;
@@ -30,34 +30,24 @@ impl Rule for AvoidRefReadInsideBuild {
                 continue;
             }
 
-            if let Some(body) = dart_ast::get_function_body(sig) {
+            if let Some(body) = dart_ast::get_signature_body(sig) {
                 let body_text = &source[body.byte_range()];
                 if !body_text.contains("ref.read") && !body_text.contains("ref?.read") {
                     continue;
                 }
 
-                walk_tree(body, &mut |node| {
-                    if node.kind() == "identifier" && &source[node.byte_range()] == "read" {
-                        if let Some(parent) = node.parent() {
-                            if parent.kind() == "unconditional_assignable_selector" {
-                                if let Some(gp) = parent.parent() {
-                                    if let Some(prev_sib) = gp.prev_sibling() {
-                                        if &source[prev_sib.byte_range()] == "ref" {
-                                            issues.push(Issue {
-                                                rule: self.name().to_string(),
-                                                message: "Avoid 'ref.read' inside build(). Use 'ref.watch' to reactively rebuild.".to_string(),
-                                                severity: self.default_severity(),
-                                                file: file.to_path_buf(),
-                                                line: node_start_line(node),
-                                                column: node.start_position().column + 1,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                });
+                let mut reads = Vec::new();
+                direct_ref_reads(body, source, &mut reads);
+                for node in reads {
+                    issues.push(Issue {
+                        rule: self.name().to_string(),
+                        message: "Avoid 'ref.read' inside build(). Use 'ref.watch' to reactively rebuild.".to_string(),
+                        severity: self.default_severity(),
+                        file: file.to_path_buf(),
+                        line: node_start_line(node),
+                        column: node.start_position().column + 1,
+                    });
+                }
             }
         }
 
@@ -73,4 +63,27 @@ fn has_identifier_child(node: Node, source: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// `read` identifiers of `ref.read` calls run while `build` runs. Reads
+/// inside closures (`onPressed: () => ref.read(...)`) run later, on an event,
+/// which is the intended use of `ref.read`.
+fn direct_ref_reads<'a>(node: Node<'a>, source: &str, out: &mut Vec<Node<'a>>) {
+    if node.kind() == "function_expression" {
+        return;
+    }
+    if node.kind() == "identifier" && &source[node.byte_range()] == "read" {
+        let receiver = node
+            .parent()
+            .filter(|p| p.kind() == "unconditional_assignable_selector")
+            .and_then(|p| p.parent())
+            .and_then(|gp| gp.prev_sibling());
+        if receiver.is_some_and(|r| &source[r.byte_range()] == "ref") {
+            out.push(node);
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        direct_ref_reads(child, source, out);
+    }
 }

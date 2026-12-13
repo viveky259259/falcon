@@ -4,42 +4,38 @@
 **Default severity:** warning (enabled by default; `error` in the `strict` preset)
 **Status:** active
 
-Flags `switch` statements that have no `default:` clause, as a reminder to
-handle every enum value. A newly added enum constant is silently ignored by a
-switch that does not cover it.
+Flags a map literal keyed by an enum's constants, and a `switch` statement
+over them with no `default`, when some constants are left out. A newly added
+enum constant is silently missing from such a map or switch.
 
 ## Bad
 
 ```dart
-void show(Status status) {
-  switch (status) {
-    case Status.ok:
-      print('ok');
-      break;
-    case Status.failed:
-      print('failed');
-      break;
-  }
-}
+enum Status { ok, failed, pending }
+
+const labels = {
+  Status.ok: 'OK',
+  Status.failed: 'Failed',
+};
 ```
 
 ## Good
 
 ```dart
-void show(Status status) {
-  switch (status) {
-    case Status.ok:
-      print('ok');
-      break;
-    default:
-      print('other');
-  }
-}
+enum Status { ok, failed, pending }
+
+const labels = {
+  Status.ok: 'OK',
+  Status.failed: 'Failed',
+  Status.pending: 'Pending',
+};
 ```
 
 ## Notes
 
-Despite the name, the rule does not look at maps or know the enum's constants.
-It reports any `switch` statement whose text does not contain `default:` and
-that has between 1 and 10 `case` labels; larger switches are not reported. The
-message states the number of cases found.
+Only enums declared in the same file are checked, since their constants are
+known without type resolution. A map is checked when every key is
+`Enum.constant` for one such enum; maps with spreads or collection `if`/`for`
+elements are skipped. A `switch` statement is checked when every case is
+`Enum.constant` for one such enum; a `default:` or wildcard case means every
+value is handled. The message names the missing constants.

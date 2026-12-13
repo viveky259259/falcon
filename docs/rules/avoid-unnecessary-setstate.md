@@ -38,6 +38,6 @@ class _CounterState extends State<Counter> {
 
 ## Notes
 
-The check is syntactic: it looks for the identifier `setState` while walking a method whose name is one of the four lifecycle methods above.
+The check is syntactic: it reports `setState(...)` calls made directly in the body of a method named `initState`, `didChangeDependencies`, `dispose` or `deactivate`. Calls inside a closure defined there, such as a listener registered in `initState` (`controller.addListener(() => setState(...))`) or a future callback, run later and are not reported.
 
-Known limitation: in testing with the current build, `setState` inside `initState` and `dispose` was not reported, so this rule may not fire on the example above. The catalog lists this rule as `Error`; the rule's own default is `warning` (presets raise it to `error`).
+The catalog lists this rule as `Error`; the rule's own default is `warning` (presets raise it to `error`).

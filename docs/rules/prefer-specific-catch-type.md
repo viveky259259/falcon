@@ -28,4 +28,4 @@ try {
 
 ## Notes
 
-Known limitation: in testing with the current build, the `on SomeType catch (e)` form was also reported, even though the message recommends it. Only the `on SomeType { ... }` form (no `catch` clause) was clean. See `silent-catch` for empty catch bodies.
+Only a bare `catch (e)` clause is reported. `on SomeType catch (e)` and `on SomeType { ... }` are not. In a `try` with several clauses, each bare `catch` is reported on its own line. See `silent-catch` for empty catch bodies.

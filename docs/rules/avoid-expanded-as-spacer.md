@@ -13,7 +13,7 @@ Flags an `Expanded` whose only content is an empty `Container()` or
 Row(
   children: [
     Text('a'),
-    Expanded(SizedBox()),
+    Expanded(child: SizedBox()),
     Text('b'),
   ],
 )
@@ -33,7 +33,8 @@ Row(
 
 ## Notes
 
-The check is textual: the node containing the `Expanded` identifier must
-contain `Container()` or `SizedBox()` and must not contain `width:`, `height:`
-or `child:`. Because the usual form `Expanded(child: SizedBox())` contains
-`child:`, it is excluded; the rule only matches the positional form shown above.
+An `Expanded` is reported when its only arguments are `child:` (and optionally
+`flex:`, which `Spacer` also takes) and the child is `SizedBox()`,
+`Container()` or `SizedBox.shrink()` with no arguments, `const` or not. A box
+with any argument, such as `SizedBox(height: 4)` or `Container(color: ...)`,
+is not empty and is not reported.

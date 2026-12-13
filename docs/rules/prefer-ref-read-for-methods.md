@@ -26,4 +26,4 @@ ElevatedButton(
 
 ## Notes
 
-The check is textual and runs on selector nodes whose source contains `ref.watch` followed by `).`. In testing with the current build it reported chains nested inside an argument list (as above) but not the same chain written as a standalone statement. A `.state` or `.notifier` access after the call is not reported.
+Reported: a method call made directly on the result of `ref.watch(...)`, whether the chain stands alone as a statement or sits inside an argument list. Not reported: property access such as `ref.watch(p).name` or `.state`, and the `AsyncValue` helpers meant for watched values (`when`, `maybeWhen`, `whenOrNull`, `whenData`, `map`, `maybeMap`, `mapOrNull`).

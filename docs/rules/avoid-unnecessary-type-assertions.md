@@ -28,6 +28,4 @@ void handle(Object? value) {
 
 ## Notes
 
-Matching is textual: an `is` expression whose source text ends in `Object` or `dynamic`, and an `as` expression whose text ends in `dynamic`. The rule does not resolve declared types, so it cannot detect `x is String` when `x` is already a `String`.
-
-Known limitation: in testing with the current build, simple snippets such as the one above were not reported, so this rule may not fire in practice.
+The check is syntactic: an `is` test whose type is `Object`, `Object?` or `dynamic`, and an `as dynamic` cast. A cast used straight away for a dynamic call, such as `(widget as dynamic).label`, is deliberate and not reported. The rule does not resolve declared types, so it cannot detect `x is String` when `x` is already a `String`. Note that `x is Object` is not always true when `x` is nullable; it is reported because `x != null` says the same thing more plainly.

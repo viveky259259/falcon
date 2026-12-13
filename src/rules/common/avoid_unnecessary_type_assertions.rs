@@ -26,35 +26,57 @@ impl Rule for AvoidUnnecessaryTypeAssertions {
         let mut issues = Vec::new();
 
         walk_tree(root, &mut |node| {
-            let text = &source[node.byte_range()];
-
-            if (node.kind() == "is_operator"
-                || (node.kind() == "binary_expression" && text.contains(" is ")))
-                && (text.ends_with("Object") || text.ends_with("dynamic"))
-            {
-                issues.push(Issue {
-                    rule: self.name().to_string(),
-                    message: "Unnecessary type check. Every non-null value is an Object."
-                        .to_string(),
-                    severity: self.default_severity(),
-                    file: file.to_path_buf(),
-                    line: node_start_line(node),
-                    column: node.start_position().column + 1,
-                });
-            }
-
-            if node.kind() == "as_expression" && text.ends_with("dynamic") {
-                issues.push(Issue {
-                    rule: self.name().to_string(),
-                    message: "Unnecessary cast to dynamic.".to_string(),
-                    severity: self.default_severity(),
-                    file: file.to_path_buf(),
-                    line: node_start_line(node),
-                    column: node.start_position().column + 1,
-                });
-            }
+            let message = match node.kind() {
+                "type_test" => {
+                    let target = target_type(node, source, "is_operator");
+                    if !matches!(target, "Object" | "Object?" | "dynamic") {
+                        return;
+                    }
+                    "Unnecessary type check. Every non-null value is an Object."
+                }
+                "type_cast" => {
+                    if target_type(node, source, "as") != "dynamic"
+                        || is_dynamic_member_access(node)
+                    {
+                        return;
+                    }
+                    "Unnecessary cast to dynamic."
+                }
+                _ => return,
+            };
+            let expr = node.parent().unwrap_or(node);
+            issues.push(Issue {
+                rule: self.name().to_string(),
+                message: message.to_string(),
+                severity: self.default_severity(),
+                file: file.to_path_buf(),
+                line: node_start_line(expr),
+                column: expr.start_position().column + 1,
+            });
         });
 
         issues
     }
+}
+
+/// The type text of a `type_test` (`is T`) or `type_cast` (`as T`) node,
+/// i.e. everything after its leading operator child.
+pub(crate) fn target_type<'a>(node: Node, source: &'a str, operator_kind: &str) -> &'a str {
+    let mut cursor = node.walk();
+    let start = node
+        .children(&mut cursor)
+        .find(|c| c.kind() == operator_kind)
+        .map_or(node.start_byte(), |op| op.end_byte());
+    source[start..node.end_byte()].trim()
+}
+
+/// `(x as dynamic).member`: the cast is there to make a dynamic call, which
+/// is deliberate rather than unnecessary.
+fn is_dynamic_member_access(type_cast: Node) -> bool {
+    type_cast
+        .parent()
+        .and_then(|cast| cast.parent())
+        .filter(|p| p.kind() == "parenthesized_expression")
+        .and_then(|p| p.next_named_sibling())
+        .is_some_and(|next| next.kind() == "selector")
 }

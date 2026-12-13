@@ -32,4 +32,7 @@ MultiBlocProvider(
 
 ## Notes
 
-The check is textual: it reports a `BlocProvider` whose enclosing node contains two or more `BlocProvider(` or `BlocProvider<` occurrences. Known limitation: in testing with the current build, the providers listed inside a `MultiBlocProvider` were also reported, because they share an enclosing list.
+A `BlocProvider` is reported when its `child:` argument is another
+`BlocProvider`; the outer provider is reported once per nesting level. The
+providers listed in a `MultiBlocProvider`'s `providers:` list are siblings, not
+nested, and are not reported.

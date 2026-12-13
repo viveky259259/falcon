@@ -230,6 +230,92 @@ pub fn get_function_body(node: Node) -> Option<Node> {
     None
 }
 
+/// The body of any function or method signature.
+///
+/// Unlike [`get_function_body`], this also accepts the `function_signature`
+/// nested in a method's `method_signature`, whose body is the outer
+/// signature's sibling. Use it when walking `function_signature` nodes and
+/// both top-level functions and class methods should be seen.
+pub fn get_signature_body(node: Node) -> Option<Node> {
+    get_function_body(node).or_else(|| {
+        node.parent()
+            .filter(|p| p.kind() == METHOD_DECLARATION)
+            .and_then(get_function_body)
+    })
+}
+
+/// Whether the method owning `signature` carries an `@override` annotation.
+pub fn has_override_annotation(signature: Node, source: &str) -> bool {
+    let method = match signature.parent() {
+        Some(p) if p.kind() == METHOD_DECLARATION => p,
+        _ => signature,
+    };
+    let mut prev = method.prev_named_sibling();
+    while let Some(node) = prev {
+        match node.kind() {
+            "annotation" if &source[node.byte_range()] == "@override" => return true,
+            "annotation" | "comment" | "documentation_comment" => {}
+            _ => return false,
+        }
+        prev = node.prev_named_sibling();
+    }
+    false
+}
+
+/// The `arguments` node of a call whose callee ends at `callee`.
+///
+/// The grammar lays a call out as flat siblings: `Foo` `<T>` `.named` `(...)`.
+/// Starting from the callee identifier, this skips type-argument and
+/// named-constructor selectors and returns the first argument list.
+pub fn call_arguments(callee: Node) -> Option<Node> {
+    let mut next = callee.next_named_sibling();
+    while let Some(sel) = next {
+        if sel.kind() != "selector" {
+            return None;
+        }
+        let inner = sel.named_child(0)?;
+        match inner.kind() {
+            "argument_part" => {
+                let mut cursor = inner.walk();
+                let args = inner
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind() == "arguments");
+                return args;
+            }
+            "type_arguments" | "unconditional_assignable_selector" => {}
+            _ => return None,
+        }
+        next = sel.next_named_sibling();
+    }
+    None
+}
+
+/// The `named_argument` nodes of an `arguments` node, keyed by label.
+pub fn named_arguments<'a>(arguments: Node<'a>, source: &'a str) -> Vec<(&'a str, Node<'a>)> {
+    let mut out = Vec::new();
+    let mut cursor = arguments.walk();
+    for arg in arguments.named_children(&mut cursor) {
+        let Some(named) = arg.named_child(0).filter(|n| n.kind() == "named_argument") else {
+            continue;
+        };
+        if let Some(label) = named.named_child(0).filter(|l| l.kind() == "label") {
+            let name = source[label.byte_range()].trim_end_matches(':').trim();
+            out.push((name, named));
+        }
+    }
+    out
+}
+
+/// Number of argument nodes (positional and named) in an `arguments` node.
+pub fn argument_count(arguments: Node) -> usize {
+    let mut cursor = arguments.walk();
+    let count = arguments
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() == "argument")
+        .count();
+    count
+}
+
 pub fn get_class_methods(node: Node) -> Vec<Node> {
     let mut methods = Vec::new();
     let mut cursor = node.walk();

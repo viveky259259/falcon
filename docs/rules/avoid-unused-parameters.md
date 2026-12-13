@@ -26,6 +26,6 @@ void greet(String name) {
 
 A parameter whose name starts with `_` is ignored, so intentional ignores can be marked `_title`.
 
-A parameter counts as used if an identifier with the same name appears anywhere in the body; this is a name match, not a scope-aware analysis. Functions without a body (abstract or external) are skipped.
+Top-level functions and class methods are both checked. Methods annotated `@override` are skipped, because an override must keep the inherited parameter list.
 
-Known limitation: in testing with the current build, unused parameters of top-level functions were reported but unused parameters of methods declared inside a class were not.
+A parameter counts as used if an identifier with the same name appears anywhere in the body; this is a name match, not a scope-aware analysis. Functions without a body (abstract or external) are skipped.

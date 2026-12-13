@@ -28,6 +28,4 @@ Widget build(BuildContext context) {
 
 ## Notes
 
-Every `ref.read` anywhere in the body of a function named `build` is reported,
-including ones inside callbacks such as `onPressed`; the rule does not exempt
-them.
+Reported: `ref.read` calls made directly in the body of a function or method named `build`. Not reported: `ref.read` inside a closure in `build`, such as an `onPressed: () => ref.read(...)` callback, which runs on an event rather than during the build and is the intended use of `ref.read`.
