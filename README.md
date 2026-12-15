@@ -9,6 +9,47 @@
 
 Falcon is the only Flutter linter specifically designed to catch the bugs AI tools leave behind — missing dispose() calls, empty catch blocks, unawaited futures, hardcoded credentials, and 60 other rules. It checks a 2,000-file app in about 6 seconds on an 18-core Mac, scores your code 0-100, and integrates with AI tools via MCP for real-time self-correction.
 
+## Why Falcon?
+
+AI coding tools write Flutter code fast — but they also leave behind a
+predictable set of bugs: controllers that are never disposed, empty `catch`
+blocks that swallow errors, futures nobody awaits, and credentials hardcoded
+in source. `dart analyze` catches type errors; it was not built to catch
+these behavioral and security mistakes.
+
+Falcon fills that gap:
+
+- **Catches AI-generated bugs** — 61+ rules for Flutter, BLoC, Riverpod and
+  accessibility, tuned for the mistakes AI tools actually make.
+- **Scores your code 0–100** — one AI Code Quality Score with a
+  6-dimension breakdown, so "is this AI-written code safe to ship?" has a
+  concrete answer.
+- **Fast enough for every save** — Rust + tree-sitter parsing checks a
+  ~2,000-file app in about 6 seconds.
+- **Works with your AI tool** — an MCP server lets Cursor, Windsurf and
+  other MCP-compatible tools lint (and, from 0.7.0, run and drive) the app
+  while generating code, so mistakes get fixed before you see them.
+- **Free and MIT-licensed** — CLI, MCP/LSP servers, HTTP API and GitHub
+  Action included. No paid tiers.
+
+**Who is it for?** Flutter teams using AI coding assistants, reviewers who
+want GitHub-ready PR comments on changed Dart files, and CI pipelines that
+need a quality gate before AI-generated code reaches `main`.
+
+## Table of Contents
+
+- [Quick Start](#quick-start)
+- [Semantic Analysis](#semantic-analysis)
+- [AI Code Quality Score](#ai-code-quality-score)
+- [Features](#features)
+- [AI Tool Integration (MCP)](#ai-tool-integration-mcp)
+- [CI/CD Integration](#cicd-integration)
+- [Pricing](#pricing)
+- [Performance](#performance)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
+
 ## Quick Start
 
 ```bash
@@ -31,6 +72,13 @@ falcon review . --base-ref origin/main --format gh
 
 # Full analysis
 falcon check .
+```
+
+Verify the install worked:
+
+```bash
+falcon --version   # 0.7.0 or later for the MCP running-app tools
+falcon doctor      # diagnose your Flutter/Dart toolchain
 ```
 
 See [Installation](docs/getting-started.md#installation) for Windows, platform notes and other package managers.
@@ -240,7 +288,7 @@ To report a security issue, follow [SECURITY.md](SECURITY.md) rather than openin
 ```bash
 git clone https://github.com/viveky259259/falcon
 cd falcon
-cargo test    # 2435 tests
+cargo test    # run the full test suite
 cargo build   # Fast build
 ```
 
