@@ -22,15 +22,30 @@ type, quick fixes, and a code quality score for your project.
 ## Requirements
 
 The extension runs the Falcon language server (`falcon-lsp`) and CLI
-(`falcon`), version 0.7.0 or later. Install them with either:
+(`falcon`), version 0.7.0 or later. Install both with one of:
 
 ```bash
-npm install -g falcon-flutter     # prebuilt binaries, no Rust needed
+# macOS and Linux: prebuilt binaries, no Rust needed
+curl -fsSL https://raw.githubusercontent.com/viveky259259/falcon/master/scripts/install.sh | sh
+
+# Any platform with Rust, Windows included
+cargo binstall falcon-flutter     # prebuilt binaries
 cargo install falcon-flutter      # build from source
 ```
 
-The extension looks for `falcon-lsp` on your `PATH`. To use a different copy,
-set `falcon.executablePath`.
+On Windows without Rust, download `falcon-<version>-windows-x64.zip` from
+[GitHub Releases](https://github.com/viveky259259/falcon/releases/latest) and
+add the folder holding `falcon-lsp.exe` to your `PATH`; the
+[installation guide](https://github.com/viveky259259/falcon/blob/master/docs/getting-started.md#windows)
+has a script for it.
+
+The npm package (`npm install -g falcon-flutter`) installs only the `falcon`
+command, not `falcon-lsp`, so it is not enough for this extension on its own.
+
+The extension looks for `falcon-lsp` on your `PATH`. If it can't find it (for
+example, when the editor was opened from the Dock or Start menu and did not
+pick up your shell's `PATH`), set `falcon.executablePath` to its full path and
+run **Falcon: Restart Language Server**.
 
 Scoring a single Dart file opened without a workspace folder needs falcon
 0.8.0 or later. With 0.7.0 the score lens shows "Falcon score unavailable" in
