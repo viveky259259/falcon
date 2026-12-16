@@ -58,8 +58,35 @@ void main() {
     );
   });
 
+  test('a proxied page origin is tried first; loopback pages are not', () {
+    expect(
+      remoteOrigin(Uri.parse('https://mac.tail1.ts.net:9443/t=/devtools/x'))
+          .toString(),
+      'https://mac.tail1.ts.net:9443',
+    );
+    expect(remoteOrigin(Uri.parse('http://127.0.0.1:59374/devtools/')), isNull);
+    expect(remoteOrigin(Uri.parse('http://localhost:9100/')), isNull);
+    expect(remoteOrigin(Uri.parse('file:///tmp/index.html')), isNull);
+  });
+
+  test('finds the session server behind the page origin', () async {
+    final client = SessionClient(
+      pageOrigin: Uri.parse('https://mac.tail1.ts.net:9443/t=/devtools/'),
+      httpClient: MockClient((request) async {
+        if (request.url.host == 'mac.tail1.ts.net' &&
+            request.url.path == '/api/info') {
+          return http.Response(jsonEncode({'server': 'falcon-session'}), 200);
+        }
+        throw http.ClientException('connection refused');
+      }),
+    );
+    final servers = await client.discover();
+    expect(servers.map((s) => s.toString()), ['https://mac.tail1.ts.net:9443']);
+  });
+
   test('discovers only Falcon servers and merges their sessions', () async {
     final client = SessionClient(
+      pageOrigin: Uri.parse('http://127.0.0.1:59374/devtools/'),
       httpClient: MockClient((request) async {
         final port = request.url.port;
         if (request.url.path == '/api/info') {

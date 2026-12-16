@@ -2,8 +2,11 @@
 //! and produce `RuntimeSnapshot` values.
 
 use super::connection::{MemoryUsage, RenderingStats, VmServiceClient};
+use super::network_capture::{enable_network_profiling, NetworkCapture};
 use anyhow::Result;
 use serde_json::Value;
+
+pub use super::network_capture::{analyze_network, analyze_network_with, NetworkSummary};
 
 /// A single point-in-time snapshot of all runtime diagnostics.
 #[derive(Debug, Clone)]
@@ -30,6 +33,7 @@ pub struct RuntimeSnapshot {
 pub struct DiagnosticCollector {
     client: VmServiceClient,
     start: std::time::Instant,
+    network: NetworkCapture,
 }
 
 impl DiagnosticCollector {
@@ -37,14 +41,45 @@ impl DiagnosticCollector {
         Self {
             client,
             start: std::time::Instant::now(),
+            network: NetworkCapture::default(),
         }
     }
 
+    /// Turn on HTTP and socket profiling and clear old profiles. Without
+    /// this, snapshots carry no HTTP profile and the network is reported as
+    /// not measured.
+    pub async fn enable_network(&mut self, isolate_paused: bool) -> &NetworkCapture {
+        self.network = enable_network_profiling(&self.client, isolate_paused).await;
+        &self.network
+    }
+
+    /// Start the measured window: CPU samples and the VM timeline otherwise
+    /// reach back to app launch, which skews hot functions toward startup and
+    /// makes the first read on a freshly launched app take tens of seconds.
+    pub async fn start_window(&mut self) {
+        let _ = self.client.clear_cpu_samples().await;
+        let _ = self.client.clear_vm_timeline().await;
+        self.start = std::time::Instant::now();
+    }
+
+    /// What network profiling was enabled and read so far.
+    pub fn network(&self) -> &NetworkCapture {
+        &self.network
+    }
+
     /// Collect a lightweight snapshot suitable for repeated polling.
-    pub async fn collect_snapshot(&self) -> Result<RuntimeSnapshot> {
+    ///
+    /// `http_profile` is `Value::Null` when profiling is off or the read
+    /// failed, so a failure never looks like an empty profile.
+    pub async fn collect_snapshot(&mut self) -> Result<RuntimeSnapshot> {
         let memory = self.client.get_memory_usage().await?;
         let rendering = self.client.get_rendering_stats().await?;
-        let http_profile = self.client.get_http_timeline().await.unwrap_or_default();
+        let http_profile = if self.network.http_logging_enabled {
+            let read = self.client.try_get_http_profile().await;
+            self.network.record_http_read(read)
+        } else {
+            Value::Null
+        };
         let rebuilds = self.client.get_rebuild_counts().await.unwrap_or_default();
 
         Ok(RuntimeSnapshot {
@@ -60,7 +95,11 @@ impl DiagnosticCollector {
     }
 
     /// Populate the last snapshot with expensive one-shot diagnostics.
-    pub async fn enrich_snapshot(&self, snapshot: &mut RuntimeSnapshot) {
+    pub async fn enrich_snapshot(&mut self, snapshot: &mut RuntimeSnapshot) {
+        if self.network.socket_profiling_enabled {
+            let read = self.client.try_get_socket_profile().await;
+            self.network.record_socket_read(read);
+        }
         snapshot.cpu_samples = self.client.get_cpu_samples().await.unwrap_or_default();
         snapshot.timeline_events = self.client.get_vm_timeline().await.unwrap_or_default();
         snapshot.allocation_profile = self
@@ -102,16 +141,6 @@ pub struct RenderingSummary {
     pub jank_events: u64,
     /// Per-sample frame time for charting.
     pub frame_times: Vec<(f64, f64)>, // (elapsed_secs, build_ms)
-}
-
-/// Computed network summary.
-#[derive(Debug, Clone)]
-pub struct NetworkSummary {
-    pub total_requests: u64,
-    pub failed_requests: u64,
-    pub avg_latency_ms: f64,
-    pub max_latency_ms: f64,
-    pub total_bytes_received: u64,
 }
 
 /// Computed CPU summary.
@@ -240,65 +269,6 @@ pub fn analyze_rendering(snapshots: &[RuntimeSnapshot]) -> RenderingSummary {
         max_raster_ms: max_raster,
         jank_events: jank,
         frame_times,
-    }
-}
-
-/// Extract a `NetworkSummary` from a series of snapshots.
-pub fn analyze_network(snapshots: &[RuntimeSnapshot]) -> NetworkSummary {
-    // Use the latest snapshot's HTTP profile.
-    let last = snapshots.last();
-    let profile = last.map(|s| &s.http_profile);
-
-    let requests = profile
-        .and_then(|p| p["requests"].as_array())
-        .map(|arr| arr.len() as u64)
-        .unwrap_or(0);
-
-    let failed = profile
-        .and_then(|p| p["requests"].as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter(|r| {
-                    r["response"]["statusCode"]
-                        .as_u64()
-                        .is_none_or(|c| c >= 400)
-                })
-                .count() as u64
-        })
-        .unwrap_or(0);
-
-    let latencies: Vec<f64> = profile
-        .and_then(|p| p["requests"].as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| r["endTime"].as_f64().zip(r["startTime"].as_f64()))
-                .map(|(end, start)| (end - start) / 1000.0) // micros → ms
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let avg_lat = if latencies.is_empty() {
-        0.0
-    } else {
-        latencies.iter().sum::<f64>() / latencies.len() as f64
-    };
-    let max_lat = latencies.iter().cloned().fold(0.0f64, f64::max);
-
-    let total_bytes = profile
-        .and_then(|p| p["requests"].as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| r["response"]["contentLength"].as_u64())
-                .sum()
-        })
-        .unwrap_or(0);
-
-    NetworkSummary {
-        total_requests: requests,
-        failed_requests: failed,
-        avg_latency_ms: avg_lat,
-        max_latency_ms: max_lat,
-        total_bytes_received: total_bytes,
     }
 }
 

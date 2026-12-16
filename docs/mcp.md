@@ -483,6 +483,8 @@ running-app tools are not listed, and calls to them are refused.
 
 The project is the nearest folder with a `pubspec.yaml` above the first `path` argument, or the server's working directory when it is a Flutter project. Calls made before the project is known are kept in memory and written once it is.
 
+The `falcon` CLI records too, in the same format. Each command (`falcon check`, `falcon x runtime-check`, `falcon x screenshot`, …) is one event: the subcommand, its arguments (redacted as below), the exit code or error, start time, duration and the PNGs it wrote (`--out`, `--output-dir`). The project is the one the command's path argument is in, else the working directory's; outside a Flutter project nothing is recorded. Consecutive commands share a session with client `falcon-cli`: set `FALCON_SESSION_ID=<name>` to choose it, otherwise a command joins the newest `falcon-cli` session of the project whose last event is under 30 minutes old, or starts a new one. Several CLI processes can record at once (writes are serialized by a lock file in the sessions folder). `--help`, `--version`, `session` and `mcp` are not recorded, and recording never changes a command's output or exit code (`FALCON_SESSION_DEBUG=1` prints where each run was recorded, or why not). A CLI command starts no session server: run `falcon x session serve .` to see CLI sessions in the Falcon DevTools tab, where one counts as live until it has been idle for 30 minutes.
+
 Secrets stay out of the recording: text typed (with `interact` or a `run_flow`
 `type` step) into a field whose finder looks like a password, PIN, OTP or token,
 values under secret-looking keys, `--dart-define=API_TOKEN=…` values and

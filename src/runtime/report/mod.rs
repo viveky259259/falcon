@@ -4,9 +4,10 @@ pub mod console;
 pub mod html;
 
 use super::diagnostics::{
-    analyze_cpu, analyze_memory, analyze_network, analyze_rendering, CpuSummary, MemoryTrend,
+    analyze_cpu, analyze_memory, analyze_network_with, analyze_rendering, CpuSummary, MemoryTrend,
     NetworkSummary, RenderingSummary, RuntimeSnapshot,
 };
+use super::network_capture::NetworkCapture;
 use super::RuntimeThresholds;
 
 // ──────────────────────────────────────────────────────────────────────
@@ -50,10 +51,31 @@ pub struct RuntimeReport {
 #[derive(Debug, Clone)]
 pub struct RuntimeScores {
     pub memory: u32,
-    pub rendering: u32,
-    pub network: u32,
+    /// `None` when the app drew no frames, so there was nothing to measure.
+    pub rendering: Option<u32>,
+    /// `None` when the network was not measured.
+    pub network: Option<u32>,
     pub cpu: u32,
     pub stability: u32,
+}
+
+impl RuntimeScores {
+    /// Weighted average of the measured dimensions. Weights are memory 25,
+    /// rendering 30, network 15, CPU 15, stability 15; an unmeasured
+    /// rendering or network is left out and the other weights are scaled up
+    /// to fill its share.
+    pub fn overall(&self) -> u32 {
+        let mut parts = vec![(self.memory, 25), (self.cpu, 15), (self.stability, 15)];
+        if let Some(rendering) = self.rendering {
+            parts.push((rendering, 30));
+        }
+        if let Some(network) = self.network {
+            parts.push((network, 15));
+        }
+        let weight: u32 = parts.iter().map(|(_, w)| w).sum();
+        let total: u32 = parts.iter().map(|(score, w)| score * w).sum();
+        total / weight
+    }
 }
 
 impl RuntimeReport {
@@ -82,13 +104,26 @@ impl RuntimeReport {
 // ──────────────────────────────────────────────────────────────────────
 
 /// Analyse collected snapshots and produce a scored `RuntimeReport`.
+///
+/// Nothing says whether network profiling was on, so the network is
+/// reported as not measured; see [`build_report_with_network`].
 pub fn build_report(
     snapshots: &[RuntimeSnapshot],
     thresholds: &RuntimeThresholds,
 ) -> RuntimeReport {
+    build_report_with_network(snapshots, thresholds, &NetworkCapture::default())
+}
+
+/// Like [`build_report`], with what `network` says about whether HTTP
+/// profiling was enabled and read.
+pub fn build_report_with_network(
+    snapshots: &[RuntimeSnapshot],
+    thresholds: &RuntimeThresholds,
+    network: &NetworkCapture,
+) -> RuntimeReport {
     let memory = analyze_memory(snapshots);
     let rendering = analyze_rendering(snapshots);
-    let network = analyze_network(snapshots);
+    let network = analyze_network_with(snapshots, network);
     let cpu = analyze_cpu(snapshots);
 
     let mut issues = Vec::new();
@@ -97,10 +132,10 @@ pub fn build_report(
     let memory_score = score_memory(&memory, thresholds, &mut issues);
 
     // ── Rendering issues ─────────────────────────────────────────────
-    let rendering_score = score_rendering(&rendering, thresholds, &mut issues);
+    let rendering_score = rendering_score(&rendering, thresholds, &mut issues);
 
     // ── Network issues ───────────────────────────────────────────────
-    let network_score = score_network(&network, &mut issues);
+    let network_score = network_score(&network, &mut issues);
 
     // ── CPU issues ───────────────────────────────────────────────────
     let cpu_score = score_cpu(&cpu, thresholds, &mut issues);
@@ -116,12 +151,9 @@ pub fn build_report(
         stability: stability_score,
     };
 
-    // Weighted overall score.
-    let overall = (memory_score as f64 * 0.25
-        + rendering_score as f64 * 0.30
-        + network_score as f64 * 0.15
-        + cpu_score as f64 * 0.15
-        + stability_score as f64 * 0.15) as u32;
+    // Weighted overall score, without rendering or the network when they
+    // weren't measured.
+    let overall = scores.overall();
 
     let grade = match overall {
         90..=100 => "A",
@@ -364,6 +396,55 @@ fn score_stability(snapshots: &[RuntimeSnapshot], issues: &mut Vec<RuntimeIssue>
     score.clamp(0, 100) as u32
 }
 
+/// The rendering score, or `None` with a notice when the app drew no frames:
+/// a hidden or minimized window, or a screen with nothing changing, gives
+/// nothing to measure, which is not the same as smooth rendering.
+fn rendering_score(
+    ren: &RenderingSummary,
+    thresholds: &RuntimeThresholds,
+    issues: &mut Vec<RuntimeIssue>,
+) -> Option<u32> {
+    if ren.total_frames > 0 {
+        return Some(score_rendering(ren, thresholds, issues));
+    }
+    issues.push(RuntimeIssue {
+        severity: RuntimeSeverity::Info,
+        category: "Rendering",
+        title: "Rendering not measured".to_string(),
+        detail: "The app drew no frames during the run. Flutter draws only when something \
+                 on screen changes and the window is visible, so a hidden or minimized \
+                 window, or an idle screen, leaves nothing to measure. The Rendering score \
+                 is left out of the overall score."
+            .to_string(),
+        suggestion: "Keep the app's window visible and use the app (scroll, navigate, \
+                     animate) while the check runs."
+            .to_string(),
+    });
+    None
+}
+
+/// The network score, or `None` with a notice when the network was not
+/// measured: no traffic recorded is not the same as no traffic.
+fn network_score(net: &NetworkSummary, issues: &mut Vec<RuntimeIssue>) -> Option<u32> {
+    if net.measured {
+        return Some(score_network(net, issues));
+    }
+    let reason = net
+        .not_measured_reason
+        .clone()
+        .unwrap_or_else(|| "HTTP profiling was not enabled for this run.".to_string());
+    issues.push(RuntimeIssue {
+        severity: RuntimeSeverity::Info,
+        category: "Network",
+        title: "Network not measured".to_string(),
+        detail: format!("{reason} The Network score is left out of the overall score."),
+        suggestion: "Run against a debug or profile build with the isolate running, or use \
+                     `falcon devtools network` to capture traffic on its own."
+            .to_string(),
+    });
+    None
+}
+
 fn score_network(net: &NetworkSummary, issues: &mut Vec<RuntimeIssue>) -> u32 {
     let mut score = 100i32;
 
@@ -571,11 +652,16 @@ mod tests {
 
     fn clean_network_summary() -> NetworkSummary {
         NetworkSummary {
+            measured: true,
+            not_measured_reason: None,
             total_requests: 10,
             failed_requests: 0,
             avg_latency_ms: 100.0,
             max_latency_ms: 200.0,
             total_bytes_received: 1024,
+            socket_count: Some(0),
+            profile_reads_ok: 1,
+            profile_read_failures: 0,
         }
     }
 
@@ -1127,13 +1213,144 @@ mod tests {
         let report = build_report(&snaps, &thresholds);
         assert_eq!(report.snapshot_count, 0);
         assert_eq!(report.duration_secs, 0.0);
-        assert!(report.issues.is_empty());
-        // All scores should be 100 (clean data)
+        // Only the notices that rendering and the network were not measured.
+        let titles: Vec<&str> = report.issues.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Rendering not measured", "Network not measured"]);
+        // Measured scores are 100 (clean data); rendering and network are not scored.
         assert_eq!(report.scores.memory, 100);
-        assert_eq!(report.scores.rendering, 100);
-        assert_eq!(report.scores.network, 100);
+        assert_eq!(report.scores.rendering, None);
+        assert_eq!(report.scores.network, None);
         assert_eq!(report.scores.cpu, 100);
         assert_eq!(report.scores.stability, 100);
+        assert_eq!(report.overall_score, 100);
+    }
+
+    // ── network measurement tests ─────────────────────────────────────────
+
+    fn capture(enabled: bool, reads_ok: u32, read_failures: u32) -> NetworkCapture {
+        NetworkCapture {
+            http_logging_enabled: enabled,
+            socket_profiling_enabled: enabled,
+            enable_error: (!enabled).then(|| "Unknown method".to_string()),
+            http_reads_ok: reads_ok,
+            http_read_failures: read_failures,
+            last_read_error: (read_failures > 0).then(|| "timed out".to_string()),
+            socket_profile: Some(json!({"sockets": []})),
+        }
+    }
+
+    fn snap_with_http(profile: serde_json::Value) -> RuntimeSnapshot {
+        let mut snap = snap_with(json!({"traceEvents": []}), json!({}));
+        snap.http_profile = profile;
+        snap
+    }
+
+    #[test]
+    fn measured_network_with_no_requests_scores_100_without_notice() {
+        let snaps = vec![snap_with_http(json!({"requests": []}))];
+        let report = build_report_with_network(&snaps, &default_thresholds(), &capture(true, 1, 0));
+        assert!(report.network.measured);
+        assert_eq!(report.network.total_requests, 0);
+        assert_eq!(report.network.socket_count, Some(0));
+        assert_eq!(report.scores.network, Some(100));
+        assert!(report.issues.iter().all(|i| i.category != "Network"));
+    }
+
+    #[test]
+    fn network_not_measured_when_profiling_could_not_be_enabled() {
+        let snaps = vec![snap_with_http(serde_json::Value::Null)];
+        let report =
+            build_report_with_network(&snaps, &default_thresholds(), &capture(false, 0, 0));
+        assert_eq!(report.scores.network, None);
+        let notice = report
+            .issues
+            .iter()
+            .find(|i| i.category == "Network")
+            .expect("a notice explains why");
+        assert_eq!(notice.severity, RuntimeSeverity::Info);
+        assert!(notice
+            .detail
+            .contains("HTTP profiling could not be enabled (Unknown method)."));
+    }
+
+    #[test]
+    fn network_not_measured_when_every_read_failed() {
+        let snaps = vec![snap_with_http(serde_json::Value::Null)];
+        let report = build_report_with_network(&snaps, &default_thresholds(), &capture(true, 0, 3));
+        assert_eq!(report.scores.network, None);
+        assert!(!report.network.measured);
+        let reason = report.network.not_measured_reason.clone().unwrap();
+        assert!(reason.contains("3 of 3 reads failed"), "{reason}");
+    }
+
+    #[test]
+    fn overall_renormalizes_without_network() {
+        let scores = RuntimeScores {
+            memory: 80,
+            rendering: Some(60),
+            network: None,
+            cpu: 100,
+            stability: 100,
+        };
+        // (80*25 + 60*30 + 100*15 + 100*15) / 85 = 6800 / 85 = 80
+        assert_eq!(scores.overall(), 80);
+        // A measured 100 would have lifted it: 8300 / 100 = 83.
+        let with_network = RuntimeScores {
+            network: Some(100),
+            ..scores
+        };
+        assert_eq!(with_network.overall(), 83);
+    }
+
+    #[test]
+    fn overall_all_100_without_network_is_100() {
+        let scores = RuntimeScores {
+            memory: 100,
+            rendering: Some(100),
+            network: None,
+            cpu: 100,
+            stability: 100,
+        };
+        assert_eq!(scores.overall(), 100);
+    }
+
+    #[test]
+    fn overall_renormalizes_without_rendering() {
+        let scores = RuntimeScores {
+            memory: 80,
+            rendering: None,
+            network: Some(40),
+            cpu: 100,
+            stability: 100,
+        };
+        // (80*25 + 100*15 + 100*15 + 40*15) / 70 = 5600 / 70 = 80
+        assert_eq!(scores.overall(), 80);
+    }
+
+    #[test]
+    fn no_frames_means_rendering_not_measured() {
+        let report = build_report(
+            &[snap_with_rendering(0, 0, 0.0, 0.0)],
+            &default_thresholds(),
+        );
+        assert_eq!(report.scores.rendering, None);
+        let notice = report
+            .issues
+            .iter()
+            .find(|i| i.title == "Rendering not measured")
+            .expect("a not-measured notice");
+        assert_eq!(notice.severity, RuntimeSeverity::Info);
+        assert!(notice.detail.contains("hidden or minimized"));
+    }
+
+    #[test]
+    fn frames_drawn_means_rendering_is_scored() {
+        let report = build_report(
+            &[snap_with_rendering(60, 0, 4.0, 6.0)],
+            &default_thresholds(),
+        );
+        assert_eq!(report.scores.rendering, Some(100));
+        assert!(report.issues.iter().all(|i| i.category != "Rendering"));
     }
 
     #[test]
@@ -1232,7 +1449,8 @@ mod tests {
     fn runtime_report_counts_all_zero_when_no_issues() {
         let snaps: Vec<RuntimeSnapshot> = vec![];
         let thresholds = default_thresholds();
-        let report = build_report(&snaps, &thresholds);
+        let mut report = build_report(&snaps, &thresholds);
+        report.issues.clear();
         assert_eq!(report.error_count(), 0);
         assert_eq!(report.warning_count(), 0);
         assert_eq!(report.info_count(), 0);
@@ -1267,7 +1485,7 @@ mod tests {
         let thresholds = default_thresholds();
         let report = build_report(&snaps, &thresholds);
         // rendering score should be penalised
-        assert!(report.scores.rendering < 100);
+        assert!(report.scores.rendering.is_some_and(|score| score < 100));
         assert!(!report.issues.is_empty());
     }
 }

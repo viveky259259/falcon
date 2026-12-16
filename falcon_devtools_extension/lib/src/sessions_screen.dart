@@ -8,8 +8,8 @@ import 'package:web/web.dart' as web;
 import 'session_client.dart';
 import 'session_frame.dart';
 
-/// The Falcon tab: pick a recorded falcon-mcp session and see every step
-/// Falcon took, with its data and screenshots.
+/// The Falcon tab: pick a recorded session (falcon-mcp or falcon CLI) and
+/// see every step Falcon took, with its data and screenshots.
 class SessionsScreen extends StatefulWidget {
   const SessionsScreen({super.key, this.client, this.darkTheme});
 
@@ -40,7 +40,8 @@ class _SessionsScreenState extends State<SessionsScreen> {
   void initState() {
     super.initState();
     unawaited(_refresh());
-    // New sessions start whenever an agent launches falcon-mcp; keep looking.
+    // New sessions start whenever an agent launches falcon-mcp or starts
+    // using the falcon CLI again; keep looking.
     _poll = Timer.periodic(const Duration(seconds: 4), (_) => _tick());
   }
 
@@ -145,8 +146,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   title: 'No Falcon session server found',
                   lines: [
                     'falcon-mcp serves its session here while an agent is using it, so this tab updates live.',
+                    'Runs of the falcon CLI are recorded too, but a CLI command starts no server: serve them (and earlier sessions) with the command below.',
                     'Sessions need Falcon 0.8.0 or later; check with: falcon --version',
-                    'To look at earlier sessions, run in your project (as falcon-flutter if another tool named falcon comes first on your PATH):',
+                    'Run in your project (as falcon-flutter if another tool named falcon comes first on your PATH):',
                   ],
                   command: 'falcon x session serve .',
                 ),
@@ -154,8 +156,10 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   title: 'No sessions recorded yet',
                   lines: [
                     'Found ${_servers.length} Falcon server${_servers.length == 1 ? '' : 's'}, but no sessions.',
-                    'Sessions are recorded when an agent calls Falcon tools through falcon-mcp.',
+                    'Sessions are recorded when an agent calls Falcon tools through falcon-mcp or runs falcon CLI commands in a Flutter project.',
+                    'To see CLI runs, run in your project:',
                   ],
+                  command: 'falcon x session serve .',
                 ),
                 _Status.ready when selected != null => SessionFrame(
                   uri: selected.pageUri(dark: dark),

@@ -1,12 +1,17 @@
-//! Session log: a record of every MCP tool call an agent made, with arguments,
-//! timing, results and screenshots, so a run can be reviewed afterwards.
+//! Session log: a record of every step an agent took through Falcon — MCP
+//! tool calls and `falcon` CLI commands — with arguments, timing, results and
+//! screenshots, so a run can be reviewed afterwards.
 //!
-//! `falcon-mcp` writes one folder per server process under
-//! `<project>/.falcon-data/sessions/<id>/`:
+//! Sessions live under `<project>/.falcon-data/sessions/<id>/`:
 //!
 //! - `session.json` — [`SessionMeta`]: when it started, which client, Falcon version.
-//! - `events.jsonl` — one [`SessionEvent`] per tool call, in call order.
-//! - `images/` — PNGs returned by tools (screenshot, journey), named by call number.
+//! - `events.jsonl` — one [`SessionEvent`] per tool call or CLI command, in order.
+//! - `images/` — PNGs returned or written (screenshot, journey), named by call number.
+//!
+//! `falcon-mcp` writes one folder per server process. The `falcon` CLI
+//! (see [`cli`]) records each command as one event, grouping consecutive runs
+//! for a project into one `falcon-cli` session (`FALCON_SESSION_ID`, or the
+//! newest such session idle for under 30 minutes).
 //!
 //! `falcon session report` renders a folder as a self-contained HTML page
 //! (see [`report`]).
@@ -16,15 +21,20 @@
 //! token-like strings are replaced before an event is written.
 //!
 //! Set `FALCON_SESSION_LOG=0` to turn recording off, or `FALCON_SESSION_DIR`
-//! to choose the folder sessions are written under. While recording, a
-//! read-only server on 127.0.0.1 (see [`server`]) serves the session to the
-//! Falcon DevTools extension; `FALCON_SESSION_SERVER=0` turns it off.
+//! to choose the folder sessions are written under. While recording,
+//! falcon-mcp runs a read-only server on 127.0.0.1 (see [`server`]) that
+//! serves the session to the Falcon DevTools extension;
+//! `FALCON_SESSION_SERVER=0` turns it off. CLI processes are short-lived and
+//! start no server: `falcon x session serve` shows their sessions.
 
 pub mod app_theme;
+pub mod cli;
+mod cli_store;
 mod recorder;
 pub mod redact;
 pub mod report;
 pub mod server;
+pub mod trusted_hosts;
 
 pub use recorder::{current_dir, finish, record, set_client};
 
@@ -146,7 +156,7 @@ pub fn resolve_session_dir(target: &Path) -> Result<PathBuf> {
     }
     list_sessions(target).into_iter().next().with_context(|| {
         format!(
-            "no Falcon sessions in {} (falcon-mcp records them under {})",
+            "no Falcon sessions in {} (falcon-mcp and the falcon CLI record them under {})",
             target.display(),
             SESSIONS_DIR
         )

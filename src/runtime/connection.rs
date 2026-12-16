@@ -364,31 +364,48 @@ impl VmServiceClient {
 
     /// Enable Flutter-specific service extensions required for diagnostics.
     pub async fn enable_extensions(&self) -> Result<()> {
+        self.enable_extensions_with_status().await;
+        Ok(())
+    }
+
+    /// Like [`Self::enable_extensions`], but says which settings took effect.
+    pub async fn enable_extensions_with_status(&self) -> ExtensionStatus {
         // A paused isolate does not answer service extensions until it is
         // resumed, so calling one would hang every command, including
         // `devtools debugger --action resume`.
-        let paused = self
-            .get_isolate()
-            .await
-            .map(|isolate| isolate_is_paused(&isolate))
-            .unwrap_or(false);
-        if !paused {
-            let _ = self
+        let isolate_paused = self.isolate_paused().await;
+        let mut debug_banner_hidden = false;
+        if !isolate_paused {
+            debug_banner_hidden = self
                 .call(
                     "ext.flutter.debugAllowBanner",
                     json!({"isolateId": self.isolate_id, "enabled": "false"}),
                 )
-                .await;
+                .await
+                .is_ok();
         }
 
-        let _ = self
+        let vm_timeline = self
             .call(
                 "setVMTimelineFlags",
                 json!({"recordedStreams": ["Dart", "Embedder", "GC"]}),
             )
-            .await;
+            .await
+            .is_ok();
 
-        Ok(())
+        ExtensionStatus {
+            isolate_paused,
+            debug_banner_hidden,
+            vm_timeline,
+        }
+    }
+
+    /// Whether the isolate is paused, and so won't answer service extensions.
+    pub async fn isolate_paused(&self) -> bool {
+        self.get_isolate()
+            .await
+            .map(|isolate| isolate_is_paused(&isolate))
+            .unwrap_or(false)
     }
 
     // ── Memory diagnostics ──────────────────────────────────────────
@@ -833,13 +850,19 @@ impl VmServiceClient {
 
     // ── Network diagnostics ─────────────────────────────────────────
 
+    /// The HTTP profile, or `{}` when it can't be read. Use
+    /// [`Self::try_get_http_profile`] to tell a failed read from an empty one.
     pub async fn get_http_timeline(&self) -> Result<Value> {
+        self.try_get_http_profile().await.or_else(|_| Ok(json!({})))
+    }
+
+    /// The HTTP profile; an error when the VM Service call fails.
+    pub async fn try_get_http_profile(&self) -> Result<Value> {
         self.call(
             "ext.dart.io.getHttpProfile",
             json!({"isolateId": self.isolate_id}),
         )
         .await
-        .or_else(|_| Ok(json!({})))
     }
 
     pub async fn clear_http_profile(&self) -> Result<Value> {
@@ -861,13 +884,21 @@ impl VmServiceClient {
         .await
     }
 
+    /// The socket profile, or `{}` when it can't be read. Use
+    /// [`Self::try_get_socket_profile`] to tell a failed read from an empty one.
     pub async fn get_socket_profile(&self) -> Result<Value> {
+        self.try_get_socket_profile()
+            .await
+            .or_else(|_| Ok(json!({})))
+    }
+
+    /// The socket profile; an error when the VM Service call fails.
+    pub async fn try_get_socket_profile(&self) -> Result<Value> {
         self.call(
             "ext.dart.io.getSocketProfile",
             json!({ "isolateId": self.isolate_id }),
         )
         .await
-        .or_else(|_| Ok(json!({})))
     }
 
     pub async fn clear_socket_profile(&self) -> Result<Value> {
@@ -1169,6 +1200,18 @@ fn is_replayed_history(event: &Value, newly_subscribed: &[&str]) -> bool {
 // ──────────────────────────────────────────────────────────────────────
 // Data types returned by the VM Service helpers
 // ──────────────────────────────────────────────────────────────────────
+
+/// Which diagnostics settings [`VmServiceClient::enable_extensions_with_status`]
+/// managed to turn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtensionStatus {
+    /// The isolate was paused, so Flutter extensions were skipped.
+    pub isolate_paused: bool,
+    /// `ext.flutter.debugAllowBanner` accepted `enabled: false`.
+    pub debug_banner_hidden: bool,
+    /// `setVMTimelineFlags` recorded the Dart, Embedder and GC streams.
+    pub vm_timeline: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct MemoryUsage {
