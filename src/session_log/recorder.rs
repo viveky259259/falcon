@@ -61,14 +61,14 @@ fn state() -> &'static Mutex<State> {
     })
 }
 
-fn enabled_from_env() -> bool {
+pub(super) fn enabled_from_env() -> bool {
     !matches!(
         std::env::var("FALCON_SESSION_LOG").ok().as_deref(),
         Some("0" | "false" | "off" | "no")
     )
 }
 
-fn unix_ms(t: SystemTime) -> u128 {
+pub(super) fn unix_ms(t: SystemTime) -> u128 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
@@ -217,8 +217,12 @@ fn take_images(result: &mut Value) -> Vec<Vec<u8>> {
 /// The PNG a tool reports as its `output_path`, if it is a readable PNG of a
 /// sane size.
 fn png_on_disk(result: &Value) -> Option<Vec<u8>> {
+    read_png(Path::new(result.get(OUTPUT_PATH_KEY)?.as_str()?))
+}
+
+/// A file's bytes, when it is a readable PNG of a sane size.
+pub(super) fn read_png(path: &Path) -> Option<Vec<u8>> {
     const MAX_PNG_BYTES: u64 = 20 * 1024 * 1024;
-    let path = Path::new(result.get(OUTPUT_PATH_KEY)?.as_str()?);
     if std::fs::metadata(path).ok()?.len() > MAX_PNG_BYTES {
         return None;
     }
@@ -289,13 +293,16 @@ fn flush(s: &mut State, dir: &Path) -> std::io::Result<()> {
 
 /// Recordings hold screenshots, logs and paths: keep them out of commits
 /// (an agent's `git add -A` would otherwise pick them up).
-fn ignore_in_git(session_dir: &Path) -> std::io::Result<()> {
+pub(super) fn ignore_in_git(session_dir: &Path) -> std::io::Result<()> {
     let Some(sessions) = session_dir.parent() else {
         return Ok(());
     };
     let ignore = sessions.join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(ignore, "# Falcon session recordings (falcon-mcp)\n*\n")?;
+        std::fs::write(
+            ignore,
+            "# Falcon session recordings (falcon-mcp, falcon CLI)\n*\n",
+        )?;
     }
     Ok(())
 }

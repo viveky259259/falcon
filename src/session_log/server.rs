@@ -10,16 +10,18 @@
 //! - `GET /sessions/<id>/images/<n>.png` — a screenshot.
 //!
 //! Hardening: binds 127.0.0.1 only; refuses requests whose `Host` is not a
-//! loopback name (DNS rebinding); sends CORS headers only to loopback origins
+//! loopback name (DNS rebinding) or listed in `FALCON_SESSION_HOSTS` (see
+//! [`super::trusted_hosts`]); sends CORS headers only to loopback origins
 //! (DevTools runs on localhost), so other web pages cannot read the data;
 //! never joins request text into a path (ids are matched against folder
 //! names, image names against a fixed pattern).
 
+use super::trusted_hosts::{is_loopback_host, is_trusted_host};
 use super::{list_session_dirs, read_meta, report, Session, IMAGES_DIR};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,7 +38,7 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 32;
 
 /// What a server serves: session folders, and the session its own process is
-/// recording (the only one it reports as live).
+/// recording (live, as are CLI sessions still in their idle window).
 struct Served {
     dirs: Vec<PathBuf>,
     live: Option<String>,
@@ -172,14 +174,6 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
 /// `Host: 127.0.0.1:9187` → `127.0.0.1`; `[::1]:9187` → `[::1]`.
 fn host_name(authority: &str) -> &str {
     if let Some(end) = authority.find(']') {
@@ -200,7 +194,7 @@ fn allowed_origin(head: &str) -> Option<String> {
 fn respond(head: &str, served: &Served) -> (Response, Option<String>) {
     let mut parts = head.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let host_ok = header(head, "host").is_some_and(|h| is_loopback_host(host_name(h)));
+    let host_ok = header(head, "host").is_some_and(|h| is_trusted_host(host_name(h)));
     if !host_ok {
         return (
             Response::error("403 Forbidden", "loopback Host required"),
@@ -239,7 +233,6 @@ fn find_session(dirs: &[PathBuf], id: &str) -> Option<Session> {
 
 fn route(path: &str, served: &Served) -> Response {
     let dirs = served.dirs.as_slice();
-    let is_live = |id: &str| served.live.as_deref() == Some(id);
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match segments.as_slice() {
         ["api", "info"] => Response::json(&json!({
@@ -252,7 +245,7 @@ fn route(path: &str, served: &Served) -> Response {
             Some(s) => match report::report_data(
                 &s,
                 &report::ReportOptions {
-                    session_live: is_live(id),
+                    session_live: is_live(served, &s),
                     ..Default::default()
                 },
             ) {
@@ -263,7 +256,7 @@ fn route(path: &str, served: &Served) -> Response {
         },
         ["sessions", id] if !path.ends_with('/') => Response::redirect(format!("/sessions/{id}/")),
         ["sessions", id] => match find_session(dirs, id) {
-            Some(s) => page(&s, is_live(id)),
+            Some(s) => page(&s, is_live(served, &s)),
             None => Response::error("404 Not Found", "no such session"),
         },
         ["sessions", id, dir, name] if *dir == IMAGES_DIR && is_image_name(name) => {
@@ -285,6 +278,11 @@ fn route(path: &str, served: &Served) -> Response {
     }
 }
 
+/// Recorded by this process, or a CLI session used in the last 30 minutes.
+fn is_live(served: &Served, session: &Session) -> bool {
+    served.live.as_deref() == Some(session.meta.id.as_str()) || super::cli::is_active(session)
+}
+
 fn page(session: &Session, session_live: bool) -> Response {
     let options = report::ReportOptions {
         embed_images: false,
@@ -303,7 +301,7 @@ fn session_list(served: &Served) -> serde_json::Value {
         .filter_map(|dir| Session::load(dir).ok())
         .map(|s| {
             json!({
-                "live": served.live.as_deref() == Some(s.meta.id.as_str()),
+                "live": is_live(served, &s),
                 "id": s.meta.id,
                 "project": s.meta.project,
                 "started_unix_ms": s.meta.started_unix_ms,
