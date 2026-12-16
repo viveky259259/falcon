@@ -1,5 +1,6 @@
 use crate::config::Severity;
-use crate::parser::{node_start_line, walk_tree};
+use crate::parser::dart_ast;
+use crate::parser::{find_descendants_by_kind, node_start_line};
 use crate::reporters::Issue;
 use crate::rules::Rule;
 use std::path::Path;
@@ -22,44 +23,68 @@ impl Rule for AvoidUnnecessarySetState {
 
     fn check(&self, root: Node, source: &str, file: &Path) -> Vec<Issue> {
         let mut issues = Vec::new();
-        let mut in_lifecycle_method = false;
-        let mut lifecycle_method_name = String::new();
 
-        walk_tree(root, &mut |node| {
-            if node.kind() == "method_signature" {
-                let mut cursor = node.walk();
-                for child in node.children(&mut cursor) {
-                    if child.kind() == "identifier" {
-                        let name = &source[child.byte_range()];
-                        if matches!(
-                            name,
-                            "initState" | "didChangeDependencies" | "dispose" | "deactivate"
-                        ) {
-                            in_lifecycle_method = true;
-                            lifecycle_method_name = name.to_string();
-                        }
-                    }
-                }
+        for sig in find_descendants_by_kind(root, "function_signature") {
+            let Some(name) = sig
+                .child_by_field_name("name")
+                .or_else(|| first_identifier(sig))
+                .map(|n| &source[n.byte_range()])
+            else {
+                continue;
+            };
+            if !matches!(
+                name,
+                "initState" | "didChangeDependencies" | "dispose" | "deactivate"
+            ) {
+                continue;
             }
-
-            if in_lifecycle_method && node.kind() == "identifier" {
-                let text = &source[node.byte_range()];
-                if text == "setState" {
-                    issues.push(Issue {
-                        rule: self.name().to_string(),
-                        message: format!(
-                            "Avoid calling 'setState' in '{}'. This may cause unexpected rebuilds.",
-                            lifecycle_method_name
-                        ),
-                        severity: self.default_severity(),
-                        file: file.to_path_buf(),
-                        line: node_start_line(node),
-                        column: node.start_position().column + 1,
-                    });
-                }
+            let Some(body) = dart_ast::get_signature_body(sig) else {
+                continue;
+            };
+            let mut calls = Vec::new();
+            direct_set_state_calls(body, source, &mut calls);
+            for call in calls {
+                issues.push(Issue {
+                    rule: self.name().to_string(),
+                    message: format!(
+                        "Avoid calling 'setState' in '{}'. This may cause unexpected rebuilds.",
+                        name
+                    ),
+                    severity: self.default_severity(),
+                    file: file.to_path_buf(),
+                    line: node_start_line(call),
+                    column: call.start_position().column + 1,
+                });
             }
-        });
+        }
 
         issues
+    }
+}
+
+fn first_identifier(sig: Node) -> Option<Node> {
+    let mut cursor = sig.walk();
+    let found = sig
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "identifier");
+    found
+}
+
+/// `setState(...)` calls made by the lifecycle method itself. Calls inside a
+/// nested closure (a listener or a future callback registered in `initState`)
+/// run later, after the lifecycle method returns, and are legitimate.
+fn direct_set_state_calls<'a>(node: Node<'a>, source: &str, out: &mut Vec<Node<'a>>) {
+    if node.kind() == "function_expression" {
+        return;
+    }
+    if node.kind() == "identifier"
+        && &source[node.byte_range()] == "setState"
+        && dart_ast::call_arguments(node).is_some()
+    {
+        out.push(node);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        direct_set_state_calls(child, source, out);
     }
 }

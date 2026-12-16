@@ -31,7 +31,13 @@ impl Rule for AvoidUnusedParameters {
                 continue;
             }
 
-            let body = dart_ast::get_function_body(sig);
+            // An override must keep the inherited signature, so its unused
+            // parameters cannot be removed.
+            if dart_ast::has_override_annotation(sig, source) {
+                continue;
+            }
+
+            let body = dart_ast::get_signature_body(sig);
             let body = match body {
                 Some(b) => b,
                 None => continue,

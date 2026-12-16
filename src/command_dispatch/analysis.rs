@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn handle_command(command: Commands) -> Result<()> {
     match command {
-        Commands::Analyze {
+        Commands::Analyze(AnalyzeArgs {
             path,
             format,
             output,
@@ -17,7 +17,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             no_graph,
             graph_output,
             exclude_public_api,
-        } => handle_analyze(
+        }) => handle_analyze(
             path,
             format,
             output,
@@ -33,11 +33,11 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             graph_output,
             exclude_public_api,
         )?,
-        Commands::Graph {
+        Commands::Graph(GraphArgs {
             path,
             output,
             config,
-        } => {
+        }) => {
             let engine = Falcon::new(load_command_config(&path, config.as_deref())?)?;
             let graph = engine.generate_project_graph(&path)?;
             if let Some(output) = output {
@@ -51,36 +51,36 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                 stdout.flush()?;
             }
         }
-        Commands::Smells {
+        Commands::Smells(SmellsArgs {
             path,
             format,
             output,
             config,
             limit,
-        } => handle_smells(path, format, output, config, limit)?,
-        Commands::Metrics {
+        }) => handle_smells(path, format, output, config, limit)?,
+        Commands::Metrics(MetricsArgs {
             path,
             format,
             output,
             config,
-        } => handle_metrics(path, format, output, config)?,
-        Commands::CognitiveComplexity { path, threshold } => {
+        }) => handle_metrics(path, format, output, config)?,
+        Commands::CognitiveComplexity(CognitiveComplexityArgs { path, threshold }) => {
             handle_cognitive_complexity(path, threshold)?
         }
-        Commands::CodebaseIntel { path } => handle_codebase_intel(path)?,
-        Commands::DepGraph { path, file } => handle_dep_graph(path, file)?,
-        Commands::ArchMap {
+        Commands::CodebaseIntel(CodebaseIntelArgs { path }) => handle_codebase_intel(path)?,
+        Commands::DepGraph(DepGraphArgs { path, file }) => handle_dep_graph(path, file)?,
+        Commands::ArchMap(ArchMapArgs {
             path,
             output,
             no_html,
             json,
-        } => handle_arch_map(path, output, no_html, json)?,
-        Commands::AiScore {
+        }) => handle_arch_map(path, output, no_html, json)?,
+        Commands::AiScore(AiScoreArgs {
             path,
             badge,
             json,
             format,
-        } => handle_ai_score(
+        }) => handle_ai_score(
             path,
             badge,
             json || matches!(format, Some(ScoreFormat::Json)),

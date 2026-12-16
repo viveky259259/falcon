@@ -17,6 +17,8 @@ include = [
     "/src/**/*.swift",
     # Read at build time with include_str! (session report, interact helper).
     "/src/**/*.html",
+    # HTML reporter stylesheet (src/reporters/html/report.css).
+    "/src/**/*.css",
     "/src/**/*.dart",
     # Agent skills embedded by src/agents/skills.rs (`falcon x agents skills`).
     "/plugin/skills/**/SKILL.md",
@@ -66,6 +68,10 @@ bin-dir = "falcon-{ version }-macos-x64/{ bin }"
 [package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
 pkg-url = "{ repo }/releases/download/v{ version }/falcon-{ version }-linux-x64.tar.gz"
 bin-dir = "falcon-{ version }-linux-x64/{ bin }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/falcon-{ version }-linux-arm64.tar.gz"
+bin-dir = "falcon-{ version }-linux-arm64/{ bin }"
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-url = "{ repo }/releases/download/v{ version }/falcon-{ version }-windows-x64.zip"

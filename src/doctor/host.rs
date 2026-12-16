@@ -65,7 +65,7 @@ pub fn current_arch() -> Arch {
     }
 }
 
-/// Resolve the home directory, mirroring `src/main.rs:3103`.
+/// Resolve the home directory, mirroring `get_plugin_dir` in `src/handlers/common.rs`.
 pub fn home_from(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     get("HOME")
         .or_else(|| get("USERPROFILE"))

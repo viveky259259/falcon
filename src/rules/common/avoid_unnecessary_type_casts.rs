@@ -1,6 +1,7 @@
 use crate::config::Severity;
 use crate::parser::{node_start_line, walk_tree};
 use crate::reporters::Issue;
+use crate::rules::common::avoid_unnecessary_type_assertions::target_type;
 use crate::rules::Rule;
 use std::path::Path;
 use tree_sitter::Node;
@@ -25,27 +26,21 @@ impl Rule for AvoidUnnecessaryTypeCasts {
         let mut issues = Vec::new();
 
         walk_tree(root, &mut |node| {
-            if node.kind() != "as_expression" {
+            if node.kind() != "type_cast" {
                 return;
             }
-
-            let text = &source[node.byte_range()];
-            let parts: Vec<&str> = text.splitn(2, " as ").collect();
-            if parts.len() != 2 {
+            if !matches!(target_type(node, source, "as"), "Object" | "Object?") {
                 return;
             }
-
-            let target_type = parts[1].trim();
-            if target_type == "Object" || target_type == "Object?" {
-                issues.push(Issue {
-                    rule: self.name().to_string(),
-                    message: "Unnecessary cast to Object.".to_string(),
-                    severity: self.default_severity(),
-                    file: file.to_path_buf(),
-                    line: node_start_line(node),
-                    column: node.start_position().column + 1,
-                });
-            }
+            let expr = node.parent().unwrap_or(node);
+            issues.push(Issue {
+                rule: self.name().to_string(),
+                message: "Unnecessary cast to Object.".to_string(),
+                severity: self.default_severity(),
+                file: file.to_path_buf(),
+                line: node_start_line(expr),
+                column: expr.start_position().column + 1,
+            });
         });
 
         issues

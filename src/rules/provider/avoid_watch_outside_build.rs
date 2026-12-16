@@ -30,7 +30,7 @@ impl Rule for AvoidWatchOutsideBuild {
                 continue;
             }
 
-            if let Some(body) = dart_ast::get_function_body(sig) {
+            if let Some(body) = dart_ast::get_signature_body(sig) {
                 let body_text = &source[body.byte_range()];
                 if !body_text.contains("ref.watch") && !body_text.contains("ref?.watch") {
                     continue;

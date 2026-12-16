@@ -2,61 +2,61 @@ use super::*;
 
 pub(super) fn handle_command(command: Commands) -> Result<()> {
     match command {
-        Commands::Trends { path, last } => {
+        Commands::Trends(TrendsArgs { path, last }) => {
             require_project_dir(&path)?;
             handle_trends(path, last)?
         }
-        Commands::RuleImpact { path } => {
+        Commands::RuleImpact(RuleImpactArgs { path }) => {
             require_project_dir(&path)?;
             handle_rule_impact(path)?
         }
-        Commands::Benchmark { path } => {
+        Commands::Benchmark(BenchmarkArgs { path }) => {
             require_project_dir(&path)?;
             handle_benchmark(path)?
         }
-        Commands::History { path } => {
+        Commands::History(HistoryArgs { path }) => {
             require_project_dir(&path)?;
             handle_history(path)?
         }
-        Commands::PerfTrack {
+        Commands::PerfTrack(PerfTrackArgs {
             path,
             history,
             last,
-        } => {
+        }) => {
             require_project_dir(&path)?;
             handle_perf_track(path, history, last)?
         }
-        Commands::BenchmarkDb {
+        Commands::BenchmarkDb(BenchmarkDbArgs {
             path,
             tool,
             summary,
-        } => {
+        }) => {
             require_project_dir(&path)?;
             handle_benchmark_db(path, tool, summary)?
         }
-        Commands::FixTrack {
+        Commands::FixTrack(FixTrackArgs {
             path,
             rule,
             outcome,
             file,
             report,
-        } => {
+        }) => {
             require_project_dir(&path)?;
             handle_fix_track(path, rule, outcome, file, report)?
         }
-        Commands::ScoreTrack {
+        Commands::ScoreTrack(ScoreTrackArgs {
             path,
             history,
             last,
-        } => {
+        }) => {
             require_project_dir(&path)?;
             handle_score_track(path, history, last)?
         }
-        Commands::Fix {
+        Commands::Fix(FixArgs {
             path,
             preview,
             config,
-        } => handle_fix(path, preview, config)?,
+        }) => handle_fix(path, preview, config)?,
         _ => unreachable!("tracking command routed to the wrong handler"),
     }
 

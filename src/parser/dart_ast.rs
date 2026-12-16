@@ -230,6 +230,92 @@ pub fn get_function_body(node: Node) -> Option<Node> {
     None
 }
 
+/// The body of any function or method signature.
+///
+/// Unlike [`get_function_body`], this also accepts the `function_signature`
+/// nested in a method's `method_signature`, whose body is the outer
+/// signature's sibling. Use it when walking `function_signature` nodes and
+/// both top-level functions and class methods should be seen.
+pub fn get_signature_body(node: Node) -> Option<Node> {
+    get_function_body(node).or_else(|| {
+        node.parent()
+            .filter(|p| p.kind() == METHOD_DECLARATION)
+            .and_then(get_function_body)
+    })
+}
+
+/// Whether the method owning `signature` carries an `@override` annotation.
+pub fn has_override_annotation(signature: Node, source: &str) -> bool {
+    let method = match signature.parent() {
+        Some(p) if p.kind() == METHOD_DECLARATION => p,
+        _ => signature,
+    };
+    let mut prev = method.prev_named_sibling();
+    while let Some(node) = prev {
+        match node.kind() {
+            "annotation" if &source[node.byte_range()] == "@override" => return true,
+            "annotation" | "comment" | "documentation_comment" => {}
+            _ => return false,
+        }
+        prev = node.prev_named_sibling();
+    }
+    false
+}
+
+/// The `arguments` node of a call whose callee ends at `callee`.
+///
+/// The grammar lays a call out as flat siblings: `Foo` `<T>` `.named` `(...)`.
+/// Starting from the callee identifier, this skips type-argument and
+/// named-constructor selectors and returns the first argument list.
+pub fn call_arguments(callee: Node) -> Option<Node> {
+    let mut next = callee.next_named_sibling();
+    while let Some(sel) = next {
+        if sel.kind() != "selector" {
+            return None;
+        }
+        let inner = sel.named_child(0)?;
+        match inner.kind() {
+            "argument_part" => {
+                let mut cursor = inner.walk();
+                let args = inner
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind() == "arguments");
+                return args;
+            }
+            "type_arguments" | "unconditional_assignable_selector" => {}
+            _ => return None,
+        }
+        next = sel.next_named_sibling();
+    }
+    None
+}
+
+/// The `named_argument` nodes of an `arguments` node, keyed by label.
+pub fn named_arguments<'a>(arguments: Node<'a>, source: &'a str) -> Vec<(&'a str, Node<'a>)> {
+    let mut out = Vec::new();
+    let mut cursor = arguments.walk();
+    for arg in arguments.named_children(&mut cursor) {
+        let Some(named) = arg.named_child(0).filter(|n| n.kind() == "named_argument") else {
+            continue;
+        };
+        if let Some(label) = named.named_child(0).filter(|l| l.kind() == "label") {
+            let name = source[label.byte_range()].trim_end_matches(':').trim();
+            out.push((name, named));
+        }
+    }
+    out
+}
+
+/// Number of argument nodes (positional and named) in an `arguments` node.
+pub fn argument_count(arguments: Node) -> usize {
+    let mut cursor = arguments.walk();
+    let count = arguments
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() == "argument")
+        .count();
+    count
+}
+
 pub fn get_class_methods(node: Node) -> Vec<Node> {
     let mut methods = Vec::new();
     let mut cursor = node.walk();
@@ -308,205 +394,4 @@ fn find_named_types_after_keyword(node: Node, source: &str, keyword: &str) -> Ve
 }
 
 #[cfg(test)]
-mod tests {
-    //! Helper coverage for AST classification predicates and name extraction.
-    use super::*;
-    use crate::parser::{find_descendants_by_kind, DartParser};
-
-    fn parse(src: &str) -> tree_sitter::Tree {
-        let mut p = DartParser::new().unwrap();
-        p.parse(src).unwrap()
-    }
-
-    #[test]
-    fn classification_predicates_split_class_like_and_function_like() {
-        let src = r#"
-            class C {}
-            enum E { a, b }
-            mixin M {}
-            extension X on String { void foo() {} }
-            int top() => 1;
-        "#;
-        let tree = parse(src);
-        let root = tree.root_node();
-
-        for kind in [
-            "class_declaration",
-            "enum_declaration",
-            "mixin_declaration",
-            "extension_declaration",
-        ] {
-            for n in find_descendants_by_kind(root, kind) {
-                assert!(is_class_like(n), "{} should be class-like", kind);
-                assert!(is_declaration(n), "{} should be a declaration", kind);
-                assert!(!is_function_like(n), "{} should NOT be function-like", kind);
-            }
-        }
-
-        let fns = find_descendants_by_kind(root, "function_signature");
-        assert!(!fns.is_empty(), "expected at least one function_signature");
-        for n in fns {
-            assert!(is_function_like(n));
-            assert!(!is_class_like(n));
-        }
-    }
-
-    #[test]
-    fn get_declaration_name_names_operators_not_their_return_type() {
-        let src = "class V {\n\
-                     bool operator ==(Object o) => true;\n\
-                     int operator [](int i) => i;\n\
-                     operator []=(int i, int v) {}\n\
-                     V operator -() => this;\n\
-                   }";
-        let tree = parse(src);
-        let root = tree.root_node();
-        let names = |kind: &str| -> Vec<&str> {
-            find_descendants_by_kind(root, kind)
-                .into_iter()
-                .filter_map(|n| get_declaration_name(n, src))
-                .collect()
-        };
-        let expected = ["operator ==", "operator []", "operator []=", "operator -"];
-        assert_eq!(names("operator_signature"), expected);
-        assert_eq!(names("method_signature"), expected);
-    }
-
-    #[test]
-    fn get_declaration_name_extracts_class_name_and_handles_anonymous() {
-        let src = "class Widget {} void main() { { } }";
-        let tree = parse(src);
-        let root = tree.root_node();
-
-        let class = find_descendants_by_kind(root, "class_declaration")
-            .into_iter()
-            .next()
-            .expect("class_declaration");
-        assert_eq!(get_declaration_name(class, src), Some("Widget"));
-
-        // A `block` has no identifier child, so name extraction returns None.
-        let blocks = find_descendants_by_kind(root, "block");
-        assert!(!blocks.is_empty());
-        for b in blocks {
-            assert!(get_declaration_name(b, src).is_none());
-        }
-    }
-
-    #[test]
-    fn get_declaration_name_handles_generics_getters_and_methods() {
-        let src = "Future<void> main() async {}\n\
-                   int add(int a) => a;\n\
-                   class W {\n\
-                     Widget build(BuildContext c) { return c; }\n\
-                     List<int> get items => [];\n\
-                     static Stream<T> s<T>() => x;\n\
-                     void plain() {}\n\
-                   }";
-        let tree = parse(src);
-        let root = tree.root_node();
-        let names = |kind: &str| -> Vec<&str> {
-            find_descendants_by_kind(root, kind)
-                .into_iter()
-                .filter_map(|n| get_declaration_name(n, src))
-                .collect()
-        };
-
-        assert_eq!(
-            names("function_signature"),
-            ["main", "add", "build", "s", "plain"]
-        );
-        assert_eq!(names("method_signature"), ["build", "items", "s", "plain"]);
-        assert_eq!(names("getter_signature"), ["items"]);
-    }
-
-    #[test]
-    fn get_declaration_name_skips_return_types() {
-        let src =
-            "dynamic fetch() => null;\nString greet() => 'hi';\nclass C { dynamic m() => 1; }";
-        let tree = parse(src);
-        let root = tree.root_node();
-
-        let names: Vec<_> = find_descendants_by_kind(root, "function_signature")
-            .into_iter()
-            .filter_map(|n| get_declaration_name(n, src))
-            .collect();
-        assert_eq!(names, vec!["fetch", "greet", "m"]);
-
-        let method = find_descendants_by_kind(root, "method_signature")
-            .into_iter()
-            .next()
-            .expect("method_signature");
-        assert_eq!(get_declaration_name(method, src), Some("m"));
-    }
-
-    #[test]
-    fn function_param_and_class_method_helpers_agree_with_grammar() {
-        // Two-arg function → two formal parameters.
-        let src1 = "int add(int a, int b) => a + b;";
-        let tree1 = parse(src1);
-        let sig = find_descendants_by_kind(tree1.root_node(), "function_signature")
-            .into_iter()
-            .next()
-            .expect("function_signature");
-        assert_eq!(get_function_parameters(sig).len(), 2);
-
-        // `class A` has two methods (`m`, `n`); `field` must NOT be counted.
-        let src2 = "class A { void m() {} int n(int x) => x; int field = 0; }";
-        let tree2 = parse(src2);
-        let class = find_descendants_by_kind(tree2.root_node(), "class_declaration")
-            .into_iter()
-            .next()
-            .unwrap();
-        let methods = get_class_methods(class);
-        assert!(methods.len() >= 2, "got {}", methods.len());
-        for m in methods {
-            assert!(is_function_like(m));
-        }
-    }
-
-    #[test]
-    fn signature_names_skip_return_types_and_bodies_are_per_function() {
-        let src = "int first() { return 1; }\nString second() { return 'b'; }\n\
-                   class C { Widget build(int x) { return x; } }";
-        let tree = parse(src);
-        let root = tree.root_node();
-
-        let sigs = find_descendants_by_kind(root, "function_signature");
-        let names: Vec<_> = sigs
-            .iter()
-            .map(|s| get_declaration_name(*s, src).unwrap())
-            .collect();
-        assert_eq!(names, vec!["first", "second", "build"]);
-
-        // Each top-level function finds its own body, not the first one.
-        let body = get_function_body(sigs[1]).expect("second body");
-        assert_eq!(&src[body.byte_range()], "{ return 'b'; }");
-
-        // A method is named and bodied through its method_signature; the
-        // nested function_signature has no body of its own.
-        let method = find_descendants_by_kind(root, "method_signature")[0];
-        assert_eq!(get_declaration_name(method, src), Some("build"));
-        assert!(get_function_body(method).is_some());
-        assert!(get_function_body(sigs[2]).is_none());
-        assert_eq!(get_function_parameters(inner_signature(method)).len(), 1);
-    }
-
-    #[test]
-    fn operator_methods_are_named_after_the_operator() {
-        let src = "class P { @override bool operator ==(Object other) => true; }";
-        let tree = parse(src);
-        let method = find_descendants_by_kind(tree.root_node(), "method_signature")[0];
-        assert_eq!(get_declaration_name(method, src), Some("operator =="));
-    }
-
-    #[test]
-    fn constructors_are_named_with_their_constructor_name() {
-        let src = "class Q { Q(int a) {} Q.named(int n) {} factory Q.make() { return Q(1); } }";
-        let tree = parse(src);
-        let names: Vec<_> = find_descendants_by_kind(tree.root_node(), "method_signature")
-            .into_iter()
-            .map(|m| get_declaration_name(m, src))
-            .collect();
-        assert_eq!(names, vec![Some("Q"), Some("Q.named"), Some("Q.make")]);
-    }
-}
+mod tests;

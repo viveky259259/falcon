@@ -2,14 +2,14 @@ use super::*;
 
 pub(super) fn handle_command(command: Commands) -> Result<()> {
     match command {
-        Commands::QrCheck {
+        Commands::QrCheck(QrCheckArgs {
             video,
             manifest,
             output_dir,
             timeout,
             ffmpeg,
             swiftc,
-        } => {
+        }) => {
             let config = falcon::runtime::qr_check::QrCheckConfig {
                 video,
                 manifest,
@@ -25,7 +25,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                 anyhow::bail!("QR fixture verification {}", report.status);
             }
         }
-        Commands::Verify {
+        Commands::Verify(VerifyArgs {
             physical_camera,
             path,
             target,
@@ -33,7 +33,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             timeout,
             output_dir,
             flutter,
-        } => {
+        }) => {
             let config = falcon::runtime::verify::VerifyConfig {
                 project: path,
                 physical_camera,
@@ -50,19 +50,19 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                 anyhow::bail!("Native verification {}", report.status);
             }
         }
-        Commands::Watch { path, config } => handle_watch(path, config)?,
-        Commands::Run {
+        Commands::Watch(WatchArgs { path, config }) => handle_watch(path, config)?,
+        Commands::Run(RunArgs {
             path,
             output_dir,
             device,
             flavor,
             notify,
             webhook,
-        } => handle_run(path, output_dir, device, flavor, notify, webhook)?,
-        Commands::Flutter { args } => handle_flutter(args)?,
-        Commands::Fvm { args } => handle_fvm(args)?,
-        Commands::Agents { action } => handle_agents(action)?,
-        Commands::RuntimeCheck {
+        }) => handle_run(path, output_dir, device, flavor, notify, webhook)?,
+        Commands::Flutter(FlutterArgs { args }) => handle_flutter(args)?,
+        Commands::Fvm(FvmArgs { args }) => handle_fvm(args)?,
+        Commands::Agents(AgentsArgs { action }) => handle_agents(action)?,
+        Commands::RuntimeCheck(RuntimeCheckArgs {
             path,
             attach,
             duration,
@@ -70,7 +70,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             memory_warn_mb,
             frame_warn_ms,
             no_html,
-        } => handle_runtime_check(
+        }) => handle_runtime_check(
             path,
             attach,
             duration,
@@ -79,15 +79,15 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             frame_warn_ms,
             no_html,
         )?,
-        Commands::Live {
+        Commands::Live(LiveArgs {
             path,
             attach,
             duration,
             interval,
             json,
-        } => handle_live(path, attach, duration, interval, json)?,
-        Commands::Devtools { action } => handle_devtools(action)?,
-        Commands::Screenshot {
+        }) => handle_live(path, attach, duration, interval, json)?,
+        Commands::Devtools(DevtoolsArgs { action }) => handle_devtools(action)?,
+        Commands::Screenshot(ScreenshotArgs {
             path,
             attach,
             out,
@@ -95,8 +95,8 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             window,
             source,
             json,
-        } => handle_screenshot(path, attach, out, device, window, source, json)?,
-        Commands::Journey {
+        }) => handle_screenshot(path, attach, out, device, window, source, json)?,
+        Commands::Journey(JourneyArgs {
             path,
             attach,
             device,
@@ -105,29 +105,29 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             output_dir,
             no_html,
             json,
-        } => handle_journey(
+        }) => handle_journey(
             path, attach, device, duration, interval, output_dir, no_html, json,
         )?,
-        Commands::Flow { action } => super::flow::handle_command(action)?,
-        Commands::Trace {
+        Commands::Flow(FlowArgs { action }) => super::flow::handle_command(action)?,
+        Commands::Trace(TraceArgs {
             path,
             attach,
             duration,
             jank_ms,
             json,
-        } => handle_trace(path, attach, duration, jank_ms, json)?,
-        Commands::Workspace { path } => handle_workspace(path)?,
-        Commands::Manage { action } => handle_manage(action)?,
+        }) => handle_trace(path, attach, duration, jank_ms, json)?,
+        Commands::Workspace(WorkspaceArgs { path }) => handle_workspace(path)?,
+        Commands::Manage(ManageArgs { action }) => handle_manage(action)?,
         Commands::Mcp => handle_mcp()?,
-        Commands::Session { action } => handle_session(action)?,
-        Commands::Outputs { action } => handle_outputs(action)?,
-        Commands::Api {
+        Commands::Session(SessionArgs { action }) => handle_session(action)?,
+        Commands::Outputs(OutputsArgs { action }) => handle_outputs(action)?,
+        Commands::Api(ApiArgs {
             host,
             port,
             allow_remote,
             root,
-        } => handle_api(host, port, allow_remote, root)?,
-        Commands::Mock {
+        }) => handle_api(host, port, allow_remote, root)?,
+        Commands::Mock(MockArgs {
             action:
                 MockAction::Serve {
                     rules,
@@ -137,7 +137,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                     upstream,
                     attach,
                 },
-        } => falcon::mock_api::cli::serve(falcon::mock_api::cli::ServeOptions {
+        }) => falcon::mock_api::cli::serve(falcon::mock_api::cli::ServeOptions {
             rules,
             host,
             port,
