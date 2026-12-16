@@ -44,7 +44,7 @@ npx falcon-flutter@latest score .   # or run it once without installing
 ```
 
 The package downloads the release archive for your platform (macOS arm64,
-macOS x64, Linux x64 or Windows x64) from GitHub Releases and verifies it
+macOS x64, Linux x64, Linux arm64 or Windows x64) from GitHub Releases and verifies it
 against `SHA256SUMS`. It puts only `falcon` (and `falcon-flutter`) on your PATH; if you need
 `falcon-lsp` (for the [VS Code extension](#vs-code-extension)) or `falcon-mcp`
 as commands, use one of the other methods.

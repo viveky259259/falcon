@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn handle_command(command: Commands) -> Result<()> {
     match command {
-        Commands::Doctor {
+        Commands::Doctor(DoctorArgs {
             path,
             fix,
             yes,
@@ -14,7 +14,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             dir,
             format,
             offline,
-        } => {
+        }) => {
             let opts = falcon::doctor::DoctorOptions {
                 root: path,
                 fix,
@@ -33,12 +33,12 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             let code = falcon::doctor::run(&opts)?;
             process::exit(code);
         }
-        Commands::Preflight {
+        Commands::Preflight(PreflightArgs {
             path,
             attach,
             no_devices,
             format,
-        } => {
+        }) => {
             // A CLI process never owns a run_app session; only `attach`
             // reaches a running app.
             let report =

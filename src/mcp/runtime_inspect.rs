@@ -16,6 +16,10 @@ use crate::runtime::connection::VmServiceClient;
 use crate::runtime::interact::{self, Action, ScreenDetail};
 use crate::runtime::tools as rt;
 
+mod args;
+
+use args::*;
+
 /// How far into a recording window `steps` start, so recording is running
 /// before the app is touched.
 const STEPS_DELAY: Duration = Duration::from_millis(500);
@@ -67,159 +71,6 @@ fn encode<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| format!("Failed to encode report: {}", e))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReloadArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    full_restart: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WidgetTreeArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default = "default_mode")]
-    mode: String,
-    #[serde(default = "default_limit")]
-    limit: usize,
-    #[serde(default)]
-    native: bool,
-    #[serde(default)]
-    device: Option<String>,
-}
-
-fn default_mode() -> String {
-    "visible".to_string()
-}
-
-fn default_limit() -> usize {
-    150
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LogsArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    since: u64,
-    #[serde(default)]
-    errors_only: bool,
-    #[serde(default = "default_log_limit")]
-    limit: usize,
-    #[serde(default = "default_listen")]
-    listen_secs: u64,
-}
-
-fn default_log_limit() -> usize {
-    200
-}
-
-fn default_listen() -> u64 {
-    3
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TimedArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default = "default_duration")]
-    duration_secs: u64,
-    #[serde(default = "default_jank")]
-    jank_ms: f64,
-    #[serde(default)]
-    gc: bool,
-    #[serde(default)]
-    steps: Vec<Value>,
-}
-
-fn default_duration() -> u64 {
-    5
-}
-
-fn default_jank() -> f64 {
-    16.0
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JourneyArgs {
-    #[serde(default)]
-    attach: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    device: Option<String>,
-    #[serde(default = "default_journey_duration")]
-    duration_secs: u64,
-    #[serde(default = "default_interval")]
-    interval_secs: u64,
-    #[serde(default)]
-    output_dir: Option<String>,
-    #[serde(default = "default_max_images")]
-    max_images: usize,
-    #[serde(default)]
-    steps: Vec<Value>,
-}
-
-fn default_journey_duration() -> u64 {
-    15
-}
-
-fn default_interval() -> u64 {
-    3
-}
-
-fn default_max_images() -> usize {
-    4
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifyArgs {
-    #[serde(default = "dot")]
-    path: String,
-    target: String,
-    device: String,
-    #[serde(default = "default_verify_timeout")]
-    timeout_secs: u64,
-    #[serde(default)]
-    output_dir: Option<String>,
-    #[serde(default)]
-    physical_camera: bool,
-}
-
-fn dot() -> String {
-    ".".to_string()
-}
-
-fn default_verify_timeout() -> u64 {
-    180
-}
-
 /// Longest recording window any timed tool accepts.
 const MAX_WINDOW_SECS: u64 = 120;
 
@@ -245,13 +96,6 @@ pub fn dispatch(name: &str, args: &Value, trust: Trust) -> Option<Result<Value, 
         "verify" => run(execute_verify),
         _ => None,
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StopArgs {
-    #[serde(default)]
-    path: Option<String>,
 }
 
 fn execute_run_app(args: &Value) -> Result<Value, String> {
@@ -532,79 +376,4 @@ fn execute_verify(args: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_tool_is_refused_remotely() {
-        for def in definitions() {
-            let err = dispatch(&def.name, &json!({}), Trust::Remote)
-                .expect("owned tool")
-                .unwrap_err();
-            assert!(err.contains("not permitted"), "{}: {}", def.name, err);
-        }
-    }
-
-    #[test]
-    fn schemas_are_strict_objects() {
-        for def in definitions() {
-            assert_eq!(def.input_schema["type"], "object", "{}", def.name);
-            assert_eq!(
-                def.input_schema["additionalProperties"],
-                json!(false),
-                "{}",
-                def.name
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_args_are_rejected() {
-        for name in [
-            "reload",
-            "widget_tree",
-            "logs",
-            "tree_diff",
-            "app_metrics",
-            "journey",
-            "run_app",
-            "stop_app",
-        ] {
-            let err = dispatch(name, &json!({"bogus": 1}), Trust::Local)
-                .unwrap()
-                .unwrap_err();
-            assert!(
-                err.contains("bogus")
-                    || err.contains("unknown field")
-                    || err.contains("takes none"),
-                "{name}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn app_metrics_validates_kind() {
-        let err = execute_app_metrics(&json!({})).unwrap_err();
-        assert!(err.contains("required"), "{}", err);
-        let err = execute_app_metrics(&json!({"kind": "gpu"})).unwrap_err();
-        assert!(err.contains("Unknown kind"), "{}", err);
-    }
-
-    #[test]
-    fn verify_requires_target_and_device() {
-        let err = execute_verify(&json!({"path": "."})).unwrap_err();
-        assert!(err.contains("missing field"), "{}", err);
-    }
-
-    #[test]
-    fn widget_tree_rejects_unknown_mode() {
-        let err = execute_widget_tree(&json!({"attach": "http://127.0.0.1:1/x=/", "mode": "xml"}))
-            .unwrap_err();
-        assert!(err.contains("Unknown mode"), "{}", err);
-    }
-
-    #[test]
-    fn not_ours_returns_none() {
-        assert!(dispatch("lint_file", &json!({}), Trust::Local).is_none());
-    }
-}
+mod tests;

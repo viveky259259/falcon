@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn handle_command(command: Commands) -> Result<()> {
     match command {
-        Commands::Review {
+        Commands::Review(ReviewArgs {
             path,
             diff,
             format,
@@ -11,7 +11,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             update_baseline,
             semantic,
             no_defer_to_analyzer,
-        } => handle_review(
+        }) => handle_review(
             path,
             diff,
             format,
@@ -21,73 +21,73 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
             semantic,
             no_defer_to_analyzer,
         )?,
-        Commands::Ai { action } => handle_ai(action)?,
-        Commands::Plugin { action } => handle_plugin(action)?,
-        Commands::Dashboard { action } => handle_dashboard(action)?,
-        Commands::Export {
+        Commands::Ai(AiArgs { action }) => handle_ai(action)?,
+        Commands::Plugin(PluginArgs { action }) => handle_plugin(action)?,
+        Commands::Dashboard(DashboardArgs { action }) => handle_dashboard(action)?,
+        Commands::Export(ExportArgs {
             path,
             format,
             output,
             webhook_url,
-        } => handle_export(path, format, output, webhook_url)?,
-        Commands::MigrateFromDcm {
+        }) => handle_export(path, format, output, webhook_url)?,
+        Commands::MigrateFromDcm(MigrateFromDcmArgs {
             config_path,
             output,
-        } => handle_migrate_from_dcm(config_path, output)?,
+        }) => handle_migrate_from_dcm(config_path, output)?,
         Commands::FeatureGap => handle_feature_gap()?,
-        Commands::RuleDocs { format, output } => handle_rule_docs(format, output)?,
-        Commands::Compare { path } => handle_compare(path)?,
-        Commands::CompareReports {
+        Commands::RuleDocs(RuleDocsArgs { format, output }) => handle_rule_docs(format, output)?,
+        Commands::Compare(CompareArgs { path }) => handle_compare(path)?,
+        Commands::CompareReports(CompareReportsArgs {
             path,
             run1,
             run2,
             output,
-        } => handle_compare_reports(path, run1, run2, output)?,
-        Commands::CompareBranches {
+        }) => handle_compare_reports(path, run1, run2, output)?,
+        Commands::CompareBranches(CompareBranchesArgs {
             path,
             base,
             branch,
             output,
             config,
-        } => handle_compare_branches(path, base, branch, output, config)?,
-        Commands::Showcase {
+        }) => handle_compare_branches(path, base, branch, output, config)?,
+        Commands::Showcase(ShowcaseArgs {
             paths,
             format,
             output,
-        } => handle_showcase(paths, format, output)?,
-        Commands::PrComment {
+        }) => handle_showcase(paths, format, output)?,
+        Commands::PrComment(PrCommentArgs {
             path,
             owner,
             repo,
             pr,
             dry_run,
             config,
-        } => handle_pr_comment(path, owner, repo, pr, dry_run, config)?,
-        Commands::Webhook { path, url, event } => handle_webhook(path, url, event)?,
-        Commands::RefactorSim {
+        }) => handle_pr_comment(path, owner, repo, pr, dry_run, config)?,
+        Commands::Webhook(WebhookArgs { path, url, event }) => handle_webhook(path, url, event)?,
+        Commands::RefactorSim(RefactorSimArgs {
             path,
             scenario,
             json,
-        } => handle_refactor_sim(path, scenario, json)?,
-        Commands::TestGen { path, write } => handle_test_gen(path, write)?,
-        Commands::VulnScan { path } => handle_vuln_scan(path)?,
-        Commands::AiProfile { path } => handle_ai_profile(path)?,
-        Commands::DiscoverRules { path } => handle_discover_rules(path)?,
-        Commands::Learn {
+        }) => handle_refactor_sim(path, scenario, json)?,
+        Commands::TestGen(TestGenArgs { path, write }) => handle_test_gen(path, write)?,
+        Commands::VulnScan(VulnScanArgs { path }) => handle_vuln_scan(path)?,
+        Commands::AiProfile(AiProfileArgs { path }) => handle_ai_profile(path)?,
+        Commands::DiscoverRules(DiscoverRulesArgs { path }) => handle_discover_rules(path)?,
+        Commands::Learn(LearnArgs {
             project,
             db,
             insights,
-        } => handle_learn(project, db, insights)?,
-        Commands::Predict { path, json } => handle_predict(path, json)?,
-        Commands::UpgradeCheck { path } => handle_upgrade_check(path)?,
-        Commands::AiReport {
+        }) => handle_learn(project, db, insights)?,
+        Commands::Predict(PredictArgs { path, json }) => handle_predict(path, json)?,
+        Commands::UpgradeCheck(UpgradeCheckArgs { path }) => handle_upgrade_check(path)?,
+        Commands::AiReport(AiReportArgs {
             path,
             format,
             output,
-        } => handle_ai_report(path, format, output)?,
-        Commands::Provenance { path, verbose } => handle_provenance(path, verbose)?,
-        Commands::Conventions { path, json } => handle_conventions(path, json)?,
-        Commands::Community { action } => handle_community(action)?,
+        }) => handle_ai_report(path, format, output)?,
+        Commands::Provenance(ProvenanceArgs { path, verbose }) => handle_provenance(path, verbose)?,
+        Commands::Conventions(ConventionsArgs { path, json }) => handle_conventions(path, json)?,
+        Commands::Community(CommunityArgs { action }) => handle_community(action)?,
         _ => unreachable!("intelligence command routed to the wrong handler"),
     }
 

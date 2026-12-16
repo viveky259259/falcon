@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Linux ARM64 (`aarch64-unknown-linux-gnu`) release builds: `falcon-<version>-linux-arm64.tar.gz` ships with every release, and the install script, npm package and `cargo binstall` pick it up.
+- Doc pages for every lint rule in `docs/rules/`.
+
+### Changed
+
+- Source files are kept under the 500-line limit: inline test modules moved to their own files and large modules split by concern. No behaviour change.
+
 ## 0.8.1 (2026-12-12)
 
 0.8.0 could not be published to crates.io: the crate left out two files it reads at build time. This release adds them.

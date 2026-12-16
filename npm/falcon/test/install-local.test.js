@@ -46,7 +46,16 @@ assert.equal(
   "falcon.exe",
 );
 assert.throws(() => platformInfo("win32", "arm64"), /unsupported platform win32-arm64/);
-assert.throws(() => platformInfo("linux", "arm64"), /unsupported platform linux-arm64/);
+assert.deepEqual(platformInfo("linux", "arm64"), {
+  os: "linux",
+  arch: "arm64",
+  label: "linux-arm64",
+});
+assert.equal(
+  assetName("1.2.3", platformInfo("linux", "arm64")),
+  "falcon-1.2.3-linux-arm64.tar.gz",
+);
+assert.throws(() => platformInfo("linux", "ia32"), /unsupported platform linux-ia32/);
 
 const info = platformInfo();
 const packageRoot = path.resolve(__dirname, "..");
