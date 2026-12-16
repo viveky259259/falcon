@@ -3,9 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+// A sibling file, kept a child module so it can use the private score types.
+#[path = "dimensions.rs"]
 mod dimensions;
+use dimensions::{
+    score_complexity, score_convention, score_error_handling, score_resource_safety,
+    score_security, score_type_safety,
+};
 
-use dimensions::*;
+// How much each dimension counts towards the overall score.
+const WEIGHT_RESOURCE_SAFETY: f64 = 0.20;
+const WEIGHT_ERROR_HANDLING: f64 = 0.25;
+const WEIGHT_TYPE_SAFETY: f64 = 0.15;
+const WEIGHT_SECURITY: f64 = 0.15;
+const WEIGHT_CONVENTION: f64 = 0.10;
+const WEIGHT_COMPLEXITY: f64 = 0.15;
 
 /// Letter grade for an AI code quality score.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -136,12 +148,12 @@ pub fn score_from_report(report: &crate::reporters::AnalysisReport) -> anyhow::R
     let convention_match = score_convention(&ic, file_count);
     let complexity = score_complexity(&ic, file_count);
 
-    let overall = (resource_safety.score as f64 * 0.20
-        + error_handling.score as f64 * 0.25
-        + type_safety.score as f64 * 0.15
-        + security.score as f64 * 0.15
-        + convention_match.score as f64 * 0.10
-        + complexity.score as f64 * 0.15) as u32;
+    let overall = (resource_safety.score as f64 * WEIGHT_RESOURCE_SAFETY
+        + error_handling.score as f64 * WEIGHT_ERROR_HANDLING
+        + type_safety.score as f64 * WEIGHT_TYPE_SAFETY
+        + security.score as f64 * WEIGHT_SECURITY
+        + convention_match.score as f64 * WEIGHT_CONVENTION
+        + complexity.score as f64 * WEIGHT_COMPLEXITY) as u32;
 
     let grade = match overall {
         90..=100 => Grade::A,
@@ -166,6 +178,7 @@ pub fn score_from_report(report: &crate::reporters::AnalysisReport) -> anyhow::R
     })
 }
 
+/// Print an AI Code Quality Score to the console.
 pub fn print_ai_score(score: &AiCodeScore) {
     println!();
     println!("  {} AI Code Quality Score", "falcon".bright_cyan().bold());
@@ -192,12 +205,24 @@ pub fn print_ai_score(score: &AiCodeScore) {
     );
     println!();
 
-    print_dimension("Resource Safety", &score.resource_safety, 0.20);
-    print_dimension("Error Handling", &score.error_handling, 0.25);
-    print_dimension("Type Safety", &score.type_safety, 0.15);
-    print_dimension("Security", &score.security, 0.15);
-    print_dimension("Convention Match", &score.convention_match, 0.10);
-    print_dimension("Complexity", &score.complexity, 0.15);
+    print_dimension(
+        "Resource Safety",
+        &score.resource_safety,
+        WEIGHT_RESOURCE_SAFETY,
+    );
+    print_dimension(
+        "Error Handling",
+        &score.error_handling,
+        WEIGHT_ERROR_HANDLING,
+    );
+    print_dimension("Type Safety", &score.type_safety, WEIGHT_TYPE_SAFETY);
+    print_dimension("Security", &score.security, WEIGHT_SECURITY);
+    print_dimension(
+        "Convention Match",
+        &score.convention_match,
+        WEIGHT_CONVENTION,
+    );
+    print_dimension("Complexity", &score.complexity, WEIGHT_COMPLEXITY);
 
     println!();
     println!(

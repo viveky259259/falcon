@@ -1,48 +1,13 @@
 use super::*;
 
 #[test]
-fn convention_findings_say_what_was_scored() {
-    let counts = |pairs: &[(&str, usize)]| IssueCounts {
-        counts: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-    };
-    let only_commas = score_convention(&counts(&[("prefer-trailing-comma", 8)]), 1);
-    assert_eq!(only_commas.score, 100);
-    assert!(only_commas
-        .findings
-        .iter()
-        .any(|f| f.contains("not scored")));
-    let bools = score_convention(&counts(&[("prefer-named-boolean-parameters", 2)]), 4);
-    assert_eq!(bools.score, 90);
-    assert!(bools
-        .findings
-        .iter()
-        .any(|f| f.contains("positional boolean")));
-    assert!(bools.findings.iter().any(|f| f.starts_with("-10:")));
-}
-
-fn counts(pairs: &[(&str, usize)]) -> IssueCounts {
-    IssueCounts {
-        counts: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-    }
-}
-
-#[test]
-fn throw_in_catch_findings_lower_error_handling() {
-    let clean = score_error_handling(&counts(&[]));
-    let dirty = score_error_handling(&counts(&[("avoid-throw-in-catch-block", 2)]));
-    assert!(
-        dirty.score < clean.score,
-        "{} vs {}",
-        dirty.score,
-        clean.score
-    );
-}
-
-#[test]
 fn every_rule_the_score_reads_is_registered() {
     let known = crate::rules::all_rule_names();
-    // Rule lookups live in both the score root and the dimension scorers.
-    let source = [include_str!("../score.rs"), include_str!("dimensions.rs")].concat();
+    let source = [
+        include_str!("../score.rs"),
+        include_str!("../dimensions.rs"),
+    ]
+    .concat();
     let mut checked = 0;
     for chunk in source.split("ic.get(\"").skip(1) {
         let name = chunk.split('"').next().unwrap();

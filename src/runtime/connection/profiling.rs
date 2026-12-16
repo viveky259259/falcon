@@ -69,13 +69,19 @@ impl VmServiceClient {
 
     // ── Network diagnostics ─────────────────────────────────────────
 
+    /// The HTTP profile, or `{}` when it can't be read. Use
+    /// [`Self::try_get_http_profile`] to tell a failed read from an empty one.
     pub async fn get_http_timeline(&self) -> Result<Value> {
+        self.try_get_http_profile().await.or_else(|_| Ok(json!({})))
+    }
+
+    /// The HTTP profile; an error when the VM Service call fails.
+    pub async fn try_get_http_profile(&self) -> Result<Value> {
         self.call(
             "ext.dart.io.getHttpProfile",
             json!({"isolateId": self.isolate_id}),
         )
         .await
-        .or_else(|_| Ok(json!({})))
     }
 
     pub async fn clear_http_profile(&self) -> Result<Value> {
@@ -97,13 +103,21 @@ impl VmServiceClient {
         .await
     }
 
+    /// The socket profile, or `{}` when it can't be read. Use
+    /// [`Self::try_get_socket_profile`] to tell a failed read from an empty one.
     pub async fn get_socket_profile(&self) -> Result<Value> {
+        self.try_get_socket_profile()
+            .await
+            .or_else(|_| Ok(json!({})))
+    }
+
+    /// The socket profile; an error when the VM Service call fails.
+    pub async fn try_get_socket_profile(&self) -> Result<Value> {
         self.call(
             "ext.dart.io.getSocketProfile",
             json!({ "isolateId": self.isolate_id }),
         )
         .await
-        .or_else(|_| Ok(json!({})))
     }
 
     pub async fn clear_socket_profile(&self) -> Result<Value> {

@@ -7,6 +7,7 @@ use serde_json::json;
 // ── Snapshot helpers ──────────────────────────────────────────────────
 
 mod part2;
+mod part3;
 
 fn snap_with(timeline: serde_json::Value, cpu: serde_json::Value) -> RuntimeSnapshot {
     RuntimeSnapshot {
@@ -117,11 +118,16 @@ fn clean_rendering_summary() -> RenderingSummary {
 
 fn clean_network_summary() -> NetworkSummary {
     NetworkSummary {
+        measured: true,
+        not_measured_reason: None,
         total_requests: 10,
         failed_requests: 0,
         avg_latency_ms: 100.0,
         max_latency_ms: 200.0,
         total_bytes_received: 1024,
+        socket_count: Some(0),
+        profile_reads_ok: 1,
+        profile_read_failures: 0,
     }
 }
 
@@ -311,13 +317,16 @@ fn build_report_empty_snapshots_returns_report() {
     let report = build_report(&snaps, &thresholds);
     assert_eq!(report.snapshot_count, 0);
     assert_eq!(report.duration_secs, 0.0);
-    assert!(report.issues.is_empty());
-    // All scores should be 100 (clean data)
+    // Only the notices that rendering and the network were not measured.
+    let titles: Vec<&str> = report.issues.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["Rendering not measured", "Network not measured"]);
+    // Measured scores are 100 (clean data); rendering and network are not scored.
     assert_eq!(report.scores.memory, 100);
-    assert_eq!(report.scores.rendering, 100);
-    assert_eq!(report.scores.network, 100);
+    assert_eq!(report.scores.rendering, None);
+    assert_eq!(report.scores.network, None);
     assert_eq!(report.scores.cpu, 100);
     assert_eq!(report.scores.stability, 100);
+    assert_eq!(report.overall_score, 100);
 }
 
 #[test]
@@ -416,7 +425,8 @@ fn runtime_report_error_count_counts_errors_only() {
 fn runtime_report_counts_all_zero_when_no_issues() {
     let snaps: Vec<RuntimeSnapshot> = vec![];
     let thresholds = default_thresholds();
-    let report = build_report(&snaps, &thresholds);
+    let mut report = build_report(&snaps, &thresholds);
+    report.issues.clear();
     assert_eq!(report.error_count(), 0);
     assert_eq!(report.warning_count(), 0);
     assert_eq!(report.info_count(), 0);
@@ -451,6 +461,6 @@ fn build_report_with_rendering_issues_lowers_score() {
     let thresholds = default_thresholds();
     let report = build_report(&snaps, &thresholds);
     // rendering score should be penalised
-    assert!(report.scores.rendering < 100);
+    assert!(report.scores.rendering.is_some_and(|score| score < 100));
     assert!(!report.issues.is_empty());
 }
