@@ -6,7 +6,8 @@ import 'src/sessions_screen.dart';
 void main() => runApp(const FalconDevToolsExtension());
 
 /// The Falcon tab in Flutter DevTools: every step an agent took through
-/// falcon-mcp, with arguments, results, timing and screenshots.
+/// falcon-mcp or the falcon CLI, with arguments, results, timing and
+/// screenshots.
 class FalconDevToolsExtension extends StatelessWidget {
   const FalconDevToolsExtension({super.key});
 

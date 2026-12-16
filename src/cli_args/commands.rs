@@ -336,7 +336,7 @@ pub enum Commands {
     #[command(name = "mcp", display_order = 9)]
     Mcp,
 
-    /// Review what an agent did through falcon-mcp: every tool call with its data and screenshots
+    /// Review what an agent did through falcon-mcp or the falcon CLI: every tool call and command with its data and screenshots
     #[command(name = "session", display_order = 9)]
     Session(SessionArgs),
 

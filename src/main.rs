@@ -1,5 +1,4 @@
 use anyhow::Result;
-use clap::Parser;
 use colored::Colorize;
 use falcon::config::{FalconConfig, Severity};
 use falcon::incremental::baseline::Baseline;
@@ -17,7 +16,6 @@ use falcon::Falcon;
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process;
 
 mod cli_args;
 mod command_dispatch;
@@ -25,6 +23,14 @@ mod handlers;
 use cli_args::*;
 use command_dispatch::run;
 use handlers::*;
+
+/// Shadows `std::process` for this binary: `process::exit` records the
+/// command in the session log first (see `falcon::session_log::cli`).
+mod process {
+    pub fn exit(code: i32) -> ! {
+        falcon::session_log::cli::exit(code)
+    }
+}
 
 fn main() {
     // Windows' 1 MB main-thread stack is too small for Falcon's CLI.
@@ -61,12 +67,24 @@ fn cli_main() {
             args[1], command
         );
     }
-    let cli = Cli::parse_from(args);
-
-    if let Err(e) = run(cli) {
+    let cli = parse_and_begin_session(&args);
+    let outcome = run(cli);
+    falcon::session_log::cli::end(outcome.as_ref().err().map(|e| format!("{e:#}")));
+    if let Err(e) = outcome {
         eprintln!("{}: {}", "error".red(), e);
         process::exit(1);
     }
+}
+
+/// `Cli::parse_from`, also starting the session-log record of this command.
+fn parse_and_begin_session(args: &[String]) -> Cli {
+    use clap::{CommandFactory, FromArgMatches};
+    let mut command = Cli::command();
+    let matches = command
+        .try_get_matches_from_mut(args)
+        .unwrap_or_else(|e| e.exit());
+    falcon::session_log::cli::begin(args, &command, &matches);
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.format(&mut command).exit())
 }
 
 fn legacy_replacement(command: &str) -> Option<&'static str> {

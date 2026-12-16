@@ -31,7 +31,7 @@ pub(super) fn handle_command(command: Commands) -> Result<()> {
                 offline,
             };
             let code = falcon::doctor::run(&opts)?;
-            std::process::exit(code);
+            process::exit(code);
         }
         Commands::Preflight(PreflightArgs {
             path,

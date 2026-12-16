@@ -13,6 +13,7 @@ pub mod interact;
 pub mod journey;
 pub mod live;
 pub mod native;
+pub mod network_capture;
 pub mod overlay_compare;
 pub mod png_crop;
 pub mod preflight;
@@ -25,8 +26,9 @@ pub mod vm_events;
 pub mod vm_message;
 
 use anyhow::Result;
-use connection::VmServiceClient;
+use connection::{ExtensionStatus, VmServiceClient};
 use diagnostics::{DiagnosticCollector, RuntimeSnapshot};
+use network_capture::NetworkCapture;
 use report::RuntimeReport;
 use std::time::{Duration, Instant};
 
@@ -79,7 +81,7 @@ impl Default for RuntimeThresholds {
 ///
 /// 1. Launches `flutter run` (or attaches to the given URI).
 /// 2. Connects to the Dart VM Service.
-/// 3. Enables diagnostics extensions (memory, rendering, etc.).
+/// 3. Enables VM timeline recording and HTTP/socket profiling.
 /// 4. Collects snapshots for the configured duration.
 /// 5. Analyses snapshots and produces a `RuntimeReport`.
 pub async fn run_runtime_check(config: &RuntimeCheckConfig) -> Result<RuntimeReport> {
@@ -120,15 +122,14 @@ pub async fn run_runtime_check(config: &RuntimeCheckConfig) -> Result<RuntimeRep
     let client = VmServiceClient::connect(&vm_uri).await?;
     eprintln!("  {} Connected to Dart VM Service", "✓".green().bold());
 
-    // ── Step 2: Enable extensions ────────────────────────────────────
-    client.enable_extensions().await?;
-    eprintln!(
-        "  {} Enabled runtime extensions (memory, rendering, network)",
-        "✓".green().bold()
-    );
+    // ── Step 2: Enable diagnostics ───────────────────────────────────
+    let extensions = client.enable_extensions_with_status().await;
+    let mut collector = DiagnosticCollector::new(client);
+    collector.enable_network(extensions.isolate_paused).await;
+    print_enabled_diagnostics(&extensions, collector.network());
+    collector.start_window().await;
 
     // ── Step 3: Collect snapshots ────────────────────────────────────
-    let collector = DiagnosticCollector::new(client);
     let sample_interval = Duration::from_secs(1);
     let num_samples = (config.duration.as_secs() / sample_interval.as_secs()).max(1);
 
@@ -157,11 +158,6 @@ pub async fn run_runtime_check(config: &RuntimeCheckConfig) -> Result<RuntimeRep
         }
     }
     eprintln!();
-
-    if let Some(last_snapshot) = snapshots.last_mut() {
-        collector.enrich_snapshot(last_snapshot).await;
-    }
-
     eprintln!(
         "  {} Collected {} snapshots in {:.1}s",
         "✓".green().bold(),
@@ -169,10 +165,46 @@ pub async fn run_runtime_check(config: &RuntimeCheckConfig) -> Result<RuntimeRep
         start.elapsed().as_secs_f64()
     );
 
+    if let Some(last_snapshot) = snapshots.last_mut() {
+        let read_start = Instant::now();
+        collector.enrich_snapshot(last_snapshot).await;
+        eprintln!(
+            "  {} Read CPU, timeline and allocation profiles in {:.1}s",
+            "✓".green().bold(),
+            read_start.elapsed().as_secs_f64()
+        );
+    }
+
     // ── Step 4: Analyse & build report ───────────────────────────────
-    let report = report::build_report(&snapshots, &config.thresholds);
+    let report =
+        report::build_report_with_network(&snapshots, &config.thresholds, collector.network());
 
     Ok(report)
+}
+
+/// Say what diagnostics were actually switched on, so a reader can tell a
+/// quiet network from one that was never watched.
+fn print_enabled_diagnostics(extensions: &ExtensionStatus, network: &NetworkCapture) {
+    use colored::Colorize;
+
+    let ok = "✓".green().bold();
+    let warn = "⚠".yellow().bold();
+    if extensions.vm_timeline {
+        eprintln!("  {ok} Enabled VM timeline recording (Dart, Embedder, GC)");
+    } else {
+        eprintln!("  {warn} Could not enable VM timeline recording");
+    }
+    if extensions.isolate_paused {
+        eprintln!("  {warn} Isolate is paused; Flutter and dart:io extensions were skipped");
+    } else if extensions.debug_banner_hidden {
+        eprintln!("  {ok} Hid the debug banner");
+    }
+    let marker = if network.http_logging_enabled {
+        ok
+    } else {
+        warn
+    };
+    eprintln!("  {marker} {}", network.status_line());
 }
 
 /// Print the runtime report to the console.

@@ -1,6 +1,8 @@
 //! HTML dashboard report for runtime analysis.
 
 use super::{RuntimeReport, RuntimeSeverity};
+use crate::runtime::diagnostics::NetworkSummary;
+use crate::runtime::network_capture::{format_bytes, DART_ONLY_NOTE};
 use anyhow::Result;
 use std::path::Path;
 
@@ -117,6 +119,8 @@ fn build_html(report: &RuntimeReport) -> String {
   .card .val {{ font-size: 1.4rem; font-weight: 600; margin-top: 0.25rem; }}
   .card .bar {{ height: 6px; border-radius: 3px; background: var(--border); margin-top: 0.5rem; overflow: hidden; }}
   .card .bar .fill {{ height: 100%; border-radius: 3px; }}
+  .card .val.muted {{ color: var(--muted); }}
+  .note {{ color: var(--muted); font-size: 0.8rem; margin: 0.25rem 0 1rem; }}
 
   .chart-container {{ background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; margin-bottom: 1.5rem; }}
   canvas {{ max-height: 250px; }}
@@ -187,12 +191,7 @@ fn build_html(report: &RuntimeReport) -> String {
 
 <!-- Network -->
 <h2>Network</h2>
-<div class="grid">
-  <div class="card"><div class="label">Requests</div><div class="val">{net_total}</div></div>
-  <div class="card"><div class="label">Failed</div><div class="val">{net_failed}</div></div>
-  <div class="card"><div class="label">Avg Latency</div><div class="val">{net_avg_lat:.0} ms</div></div>
-  <div class="card"><div class="label">Data Received</div><div class="val">{net_bytes:.1} KB</div></div>
-</div>
+{network_section}
 
 <!-- CPU -->
 <h2>CPU</h2>
@@ -252,10 +251,7 @@ if (frameData.length > 0) makeChart('frameChart', frameData, 'Build Time', '#eab
         dropped_pct = report.rendering.dropped_pct,
         avg_build = report.rendering.avg_build_ms,
         max_build = report.rendering.max_build_ms,
-        net_total = report.network.total_requests,
-        net_failed = report.network.failed_requests,
-        net_avg_lat = report.network.avg_latency_ms,
-        net_bytes = report.network.total_bytes_received as f64 / 1024.0,
+        network_section = build_network_section(&report.network),
         cpu_pct = report.cpu.estimated_usage_pct,
         cpu_samples = report.cpu.total_samples,
         cpu_table = if cpu_rows.is_empty() {
@@ -273,17 +269,63 @@ if (frameData.length > 0) makeChart('frameChart', frameData, 'Build Time', '#eab
     )
 }
 
+/// The Network section: counts when measured (0 included), otherwise why
+/// not, and always the note that only Dart-side traffic is visible.
+fn build_network_section(net: &NetworkSummary) -> String {
+    let note = format!(r#"<p class="note">{}</p>"#, html_escape(DART_ONLY_NOTE));
+    if !net.measured {
+        let reason = net
+            .not_measured_reason
+            .as_deref()
+            .unwrap_or("HTTP profiling was not enabled for this run.");
+        return format!(
+            r#"<div class="grid">
+  <div class="card"><div class="label">Status</div><div class="val muted">Not measured</div><p class="note">{}</p></div>
+</div>
+{note}"#,
+            html_escape(reason)
+        );
+    }
+    let sockets = net
+        .socket_count
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "n/a".to_string());
+    format!(
+        r#"<div class="grid">
+  <div class="card"><div class="label">Requests</div><div class="val">{total}</div></div>
+  <div class="card"><div class="label">Failed</div><div class="val">{failed}</div></div>
+  <div class="card"><div class="label">Sockets</div><div class="val">{sockets}</div></div>
+  <div class="card"><div class="label">Avg Latency</div><div class="val">{avg_lat:.0} ms</div></div>
+  <div class="card"><div class="label">Data Received</div><div class="val">{received}</div></div>
+</div>
+{note}"#,
+        total = net.total_requests,
+        failed = net.failed_requests,
+        avg_lat = net.avg_latency_ms,
+        received = format_bytes(net.total_bytes_received),
+    )
+}
+
 fn build_dimension_cards(report: &RuntimeReport) -> String {
     let dims = [
-        ("Memory", report.scores.memory),
+        ("Memory", Some(report.scores.memory)),
         ("Rendering", report.scores.rendering),
         ("Network", report.scores.network),
-        ("CPU", report.scores.cpu),
-        ("Stability", report.scores.stability),
+        ("CPU", Some(report.scores.cpu)),
+        ("Stability", Some(report.scores.stability)),
     ];
 
     dims.iter()
         .map(|(name, score)| {
+            let Some(score) = score else {
+                return format!(
+                    r#"<div class="card">
+                    <div class="label">{name}</div>
+                    <div class="val muted">not measured</div>
+                    <div class="bar"></div>
+                </div>"#
+                );
+            };
             let color = score_color(*score);
             format!(
                 r#"<div class="card">
@@ -304,4 +346,44 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::network_capture::NetworkCapture;
+    use crate::runtime::report::{build_report, build_report_with_network};
+    use crate::runtime::RuntimeThresholds;
+    use serde_json::json;
+
+    #[test]
+    fn not_measured_network_shows_reason_not_score() {
+        let report = build_report(&[], &RuntimeThresholds::default());
+        let html = build_html(&report);
+        assert!(html.contains("not measured"));
+        assert!(html.contains("Not measured"));
+        assert!(html.contains("HTTP profiling was not enabled for this run."));
+        assert!(html.contains("native plugin traffic is not"));
+        assert!(!html.contains(r#"<div class="label">Requests</div>"#));
+    }
+
+    #[test]
+    fn measured_network_shows_zero_counts_and_sockets() {
+        let capture = NetworkCapture {
+            http_logging_enabled: true,
+            socket_profiling_enabled: true,
+            http_reads_ok: 1,
+            socket_profile: Some(json!({"sockets": [{"id": "1"}]})),
+            ..NetworkCapture::default()
+        };
+        let report = build_report_with_network(&[], &RuntimeThresholds::default(), &capture);
+        let html = build_html(&report);
+        assert!(html.contains(r#"<div class="label">Requests</div><div class="val">0</div>"#));
+        assert!(html.contains(r#"<div class="label">Failed</div><div class="val">0</div>"#));
+        assert!(html.contains(r#"<div class="label">Sockets</div><div class="val">1</div>"#));
+        assert!(html.contains("native plugin traffic is not"));
+        // No snapshots means no frames, so only rendering is not measured.
+        assert!(!html.contains("Network not measured"));
+        assert!(html.contains("Rendering not measured"));
+    }
 }

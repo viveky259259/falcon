@@ -9,7 +9,19 @@ const int defaultPort = 9187;
 const int portSpan = 10;
 const String serverId = 'falcon-session';
 
-/// One recorded falcon-mcp session, as listed by `GET /api/sessions`.
+/// The page's origin when it is served from a non-loopback http(s) host,
+/// where a proxy may route `/api` and `/sessions` to a session server.
+Uri? remoteOrigin(Uri page) {
+  if (page.scheme != 'http' && page.scheme != 'https') return null;
+  const loopback = {'localhost', '127.0.0.1', '::1', '[::1]'};
+  if (page.host.isEmpty || loopback.contains(page.host.toLowerCase())) {
+    return null;
+  }
+  return Uri(scheme: page.scheme, host: page.host, port: page.port);
+}
+
+/// One recorded session (from falcon-mcp, or `falcon-cli` for runs of the
+/// falcon CLI), as listed by `GET /api/sessions`.
 class SessionSummary {
   SessionSummary({
     required this.server,
@@ -47,8 +59,9 @@ class SessionSummary {
   final int failed;
   final String? clientName;
 
-  /// Being recorded right now by the falcon-mcp that serves it. (A missing
-  /// end time is not enough: a killed recorder never writes one.)
+  /// Being recorded right now by the falcon-mcp that serves it, or a falcon
+  /// CLI session used in the last 30 minutes. (A missing end time is not
+  /// enough: a killed recorder never writes one, and CLI sessions never do.)
   final bool live;
 
   String get projectName {
@@ -69,14 +82,19 @@ class SessionSummary {
 
 /// Finds Falcon session servers on this machine and lists their sessions.
 class SessionClient {
-  SessionClient({http.Client? httpClient})
-    : _http = httpClient ?? http.Client();
+  SessionClient({http.Client? httpClient, Uri? pageOrigin})
+    : _http = httpClient ?? http.Client(),
+      _pageOrigin = pageOrigin ?? Uri.base;
 
   final http.Client _http;
+  final Uri _pageOrigin;
 
-  /// Session servers answering on 127.0.0.1, in port order.
+  /// Session servers answering on 127.0.0.1, in port order. When DevTools is
+  /// opened through a proxy on another host (e.g. `tailscale serve`), the
+  /// page's own origin comes first: 127.0.0.1 there is the viewer's machine.
   Future<List<Uri>> discover() async {
     final candidates = [
+      ?remoteOrigin(_pageOrigin),
       for (var p = defaultPort; p < defaultPort + portSpan; p++)
         Uri(scheme: 'http', host: '127.0.0.1', port: p),
     ];
