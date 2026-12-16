@@ -117,7 +117,9 @@ fn resource_safety_penalises_dispose_and_stream_findings() {
     let score = score_from_report(&report_with(issues, 5)).unwrap();
     // 3 findings * 5pt each = 15 penalty.
     assert_eq!(score.resource_safety.score, 85);
-    assert_eq!(score.resource_safety.findings.len(), 2); // two distinct categories
+    // Two distinct categories, then the cost line.
+    assert_eq!(score.resource_safety.findings.len(), 3);
+    assert!(score.resource_safety.findings[2].starts_with("-15:"));
 }
 
 #[test]
@@ -134,11 +136,11 @@ fn security_penalty_for_credentials_is_steep() {
 
 #[test]
 fn complexity_dimension_caps_penalty() {
-    // Spam long-function findings — penalty should saturate at 60 (cap).
+    // Spam long-function findings — penalty should saturate at 40 (cap).
     let issues = vec![issue("avoid-long-functions"); 200];
     let score = score_from_report(&report_with(issues, 10)).unwrap();
-    // Floor of the dimension after the cap is 40 (100 - 60).
-    assert_eq!(score.complexity.score, 40);
+    // Floor of the dimension after the cap is 60 (100 - 40).
+    assert_eq!(score.complexity.score, 60);
 }
 
 // ── Edge cases ─────────────────────────────────────────────────────────────
